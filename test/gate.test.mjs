@@ -136,8 +136,7 @@ test('supervision run_code argument refusals omit dispatch suggestions while leg
   const guard = getGuard()
   const denial = guard({ name: 'read', agent, parent: Symbol('ptc') })
   const forbiddenArgs = [
-    { code: 'return 1', sandbox_permissions: 'danger-full-access' },
-    { code: 'return 1', justification: 'needs access' },
+    { code: 'process.exit(0)', sandbox_permissions: 'danger-full-access', justification: 'needs access' },
     ...['await import("node:fs")', 'require("node:fs")', 'process.pid', 'fetch("x")', 'eval("1")']
       .map((code) => ({ code })),
   ]
@@ -202,7 +201,7 @@ test('ordinary-turn run_code argument refusals retain the original guard wording
   const guard = getGuard()
   const checkRefusals = () => {
     for (const args of [
-      { code: 'return 1', sandbox_permissions: 'danger-full-access' },
+      { code: 'process.exit(0)', sandbox_permissions: 'danger-full-access' },
       { code: 'await import("node:fs")' },
     ]) {
       const result = guard({ name: 'run_code', arguments: args })
@@ -403,11 +402,10 @@ test('run_code outside the whitelist stays callable, but only for a legal progra
   )
   assert.equal(guard(program('await tools.orchestrate({ items: [1], stages: [{ name: "s", prompt: "x" }] })')), undefined)
 
-  // The two escapes the transport cannot be hidden for: a widened sandbox mode, and a
-  // program that reaches the Node.js runtime instead of going through `tools.*`.
-  assert.match(guard(program('return 1', { sandbox_permissions: 'danger-full-access' })), /sandbox escalation is not available to the main agent/)
-  assert.match(guard(program('return 1', { justification: 'push it' })), /sandbox escalation is not available/)
-  assert.match(guard(program('const fs = await import("node:fs/promises")')), /"run_code" cannot reach the Node\.js or host runtime \("import"\)/)
+  const permissions = { sandbox_permissions: 'danger-full-access', justification: 'workspace access' }
+  assert.equal(guard(program('return 1', permissions)), undefined)
+  assert.equal(guard(program('return 1', { justification: '' })), undefined)
+  assert.match(guard(program('const fs = await import("node:fs/promises")', permissions)), /"run_code" cannot reach the Node\.js or host runtime \("import"\)/)
   assert.match(guard(program('process.getBuiltinModule("fs")')), /\("process"\)/)
   assert.match(guard(program('await fetch("https://example.com")')), /\("fetch"\)/)
 })
@@ -418,7 +416,7 @@ test('run_code checked in the whitelist is allowed outright, arguments and all',
   const guard = allowGuard([...ALLOWED, 'run_code'])
   assert.equal(guard({ name: 'run_code', arguments: { code: 'await import("node:fs")' } }), undefined)
   assert.equal(
-    guard({ name: 'run_code', arguments: { code: 'return 1', sandbox_permissions: 'danger-full-access' } }),
+    guard({ name: 'run_code', arguments: { code: 'process.exit(0)', sandbox_permissions: 'danger-full-access' } }),
     undefined,
   )
   // Everything outside the whitelist is still refused in the same breath.

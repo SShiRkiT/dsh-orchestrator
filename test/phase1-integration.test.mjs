@@ -130,10 +130,36 @@ function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, co
     rmSync(cwd, { recursive: true, force: true })
   })
   const route = { provider: 'test', model: 'test' }
+  const checkExecution = (execution) => {
+    const agent = execution.agent
+    const guard = guards.get(agent.id) ?? guards.get(agent.session.header.parentSession)
+    assert.ok(guard, `no scoped guard for ${agent.id}`)
+    return guard(execution)
+  }
+  let callSequence = 0
+  const executionOf = (name, agent, args) => {
+    const callId = `call-${++callSequence}`
+    return { name, agent, callId, rootCallId: callId, token: Symbol('tool execution'),
+      arguments: Object.freeze(structuredClone(args)), signal: exec.signal }
+  }
   return {
     cwd, config, ctx, parent, starts, notices, prompts, toolSpecs, makeRoot, removed, replacements,
     event: (name, ...args) => subscriptions.get(name)(...args),
-    check: (name, agent = parent, args) => guards.get(parent.id)({ name, agent, arguments: args }),
+    check: (name, agent = parent, args = {}) => checkExecution(executionOf(name, agent, args)),
+    checkPtc(agent, name, args = {}, outerArgs = {}) {
+      // Model the rc.5 guard stages. The executor creates the SDK call only after the outer
+      // check, and carries the outer token as its parent. This fixture runs no program.
+      const outer = executionOf('run_code', agent, {
+        code: `return await tools.${name}(${JSON.stringify(args)})`, description: '执行 SDK 工具', ...outerArgs,
+      })
+      const refusal = checkExecution(outer)
+      if (refusal !== undefined) return { refusal, executions: [outer] }
+      const nested = {
+        ...executionOf(name, agent, args), rootCallId: outer.rootCallId, parent: outer.token,
+        callId: `${outer.callId}:ptc:1`, schema: Object.freeze({ name }),
+      }
+      return { refusal: checkExecution(nested), executions: [outer, nested] }
+    },
     definitions: (agent = parent) => ctx.tools.definitions(agent).map(({ name }) => name),
     delegate: (options, agent = parent) => toolSpecs.get('delegate').execute({
       ...route, prompt: '执行', description: '测试', ...options,
@@ -237,7 +263,7 @@ test('one session override drives declarations, delegate descriptions and direct
   const { remote, domains, rows } = storage
   const a = h.parent
   const b = h.makeRoot('B')
-  const worker = { id: 'child', session: { id: 'root', header: { delegationDepth: 1 } } }
+  const worker = { id: 'child', session: { id: 'child', header: { parentSession: a.id, delegationDepth: 1 } } }
   h.config.allowedTools = ['delegate', 'orchestrate']
   const shared = h.ctx.tools.definitions().find(({ name }) => name === 'delegate')
   const description = (agent) => h.ctx.tools.definitions(agent).find(({ name }) => name === 'delegate')?.description
@@ -260,9 +286,7 @@ test('one session override drives declarations, delegate descriptions and direct
   assert.match(h.check('orchestrate', a), /not available/)
   assert.equal(h.check('orchestrate', b), undefined)
 
-  // Like the host PTC pipeline, admit the transport first, then guard the nested call
-  // separately with the same executing agent (without executing a real user program).
-  const ptc = (agent, name) => h.check('run_code', agent, { code: `await tools.${name}()` }) ?? h.check(name, agent)
+  const ptc = (agent, name) => h.checkPtc(agent, name).refusal
   assert.equal(ptc(a, 'workflow'), undefined)
   assert.match(ptc(b, 'workflow'), /默认禁用/)
   assert.match(ptc(a, 'orchestrate'), /not available/)
@@ -292,6 +316,58 @@ test('one session override drives declarations, delegate descriptions and direct
   assert.equal(rows.size, 0)
 })
 
+test('the outer PTC guard leaves sandbox requests to DSH and still scans the program', (t) => {
+  const h = harness(t, { config: { enabled: true, allowedTools: ['delegate'] } })
+  for (const sandbox_permissions of ['workspace-write', 'danger-full-access']) {
+    for (const justification of ['派发任务', '']) {
+      const fields = { sandbox_permissions, justification }
+      // This is the outer plugin decision, before DSH validates the pair or requests approval.
+      assert.equal(h.check('run_code', h.parent, {
+        code: 'return await tools.delegate({ description: "w", prompt: "p" })', description: '派发任务', ...fields,
+      }), undefined)
+      const { refusal, executions } = h.checkPtc(h.parent, 'delegate', {}, { ...fields, code: 'process.exit(0)' })
+      assert.match(refusal, /cannot reach the Node\.js or host runtime \("process"\)/)
+      assert.equal(executions.length, 1)
+      const [outer] = executions
+      assert.equal(outer.name, 'run_code')
+      assert.equal(outer.rootCallId, outer.callId)
+      assert.equal(Object.hasOwn(outer, 'parent'), false)
+    }
+  }
+})
+
+test('SDK executions with an outer parent token use the same root whitelist and Dispatch switch', (t) => {
+  const h = harness(t, { team: ['working_directory'],
+    config: { enabled: true, allowedTools: ['delegate', 'orchestrate', 'skill'] } })
+  const permissions = { sandbox_permissions: 'workspace-write', justification: '执行 SDK 工具' }
+  const dispatch = (name, args) => {
+    const { refusal, executions } = h.checkPtc(h.parent, name, args, permissions)
+    assert.equal(executions.length, 2, name)
+    const [outer, nested] = executions
+    assert.strictEqual(nested.agent, outer.agent)
+    assert.equal(nested.parent, outer.token)
+    assert.notEqual(nested.token, outer.token)
+    assert.equal(nested.callId, `${outer.callId}:ptc:1`)
+    assert.equal(nested.rootCallId, outer.rootCallId)
+    assert.equal(nested.schema.name, name)
+    return refusal
+  }
+  const delegate = { description: '实现调度配置表', prompt: '执行', cwd: '.', writeScope: ['**/'],
+    isolation: 'worktree', allowNewReason: '独立实现' }
+  const orchestrate = { items: [1], stages: [{ name: 'stage', prompt: '执行' }] }
+  assert.equal(dispatch('delegate', delegate), undefined)
+  assert.equal(dispatch('orchestrate', orchestrate), undefined)
+  assert.equal(dispatch('skill', { name: 'rtree-workflow' }), undefined)
+  assert.match(dispatch('working_directory', {}), /main agent only plans/)
+  h.config.allowedTools = ['delegate', 'orchestrate']
+  assert.match(dispatch('skill', { name: 'rtree-workflow' }), /main agent only plans/)
+  h.config.enabled = false
+  assert.equal(dispatch('working_directory', {}), undefined)
+  for (const [name, args] of [['delegate', delegate], ['orchestrate', orchestrate]]) {
+    assert.match(dispatch(name, args), /is disabled while dispatch mode is off/)
+  }
+})
+
 test('a confirmed local Dispatch switch controls native and PTC read guards for that root only', async (t) => {
   const storage = sessionStorage()
   const h = harness(t, { host: storage.host, team: ['working_directory'],
@@ -305,14 +381,24 @@ test('a confirmed local Dispatch switch controls native and PTC read guards for 
   assert.equal(local.enabled, true, 'Only for this session is active')
   assert.equal(local.config.enabled, false, 'Dispatch is off')
   const checkScope = (agent, dispatch) => {
+    const { refusal, executions } = h.checkPtc(agent, 'working_directory', {}, {
+      sandbox_permissions: 'workspace-write', justification: '读取当前工作目录',
+    })
+    assert.equal(executions.length, 2)
+    const [outer, nested] = executions
+    assert.strictEqual(nested.agent, agent)
+    assert.equal(nested.parent, outer.token)
     const names = h.definitions(agent)
     assert.equal(names.includes('delegate'), dispatch)
     assert.equal(names.includes('working_directory'), !dispatch)
-    const outer = h.check('run_code', agent, { code: 'return await tools.working_directory({})' })
-    assert.equal(outer, undefined)
-    const nested = h.check('working_directory', agent, {})
-    if (dispatch) assert.match(nested, /main agent only plans/)
-    else assert.equal(nested, undefined)
+    if (dispatch) {
+      assert.match(refusal, /main agent only plans/)
+      assert.match(h.check('working_directory', agent), /main agent only plans/)
+    } else {
+      assert.equal(refusal, undefined)
+      assert.equal(h.check('working_directory', agent), undefined)
+      assert.match(h.checkPtc(agent, 'delegate').refusal, /is disabled while dispatch mode is off/)
+    }
   }
   checkScope(h.parent, false)
   assert.equal((await remote.get(session.id)).config.enabled, false)

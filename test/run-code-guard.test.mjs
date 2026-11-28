@@ -2,9 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { findForbiddenIdentifier, runCodeRefusal, RUN_CODE_TOOL } from '../lib/run-code-guard.js'
 
-const ESCALATION =
-  'orchestrator: "run_code" sandbox escalation is not available to the main agent. The main agent only plans; hand every action to a worker with the delegate or orchestrate tools.'
-
 /** A refusal for one host identifier, in the exact wording the guard produces. */
 function refusalFor(name) {
   return (
@@ -66,16 +63,23 @@ test('a unicode escape in an identifier is resolved before it is compared', () =
   assert.equal(runCodeRefusal(call('\\u0070rocess.exit(0)')), refusalFor('process'))
 })
 
-test('an escalation field on the call is refused before the program is read', () => {
-  for (const permissions of ['workspace-write', 'danger-full-access']) {
-    assert.equal(runCodeRefusal({ ...call(''), sandbox_permissions: permissions }), ESCALATION)
+test('sandbox arguments are left to DSH without changing the program scan', () => {
+  for (const fields of [
+    {},
+    { sandbox_permissions: 'workspace-write' },
+    { sandbox_permissions: 'danger-full-access' },
+    { justification: '' },
+    { justification: 'workspace access' },
+    { sandbox_permissions: 'workspace-write', justification: '' },
+    { sandbox_permissions: 'danger-full-access', justification: 'workspace access' },
+  ]) {
+    assert.equal(runCodeRefusal({ ...call('return 1'), ...fields }), undefined)
+    for (const [code, name] of [['await import("node:fs")', 'import'], ['process.exit(0)', 'process']]) {
+      const args = { ...call(code), ...fields }
+      assert.equal(runCodeRefusal(args, true), refusalFor(name))
+      assert.equal(runCodeRefusal(args, false), undefined)
+    }
   }
-  assert.equal(runCodeRefusal({ ...call(''), justification: 'needs to push' }), ESCALATION)
-  // Both together, and an escalation with a harmless program, are the same refusal.
-  assert.equal(
-    runCodeRefusal({ code: 'return 1', sandbox_permissions: 'danger-full-access', justification: 'x' }),
-    ESCALATION,
-  )
 })
 
 test('an expression inside a template literal is code and is scanned', () => {

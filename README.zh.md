@@ -106,6 +106,8 @@
 
 > 可在提示词或 `AGENTS.md` 中指定本轮或本工作区的子代理模型，由主代理派发时成对传入 `provider` 和 `model`，并按需添加 `reasoning_effort`。工作区的主代理模型仍可在 DSH 原生模型选择器中独立切换。
 
+自 `v1.0.7` 起，也可在「更多」浮窗中开启「启用工作区级模型指定」，通过图形表格管理当前工作区根目录的 `dsh-orchestrator-model.md`，不改动 `AGENTS.md`。
+
 **在 `AGENTS.md` 或提示词中配置分级模型路由表**
 
 可把下面的表写进工作区的 `AGENTS.md` 或直接放入提示词。这是供主代理阅读和应用的规则，插件不会解析表格。当前消息显式点名的路由优先于工作区规则。请把占位符替换成 DSH 中真实可用的 Provider ID 和 Model ID；任务未匹配时，省略三个路由参数。
@@ -253,6 +255,7 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 - **默认启用 Git Worktree 隔离**（`worktreeIsolationEnabled`，默认 `true`）控制 `isolation: "auto"` 下 Git 写任务的隔离行为。
 - **启用只读参数**（`readOnlyEnabled`，默认 `false`）控制 `delegate` 和 `orchestrate` 是否显示、接受 `readOnly`。关闭时，模型会被引导使用 `isolation: "shared"` 做无需隔离的只读调研。开启时建议同时打开「允许平级询问」。
 - **允许平级询问**（`peerReadOnlyConsultEnabled`，默认 `false`）让同一会话中同属一个父代理的子代理共享已读文件索引，并用 `send_message` 互相咨询已读上下文。索引仅包含路径和位置信息。主代理会静默过滤已识别的平级咨询转发。
+- **启用工作区级模型指定**：开启后展开两列表格，可按预设或自定义使用场景配置子代理模型与推理强度（最多 64 条，支持底部带圈 `+` 虚拟行新增）。路由表保存在当前工作区根目录的独立文件 `dsh-orchestrator-model.md`，不改动已有 `AGENTS.md` 或 `CLAUDE.md`，并在每轮委派前自动注入主代理系统提示词；用户当前消息显式指定的模型仍优先，未命中场景回退默认子代理路由。
 
 在新会话输入栏居中（Hero 布局）时，调度面板会避开顶部导航栏，按视口内可用空间自动向上或向下展开，减少截断。
 

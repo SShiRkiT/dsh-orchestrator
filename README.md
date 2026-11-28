@@ -106,6 +106,8 @@ In the **Dispatch** panel next to the composer, main-agent and subagent models a
 > Specify a subagent model for a turn or workspace in your prompt or `AGENTS.md`. The main agent passes `provider` and `model` together and adds `reasoning_effort` only when requested.
 > The workspace’s main-agent model can still be switched independently in DSH’s native model selector.
 
+Starting with `v1.0.7`, you can also manage workspace-level routes visually via **More -> Enable workspace-level model routing**, which writes `dsh-orchestrator-model.md` at the workspace root without touching `AGENTS.md`.
+
 **Set up a tiered model routing table in `AGENTS.md` or your prompt**
 
 Copy the table below into your workspace’s `AGENTS.md` or your prompt. The main agent reads and applies these rules; the plugin does not parse the table. An explicit route in the current message takes precedence over workspace rules. Replace the placeholders with actual provider and model IDs available in DSH. If no rule matches, omit all three route parameters.
@@ -254,6 +256,7 @@ Session mode leaves global settings and the host's `agent-default-model` intact.
 - **Enable Git Worktree isolation by default** (`worktreeIsolationEnabled`, defaults to `true`) controls isolation for Git write tasks using `isolation: "auto"`.
 - **Enable the read-only parameter** (`readOnlyEnabled`, defaults to `false`) controls whether `delegate` and `orchestrate` expose and accept `readOnly`. With it off, the model is directed to use `isolation: "shared"` for read-only research that needs no isolation. If you enable it, we recommend also enabling **Allow peer consultation**.
 - **Allow peer consultation** (`peerReadOnlyConsultEnabled`, defaults to `false`) lets subagents with the same parent in one session share an index of the files they have read and ask each other about that context via `send_message`. The index contains only paths and locations. The main agent silently filters recognized peer consultation relays.
+- **Enable workspace-level model routing**: expands a two-column table mapping preset or custom usage scenarios to a subagent model and reasoning effort (up to 64 routes, with a circled `+` virtual row to add entries). Routes are saved to a standalone `dsh-orchestrator-model.md` file at the workspace root without modifying existing `AGENTS.md` or `CLAUDE.md`, and are injected into the main agent's system prompt before delegation. Explicit model choices in the current user message still take precedence; unmatched scenarios fall back to the default worker route.
 
 When the composer is centered on the new-session screen (the Hero layout), the Dispatch panel respects the viewport's safe edges and can open above or below the button to avoid being clipped by the top navigation bar.
 

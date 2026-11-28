@@ -1287,6 +1287,14 @@ const sessionState = (sessionId, enabled, allowedTools = [], revision = 0, stora
 })
 const changeBox = (box, checked) => box.props.onChange({ target: { checked } })
 
+const workspaceEntry = { scenario: 'Batch jobs', provider: 'provider', model: 'worker' }
+function workspaceState(sessionId, patch = {}) {
+  return {
+    sessionId, available: true, workspaceRoot: '/workspace',
+    fileName: 'dsh-orchestrator-model.md', fileExists: false, enabled: false, entries: [], ...patch,
+  }
+}
+
 function deferredSessionResult() {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -1308,17 +1316,24 @@ test('the slot mounts the strict session Remote before any call and releases it 
         assert.equal(contribution.package, '@sshirkit/dsh-orchestrator')
         const expected = createSessionToolsDescriptors()
         assert.deepEqual(plain(contribution.descriptors), plain(expected))
-        assert.deepEqual(plain(contribution.descriptors.map(({ method }) => method)), ['get', 'set', 'setConfig', 'clear'])
+        assert.deepEqual(plain(contribution.descriptors.map(({ method }) => method)), [
+          'get', 'set', 'setConfig', 'clear', 'getWorkspaceRouting', 'setWorkspaceRouting',
+        ])
         for (const [i, descriptor] of expected.entries()) {
           const client = contribution.descriptors[i]
+          const workspace = descriptor.method.endsWith('WorkspaceRouting')
           for (const [j, param] of descriptor.parameters.entries()) {
             const parse = client.parameters[j].codec.create().parse
-            const sample = { sessionId: 'S1', allowedTools: ['a', 'a', 'b'], config: { allowedTools: ['a', 'b'], readOnlyEnabled: true }, expectedRevision: 1 }[param.name]
+            const sample = {
+              sessionId: 'S1', allowedTools: ['a', 'a', 'b'], expectedRevision: 1,
+              config: workspace ? { enabled: true, entries: [workspaceEntry] }
+                : { allowedTools: ['a', 'b'], readOnlyEnabled: true },
+            }[param.name]
             assert.deepEqual(plain(parse(fromWire(sample))), plain(param.codec.create().parse(sample)))
             assert.throws(() => parse(undefined), { name: 'TypeError' })
           }
           const parse = client.result.create().parse
-          const sample = sessionState('S1', false)
+          const sample = workspace ? workspaceState('S1') : sessionState('S1', false)
           assert.deepEqual(plain(parse(fromWire(sample))), descriptor.result.create().parse(sample))
           assert.throws(() => parse(fromWire({ ...sample, unexpected: true })), { name: 'TypeError' })
           assert.throws(() => parse(fromWire({ ...sample, allowedTools: ['mismatch'] })), { name: 'TypeError' })
@@ -1344,6 +1359,67 @@ test('the slot mounts the strict session Remote before any call and releases it 
   assert.equal(unmounted, 1)
   await assert.rejects(sessionRemote.call('get', 'S1'), /unavailable/)
   assert.deepEqual(calls, ['S1'])
+})
+
+test('workspace Remote codecs match the backend for normalization and exact fields', () => {
+  const client = Object.fromEntries(T.createSessionToolsDescriptors().map((item) => [item.method, item]))
+  const server = Object.fromEntries(createSessionToolsDescriptors().map((item) => [item.method, item]))
+  const config = (entry) => ({ enabled: true, entries: [entry] })
+  const result = (entry) => workspaceState('S1', config(entry))
+  const dirty = { scenario: ' a\r\nb\u2028c\u2029d ', provider: ' p ', model: ' m ', reasoningEffort: ' high ' }
+  const clean = { scenario: 'abcd', provider: 'p', model: 'm', reasoningEffort: 'high' }
+  const failure = { ok: false, error: { code: 'UNAVAILABLE', message: 'Missing workspace' } }
+  const invalidEntries = [
+    { ...dirty, unknown: true }, { ...dirty, scenario: ' \r\n\u2028\u2029 ' },
+    { ...dirty, provider: '   ' }, { ...dirty, model: 1 }, { ...dirty, reasoningEffort: null },
+    { scenario: 'valid scenario', model: 'm' }, null,
+  ]
+  const compare = (clientCodec, serverCodec, valid, invalid) => {
+    const parse = clientCodec.create().parse
+    const serverParse = serverCodec.create().parse
+    for (const [wire, normalized] of valid) {
+      assert.deepEqual(plain(parse(fromWire(wire))), normalized)
+      assert.deepEqual(serverParse(wire), normalized)
+    }
+    for (const value of invalid) {
+      assert.throws(() => serverParse(value), TypeError)
+      assert.throws(() => parse(fromWire(value)), { name: 'TypeError' })
+    }
+    return parse
+  }
+  const parseConfig = compare(
+    client.setWorkspaceRouting.parameters[1].codec, server.setWorkspaceRouting.parameters[1].codec,
+    [[config(dirty), config(clean)],
+      [config({ ...dirty, reasoningEffort: '  ' }), config({ scenario: 'abcd', provider: 'p', model: 'm' })],
+      ...[64].map((count) => {
+        const value = { enabled: true, entries: Array(count).fill(workspaceEntry) }
+        return [value, value]
+      })],
+    [{ enabled: true, entries: Array(65).fill(workspaceEntry) }, { enabled: 1, entries: [] },
+      { enabled: true, entries: {} }, { ...config(dirty), unknown: true }, ...invalidEntries.map(config)],
+  )
+  for (const method of ['getWorkspaceRouting', 'setWorkspaceRouting']) {
+    const parseResult = compare(client[method].result, server[method].result,
+      [[result(dirty), result(clean)], [failure, failure], [workspaceState('S1'), workspaceState('S1')]],
+      [workspaceState(''), { ...result(dirty), fileName: 'AGENTS.md' }, { ...result(dirty), workspaceRoot: 3 },
+        { ...result(dirty), available: 'true' }, { ...result(dirty), fileExists: null },
+        { ...result(dirty), enabled: 1 }, { ...result(dirty), extra: true }, ...invalidEntries.map(result),
+        { ...failure, extra: true }, { ...failure, error: { ...failure.error, extra: true } },
+        { ...failure, error: { code: ' ', message: 'message' } },
+        { ...failure, error: { code: 'CODE', message: ' ' } }],
+    )
+    const hiddenField = fromWire(failure)
+    Object.defineProperty(hiddenField.error, 'hidden', { value: true })
+    assert.throws(() => parseResult(hiddenField), { name: 'TypeError' })
+  }
+  const parseEntryWith = (alter) => {
+    const value = fromWire(config(dirty))
+    alter(value.entries[0])
+    return parseConfig(value)
+  }
+  assert.throws(() => parseEntryWith((entry) => Object.setPrototypeOf(entry, {})), { name: 'TypeError' })
+  assert.throws(() => parseEntryWith((entry) => { entry[Symbol('extra')] = 1 }), { name: 'TypeError' })
+  assert.deepEqual(plain(parseEntryWith((entry) => Object.setPrototypeOf(entry, null))), config(clean))
 })
 
 function strictSessionCordis(service, { fiberDisposal = Promise.resolve(), scopeError } = {}) {
@@ -1706,7 +1782,7 @@ test('only for this session snapshots and edits all ten settings without writing
     { worktreeIsolationEnabled: false }, { readOnlyEnabled: true }, { peerReadOnlyConsultEnabled: true },
     { allowedTools: ['delegate', 'orchestrate'] },
   ]
-  assert.deepEqual(calls, [['get', 'A'], ['setConfig', 'A', defaults, 4],
+  assert.deepEqual(calls, [['get', 'A'], ['getWorkspaceRouting', 'A'], ['setConfig', 'A', defaults, 4],
     ...patches.map((patch, index) => ['setConfig', 'A', patch, index + 5])])
   assert.deepEqual(state.config, Object.assign({}, defaults, ...patches))
   scopes.orch.externalSet({ allowedTools: ['compress'], superviseIntervalSeconds: 2400 })
@@ -1830,7 +1906,10 @@ test('late reads and writes cannot overwrite the new session loading, state or e
   await saving
   assert.equal(panel.alert(), 'C unavailable')
   assert.equal(panel.session().props.disabled, true)
-  assert.deepEqual(calls, [['get', 'A'], ['get', 'B'], ['setConfig', 'B'], ['get', 'C']])
+  assert.deepEqual(calls, [
+    ['get', 'A'], ['getWorkspaceRouting', 'A'], ['get', 'B'], ['getWorkspaceRouting', 'B'],
+    ['setConfig', 'B'], ['get', 'C'], ['getWorkspaceRouting', 'C'],
+  ])
   assert.deepEqual(scope.calls, [])
 })
 
@@ -1871,7 +1950,7 @@ test('more settings has a centered body portal and dismisses independently by Es
   const overlay = sub.tree.kids[0]
   const dialog = overlay.kids[0]
   assert.equal(sub.tree.props.target, fakeDocument.body)
-  assert.equal(overlay.props.style.placeItems, 'center')
+  assert.equal(overlay.props.style, T.moreOverlayStyle)
   assert.equal(dialog.props['data-panel'], 'more-settings')
   assert.equal(dialog.props['aria-modal'], true)
   assert.deepEqual(nodes(dialog).flatMap((node) => node.props?.field ?? []), [
@@ -1895,6 +1974,565 @@ test('more settings has a centered body portal and dismisses independently by Es
   assert.equal(panel.more().props['aria-expanded'], false)
 })
 
+
+// ---- Workspace-level model routing ---------------------------------------------------
+
+function fakeWorkspaceRemote(initial = {}) {
+  let state = workspaceState('S1', initial)
+  const calls = []
+  return {
+    calls,
+    async call(method, id, config) {
+      if (method === 'get') return sessionState(id, false)
+      if (method === 'getWorkspaceRouting') {
+        calls.push([method, id])
+        return state
+      }
+      assert.equal(method, 'setWorkspaceRouting')
+      calls.push([method, id, plain(config)])
+      state = { ...state, fileExists: true, ...plain(config) }
+      return state
+    },
+  }
+}
+
+const workspaceGroups = [{
+  id: 'provider',
+  models: [
+    { id: 'worker', name: 'Default worker' },
+    { id: 'alternate', name: 'Alternate', reasoning: { efforts: ['low', 'high'] } },
+  ],
+}]
+
+function mountWorkspaceSettings(test, props = {}) {
+  const picker = mountPicker({
+    scopes: {
+      main: fakeScope(),
+      worker: fakeScope({ initial: { workerProvider: 'provider', workerModel: 'worker' } }),
+      orch: fakeScope(),
+    },
+    loadCatalog: async () => ({ ok: true, value: { groups: workspaceGroups } }),
+    ...props,
+  })
+  test.after(picker.view.unmount)
+  picker.open()
+  const allowed = () => nodes(picker.view.tree).find((node) => node.type === T.AllowedToolsPanel)
+  allowed().props.onMore()
+  const moreNode = () => nodes(picker.view.tree).find((node) => node.type === T.MoreSettingsPanel)
+  const more = mountPickerChild(picker.view, (node) => node.type === T.MoreSettingsPanel)
+  const section = mountPickerChild(more, (node) => node.type === T.WorkspaceRoutingSection)
+  test.after(more.unmount)
+  test.after(section.unmount)
+  const all = () => nodes(section.tree)
+  const rows = () => all().filter((node) => node.props?.['data-row'] === 'workspace-routing-item')
+  return {
+    picker, more, moreNode, section, rows,
+    dialog: () => nodes(more.tree).find((node) => node.props?.['data-panel'] === 'more-settings'),
+    toggle: () => all().find((node) => node.props?.field === 'workspaceModelRouting'),
+    add: () => all().find((node) => node.props?.['data-row'] === 'workspace-routing-virtual'),
+    status: (role) => all().find((node) => node.props?.role === role)?.kids[0],
+  }
+}
+
+function workspaceTranslations(test) {
+  const cleanups = []
+  let dictionaries
+  mod.apply({
+    effect: (setup) => cleanups.push(setup()),
+    locale: { register: (_namespace, value) => { dictionaries = value } },
+    slots: { inject() {} },
+    configForms: { get: () => fakeScope() },
+    remote: { $mount: async () => () => {}, orchestratorSession: {} },
+  })
+  test.after(async () => {
+    for (const cleanup of cleanups) if (typeof cleanup === 'function') await cleanup()
+  })
+  return dictionaries
+}
+
+const rowControl = (row, type) => nodes(row).find((node) => node.type === type)
+const scenarioTrigger = (tree) => nodes(tree).find((node) => node.props?.['aria-haspopup'] === 'listbox')
+const scenarioList = (tree) => nodes(tree).find((node) => node.props?.role === 'listbox')
+const scenarioOption = (tree, value) => nodes(scenarioList(tree)).find((node) => (
+  node.props?.role === 'option' && node.props['data-value'] === value
+))
+
+function pickScenario(row, value) {
+  const control = rowControl(row, T.ScenarioPicker)
+  const view = mount(control.type, control.props)
+  try {
+    scenarioTrigger(view.tree).props.onClick()
+    return scenarioOption(view.tree, value).props.onClick()
+  } finally {
+    view.unmount()
+  }
+}
+
+function mountCustomScenario(panel, row, test) {
+  const view = mountPickerChild(panel.section, (node) => node === rowControl(row(), T.CustomScenarioInput))
+  test.after(view.unmount)
+  return () => rowControl(view.tree, 'textarea')
+}
+
+const editScenario = (field, value) => field().props.onChange({ target: { value } })
+const lastWorkspaceWrite = (remote) => remote.calls.at(-1)[2]
+
+test('workspace settings show bilingual instructions and seed a two-column table with a circled add button', async (test) => {
+  const dictionaries = workspaceTranslations(test)
+  const labels = (locale) => plain(T.workspacePresets((key) => dictionaries[locale][key])).map(({ label }) => label)
+  assert.deepEqual(labels('zh'), [
+    '便宜批量处理情形', '项目重构规划情形', '复杂代码调试情形',
+    '文档与文案撰写情形', '轻量只读检索情形', '高难度架构设计情形',
+  ])
+  assert.deepEqual(labels('en'), [
+    'Cheap batch processing', 'Project refactoring & planning', 'Complex debugging & root-cause analysis',
+    'Documentation & writing', 'Lightweight read-only research', 'Complex architecture & algorithm design',
+  ])
+  const remote = fakeWorkspaceRemote()
+  const panel = mountWorkspaceSettings(test, { sessionRemote: remote, t: (key) => dictionaries.zh[key] })
+  assert.equal(panel.status('status'), dictionaries.zh['workspaceRouting.loading'])
+  assert.equal(panel.toggle().props.disabled, true)
+  await settleSessionPanel()
+  assert.deepEqual(remote.calls, [['getWorkspaceRouting', 'S1']])
+  assert.equal(panel.section.tree.props['data-section'], 'workspace-model-routing')
+  assert.equal(panel.toggle().props.label, '启用工作区级模型指定')
+  assert.match(panel.toggle().props.hint, /dsh-orchestrator-model.md.*不修改.*AGENTS.md.*CLAUDE.md/)
+  assert.match(panel.toggle().props.hint, /每轮委派前.*主代理系统提示词/)
+  assert.equal(panel.dialog().props.style.width, 'min(100%, 400px)')
+  assert.equal(panel.add(), undefined)
+  await panel.toggle().props.onChange(true)
+  assert.equal(panel.dialog().props.style.width, 'min(100%, 640px)')
+  assert.equal(panel.rows().length, 1)
+  const [row] = panel.rows()
+  const table = nodes(panel.section.tree).find((node) => node.kids?.includes(panel.add()))
+  assert.deepEqual(table.kids[0].kids.map((node) => node.kids[0]), ['使用场景', '子代理模型'])
+  const scenario = mountPickerChild(panel.section, (node) => node === rowControl(row, T.ScenarioPicker))
+  test.after(scenario.unmount)
+  assert.equal(scenarioTrigger(scenario.tree).props['data-value'], 'batch')
+  scenarioTrigger(scenario.tree).props.onClick()
+  assert.equal(nodes(scenarioList(scenario.tree)).filter((node) => node.props?.role === 'option').length, 7)
+  assert.equal(rowControl(row, T.RouteRow).props.hideLabel, true)
+  assert.deepEqual(plain(rowControl(row, T.RouteRow).props.route), { provider: 'provider', model: 'worker', effort: '' })
+  assert.equal(panel.add().type, 'button')
+  assert.equal(panel.add().props.style.borderStyle, 'dashed')
+  assert.equal(panel.add().kids[0].props['data-icon'], 'circled-plus')
+  assert.equal(panel.add().kids[0].props.style.borderRadius, '50%')
+  assert.equal(panel.add().kids[0].kids[0], '+')
+  assert.equal(panel.add().kids[1], '添加适用情形…')
+  assert.deepEqual(lastWorkspaceWrite(remote), {
+    enabled: true, entries: [{ scenario: '便宜批量处理情形', provider: 'provider', model: 'worker' }],
+  })
+})
+
+test('presets, custom blur and Enter, model choices, and reasoning effort persist complete rows', async (test) => {
+  const remote = fakeWorkspaceRemote()
+  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  await panel.toggle().props.onChange(true)
+  const row = () => panel.rows()[0]
+  await pickScenario(row(), 'debug')
+  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'workspaceRouting.preset.debug')
+  await pickScenario(row(), '')
+  assert.deepEqual(lastWorkspaceWrite(remote), { enabled: true, entries: [] })
+  assert.ok(nodes(panel.section.tree).some((node) => node.kids?.includes('workspaceRouting.incomplete')))
+  const callCount = remote.calls.length
+  const custom = mountCustomScenario(panel, row, test)
+  editScenario(custom, '  Diagnose regressions  ')
+  assert.equal(remote.calls.length, callCount)
+  await custom().props.onBlur()
+  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'Diagnose regressions')
+  editScenario(custom, 'Review regressions')
+  let intercepted = false
+  await custom().props.onKeyDown({ key: 'Enter', preventDefault() { intercepted = true } })
+  assert.equal(intercepted, true)
+  const model = mountPickerChild(panel.section, (node) => node === rowControl(row(), T.RouteRow))
+  test.after(model.unmount)
+  const trigger = () => nodes(model.tree).find((node) => node.props?.['aria-haspopup'] === 'listbox')
+  assert.equal(trigger().props['aria-label'], 'workspaceRouting.model')
+  assert.equal(model.tree.kids[0], null)
+  trigger().props.onClick()
+  const alternative = nodes(model.tree).find((node) => node.props?.role === 'option' && node.kids[0] === 'Alternate')
+  alternative.props.onClick()
+  await settleSessionPanel()
+  assert.deepEqual(lastWorkspaceWrite(remote), {
+    enabled: true, entries: [{ scenario: 'Review regressions', provider: 'provider', model: 'alternate' }],
+  })
+  await rowControl(model.tree, 'select').props.onChange({ target: { value: 'high' } })
+  assert.deepEqual(lastWorkspaceWrite(remote).entries, [
+    { scenario: 'Review regressions', provider: 'provider', model: 'alternate', reasoningEffort: 'high' },
+  ])
+})
+
+test('the add row uses unused presets, keeps drafts, removes rows, and restores the table on enable', async (test) => {
+  const remote = fakeWorkspaceRemote()
+  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  await panel.toggle().props.onChange(true)
+  for (let i = 0; i < 6; i++) panel.add().props.onClick()
+  assert.deepEqual(panel.rows().map((row) => rowControl(row, T.ScenarioPicker).props.selected), [
+    'batch', 'refactor', 'debug', 'writing', 'research', 'architecture', '',
+  ])
+  const lastRow = () => panel.rows().at(-1)
+  const custom = mountCustomScenario(panel, lastRow, test)
+  assert.equal(custom().props.value, '')
+  assert.equal(rowControl(lastRow(), T.RouteRow).props.route.model, '')
+  editScenario(custom, 'Draft with no model')
+  await custom().props.onBlur()
+  assert.equal(lastWorkspaceWrite(remote).entries.length, 1)
+  await rowControl(panel.rows()[1], T.RouteRow).props.onChange({ provider: 'provider', model: 'alternate', effort: '' })
+  const remove = rowControl(panel.rows()[0], 'button')
+  assert.equal(remove.props['aria-label'], 'workspaceRouting.delete')
+  await remove.props.onClick()
+  const saved = lastWorkspaceWrite(remote).entries
+  assert.deepEqual(saved, [{ scenario: 'workspaceRouting.preset.refactor', provider: 'provider', model: 'alternate' }])
+  const ids = panel.rows().map((row) => row.props.key)
+  await panel.toggle().props.onChange(false)
+  assert.equal(panel.dialog().props.style.width, 'min(100%, 400px)')
+  assert.equal(panel.rows().length, 0)
+  assert.equal(panel.add(), undefined)
+  assert.deepEqual(lastWorkspaceWrite(remote), { enabled: false, entries: saved })
+  await panel.toggle().props.onChange(true)
+  assert.deepEqual(lastWorkspaceWrite(remote), { enabled: true, entries: saved })
+  assert.deepEqual(panel.rows().map((row) => row.props.key), ids)
+  assert.equal(custom().props.value, 'Draft with no model')
+})
+
+test('unavailable workspace routing disables the switch for missing sessions and older Remotes', async (test) => {
+  const unavailable = fakeWorkspaceRemote({ available: false })
+  const missing = fakeWorkspaceRemote()
+  const legacy = { async call(method, id) {
+    if (method === 'get') return sessionState(id, false)
+    throw new Error('Unknown Remote method')
+  } }
+  for (const props of [
+    { sessionRemote: unavailable }, { sessionId: undefined, sessionRemote: missing }, { sessionRemote: legacy },
+  ]) {
+    const panel = mountWorkspaceSettings(test, props)
+    await settleSessionPanel()
+    assert.equal(panel.toggle().props.disabled, true)
+    assert.equal(panel.toggle().props.checked, false)
+    assert.equal(panel.status('status'), 'workspaceRouting.unavailable')
+    assert.equal(panel.status('alert'), undefined)
+    assert.equal(panel.add(), undefined)
+  }
+  assert.deepEqual(unavailable.calls, [['getWorkspaceRouting', 'S1']])
+  assert.deepEqual(missing.calls, [])
+})
+
+test('workspace writes run in order and a failed save leaves the draft available for retry', async (test) => {
+  const first = deferredSessionResult()
+  const writes = []
+  const remote = { async call(method, id, config) {
+    if (method === 'get') return sessionState(id, false)
+    if (method === 'getWorkspaceRouting') return workspaceState(id)
+    assert.equal(method, 'setWorkspaceRouting')
+    writes.push(plain(config))
+    if (writes.length === 1) await first.promise
+    if (writes.length === 2) throw new Error('disk refused')
+    return workspaceState(id, config)
+  } }
+  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  const initial = panel.toggle().props.onChange(true)
+  const update = pickScenario(panel.rows()[0], 'research')
+  await settleSessionPanel()
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].entries[0].scenario, 'workspaceRouting.preset.batch')
+  first.resolve()
+  await Promise.all([initial, update])
+  assert.equal(writes[1].entries[0].scenario, 'workspaceRouting.preset.research')
+  assert.equal(panel.status('alert'), 'workspaceRouting.saveFailed')
+  assert.equal(rowControl(panel.rows()[0], T.ScenarioPicker).props.selected, 'research')
+  await pickScenario(panel.rows()[0], 'debug')
+  assert.equal(writes[2].entries[0].scenario, 'workspaceRouting.preset.debug')
+  assert.equal(panel.status('alert'), undefined)
+})
+
+test('late workspace reads and writes cannot update another session or an unmounted picker', async (test) => {
+  const oldRead = deferredSessionResult()
+  const oldWrite = deferredSessionResult()
+  const unmountedRead = deferredSessionResult()
+  const calls = []
+  const remote = { async call(method, id) {
+    if (method === 'get') return sessionState(id, false)
+    calls.push([method, id])
+    if (method === 'setWorkspaceRouting') return oldWrite.promise
+    assert.equal(method, 'getWorkspaceRouting')
+    if (id === 'A') return oldRead.promise
+    if (id === 'D') return unmountedRead.promise
+    return workspaceState(id, { enabled: id === 'B', entries: [workspaceEntry] })
+  } }
+  const panel = mountWorkspaceSettings(test, { sessionId: 'A', sessionRemote: remote })
+  await settleSessionPanel()
+  assert.equal(panel.status('status'), 'workspaceRouting.loading')
+  panel.picker.view.update({ sessionId: 'B' })
+  await settleSessionPanel()
+  oldRead.resolve(workspaceState('A', { available: false }))
+  await settleSessionPanel()
+  assert.equal(panel.toggle().props.checked, true)
+  assert.equal(panel.rows().length, 1)
+  const saving = pickScenario(panel.rows()[0], 'batch')
+  await settleSessionPanel()
+  panel.picker.view.update({ sessionId: 'C' })
+  await settleSessionPanel()
+  oldWrite.reject(new Error('stale write failed'))
+  await saving
+  assert.equal(panel.toggle().props.checked, false)
+  assert.equal(panel.toggle().props.disabled, false)
+  assert.equal(panel.status('alert'), undefined)
+
+  panel.picker.view.update({ sessionId: 'D' })
+  await settleSessionPanel()
+  const lastTree = panel.picker.view.tree
+  panel.picker.view.unmount()
+  unmountedRead.resolve(workspaceState('D', { enabled: true }))
+  await settleSessionPanel()
+  assert.equal(panel.picker.view.tree, lastTree)
+  assert.deepEqual(calls, [
+    ['getWorkspaceRouting', 'A'], ['getWorkspaceRouting', 'B'], ['setWorkspaceRouting', 'B'],
+    ['getWorkspaceRouting', 'C'], ['getWorkspaceRouting', 'D'],
+  ])
+})
+
+test('More settings grows with its content and scrolls within the frame safe area', () => {
+  const { moreOverlayStyle: overlay, morePanelStyle: panel } = T
+  assert.deepEqual(plain(overlay), {
+    position: 'fixed', inset: 0, zIndex: 1110, boxSizing: 'border-box', display: 'flex',
+    alignItems: 'center', justifyContent: 'center', padding: '16px',
+    paddingTop: 'max(16px, calc(var(--dsh-frame-overlay-top, 0px) + 12px))',
+    overflow: 'hidden', background: 'rgba(0, 0, 0, .25)',
+  })
+  assert.equal(panel.height, 'auto')
+  assert.equal(panel.maxHeight, 'calc(100vh - var(--dsh-frame-overlay-top, 0px) - 32px)')
+  assert.equal(panel.display, 'grid')
+  assert.equal(panel.gridTemplateColumns, 'minmax(0, 1fr)')
+  assert.equal(panel.alignContent, 'start')
+  assert.equal(panel.gap, '12px')
+  assert.equal(panel.padding, '14px')
+  assert.equal(panel.overflowY, 'auto')
+  assert.equal(panel.overflowX, 'hidden')
+  assert.equal(panel.overscrollBehavior, 'contain')
+  assert.equal(panel.boxSizing, 'border-box')
+  assert.equal(panel.minHeight, 0)
+})
+
+test('scenario options use theme tokens and keyboard dismissal leaves More open', async (test) => {
+  const remote = fakeWorkspaceRemote({ enabled: true, entries: [workspaceEntry] })
+  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  const scenario = mountPickerChild(panel.section, (node) => node.type === T.ScenarioPicker)
+  test.after(scenario.unmount)
+  const trigger = () => scenarioTrigger(scenario.tree)
+  const list = () => scenarioList(scenario.tree)
+  const style = trigger().props.style
+  assert.equal(trigger().type, 'button')
+  assert.equal(trigger().props.type, 'button')
+  assert.equal(trigger().props['aria-label'], 'workspaceRouting.scenario')
+  assert.equal(trigger().props['aria-expanded'], false)
+  assert.equal(trigger().props['data-value'], '')
+  assert.equal(style.width, '100%')
+  assert.equal(style.boxSizing, 'border-box')
+  assert.equal(style.minWidth, 0)
+  assert.equal(style.borderRadius, '8px')
+  assert.match(style.background, /--dsw-alias-bg-layer-1/)
+  assert.match(style.color, /--dsw-alias-label-primary/)
+  assert.equal(nodes(scenario.tree).some((node) => node.type === 'select'), false)
+
+  let focused = 0
+  trigger().props.ref.current = {
+    getBoundingClientRect: () => ({ top: 820, bottom: 848, left: 120, width: 180 }),
+    focus: () => { focused += 1 },
+  }
+  let consumed = 0
+  const key = (name) => ({
+    key: name, preventDefault() { consumed += 1 }, stopPropagation() { consumed += 1 },
+  })
+  trigger().props.onKeyDown(key('ArrowDown'))
+  assert.equal(trigger().props['aria-expanded'], true)
+  assert.equal(nodes(scenario.tree).find((node) => node.type === 'portal').props.target, fakeDocument.body)
+  assert.equal(list().props['data-side'], 'up')
+  assert.equal(list().props.style.width, 180)
+  assert.equal(list().props.style.zIndex, 1120)
+  assert.equal(list().props.style.boxSizing, 'border-box')
+  assert.equal(list().props.style.background, 'var(--dsw-alias-bg-layer-2, Canvas)')
+  assert.equal(list().props.style.color, 'var(--dsw-alias-label-primary, CanvasText)')
+  const option = scenarioOption(scenario.tree, '')
+  assert.equal(option.props['aria-selected'], true)
+  const bindList = list().props.ref
+  bindList({ contains: (target) => target === option })
+  pointerDown(option)
+  assert.ok(list())
+  assert.ok(panel.moreNode())
+
+  const escape = key('Escape')
+  const beforeEscape = consumed
+  const keydown = fakeDocument.listeners.filter(({ type }) => type === 'keydown').at(-1)
+  keydown.fn(escape)
+  assert.equal(consumed, beforeEscape)
+  list().props.onKeyDown(escape)
+  bindList(null)
+  assert.equal(consumed, beforeEscape + 2)
+  assert.equal(list(), undefined)
+  assert.equal(focused, 1)
+  assert.ok(panel.moreNode())
+
+  trigger().props.onClick()
+  list().props.onKeyDown(key('ArrowDown'))
+  list().props.onKeyDown(key('ArrowUp'))
+  list().props.onKeyDown(key('ArrowUp'))
+  await list().props.onKeyDown(key('Enter'))
+  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'workspaceRouting.preset.architecture')
+  assert.equal(trigger().props['data-value'], 'architecture')
+  const overlay = panel.more.tree.kids[0]
+  const backdrop = {}
+  overlay.props.ref.current = { contains: (target) => target === backdrop }
+  trigger().props.onClick()
+  pointerDown(backdrop)
+  assert.equal(list(), undefined)
+  assert.ok(panel.moreNode())
+})
+
+test('the native reasoning select gives every option a theme background and foreground', () => {
+  const view = mount(T.RouteRow, {
+    label: 'Worker', route: { provider: 'p', model: 'm', effort: '' },
+    groups: [{ id: 'p', models: [{ id: 'm', reasoning: { efforts: [{ id: 'high' }] } }] }],
+    disabled: false, onChange() {}, t,
+  })
+  const select = rowControl(view.tree, 'select')
+  assert.equal(select.props.style.boxSizing, 'border-box')
+  const options = nodes(select).filter((node) => node.type === 'option')
+  assert.deepEqual(options.map(({ props }) => props.value), ['', 'high'])
+  for (const { props } of options) {
+    assert.equal(props.style.background, 'var(--dsw-alias-bg-layer-2, Canvas)')
+    assert.equal(props.style.color, 'var(--dsw-alias-label-primary, CanvasText)')
+  }
+  view.unmount()
+})
+
+test('the custom textarea wraps on focus and saves each collapse only once', async (test) => {
+  const remote = fakeWorkspaceRemote({ enabled: true, entries: [workspaceEntry] })
+  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  const scenario = mountPickerChild(panel.section, (node) => node.type === T.ScenarioPicker)
+  test.after(scenario.unmount)
+  const field = mountCustomScenario(panel, () => panel.rows()[0], test)
+  const node = {
+    dataset: { customScenario: 'true' },
+    style: {}, scrollHeight: 0, scrollTop: 0, scrollLeft: 0,
+    blur: () => field().props.onBlur({ currentTarget: node }),
+  }
+  const checkCollapsed = () => {
+    assert.equal(field().props['data-expanded'], 'false')
+    assert.equal(field().props.style.height, '28px')
+    assert.equal(field().props.style.whiteSpace, 'nowrap')
+    assert.equal(field().props.style.textOverflow, 'ellipsis')
+  }
+  assert.equal(field().props.rows, 1)
+  for (const k of ['width', 'minWidth', 'boxSizing', 'borderRadius']) {
+    assert.equal(field().props.style[k], scenarioTrigger(scenario.tree).props.style[k])
+  }
+  checkCollapsed()
+  field().props.ref.current = node
+  field().props.onFocus()
+  assert.equal(node.style.height, '28px')
+  assert.equal(field().props['data-expanded'], 'true')
+  assert.equal(field().props.style.whiteSpace, 'pre-wrap')
+  assert.equal(field().props.style.overflowWrap, 'anywhere')
+
+  const count = () => remote.calls.filter(([method]) => method === 'setWorkspaceRouting').length
+  node.scrollHeight = 58
+  editScenario(field, 'Review\r\nlarge\u2028code\u2029changes')
+  assert.equal(field().props.value, 'Review large code changes')
+  assert.equal(node.style.height, '60px')
+  assert.equal(count(), 0)
+  node.scrollTop = 12
+  node.scrollLeft = 18
+  await node.blur()
+  checkCollapsed()
+  assert.equal(node.style.height, '28px')
+  assert.equal(node.scrollTop, 0)
+  assert.equal(node.scrollLeft, 0)
+  assert.equal(count(), 1)
+  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'Review large code changes')
+
+  field().props.onFocus()
+  editScenario(field, 'Run regression tests')
+  let prevented = 0
+  const enter = { key: 'Enter', currentTarget: node, preventDefault() { prevented += 1 } }
+  field().props.onKeyDown({ ...enter, nativeEvent: { isComposing: true } })
+  assert.equal(prevented, 0)
+  assert.equal(count(), 1)
+  await field().props.onKeyDown(enter)
+  checkCollapsed()
+  assert.equal(prevented, 1)
+  assert.equal(count(), 2)
+  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'Run regression tests')
+
+  field().props.onFocus()
+  const escape = {
+    key: 'Escape', target: node, currentTarget: node,
+    preventDefault() { prevented += 1 }, stopPropagation() { prevented += 1 },
+  }
+  fakeDocument.listeners.filter(({ type }) => type === 'keydown').at(-1).fn(escape)
+  assert.equal(prevented, 1)
+  field().props.onKeyDown(escape)
+  checkCollapsed()
+  assert.equal(prevented, 3)
+  assert.ok(panel.moreNode())
+})
+
+test('workspace model portals keep More open and Escape closes the list first', async (test) => {
+  const remote = fakeWorkspaceRemote({ enabled: true, entries: [workspaceEntry] })
+  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  const model = mountPickerChild(panel.section, (node) => node.type === T.RouteRow)
+  test.after(model.unmount)
+  nodes(model.tree).find((node) => node.props?.['aria-haspopup'] === 'listbox').props.onClick()
+  const list = () => nodes(model.tree).find((node) => node.props?.role === 'listbox')
+  const option = nodes(list()).find((node) => node.props?.role === 'option')
+  const listRef = list().props.ref
+  listRef({ contains: (target) => target === option })
+  assert.ok(list().props.style.zIndex > panel.more.tree.kids[0].props.style.zIndex)
+  pointerDown(option)
+  assert.ok(panel.moreNode())
+  assert.ok(list())
+  let consumed = 0
+  const escape = {
+    key: 'Escape', preventDefault() { consumed++ }, stopPropagation() { consumed++ },
+  }
+  const keydown = fakeDocument.listeners.filter(({ type }) => type === 'keydown').at(-1)
+  keydown.fn(escape)
+  assert.equal(consumed, 0)
+  list().props.onKeyDown(escape)
+  assert.equal(list(), undefined)
+  listRef(null)
+  assert.ok(panel.moreNode())
+  keydown.fn(escape)
+  assert.equal(panel.moreNode(), undefined)
+})
+
+test('a shared list ref retains the latest model list when another row unmounts', (test) => {
+  const listRef = { current: null }
+  const props = { label: 'worker', route: { provider: '', model: '', effort: '' }, groups: [], listRef, t }
+  const first = mount(T.RouteRow, props)
+  const second = mount(T.RouteRow, props)
+  test.after(first.unmount)
+  test.after(second.unmount)
+  const attach = (view) => {
+    nodes(view.tree).find((node) => node.props?.['aria-haspopup'] === 'listbox').props.onClick()
+    return nodes(view.tree).find((node) => node.props?.role === 'listbox').props.ref
+  }
+  const bindFirst = attach(first)
+  const firstList = {}
+  const bindSecond = attach(second)
+  const secondList = {}
+  bindFirst(firstList)
+  bindSecond(secondList)
+  bindFirst(null)
+  assert.equal(listRef.current, secondList)
+  bindSecond(null)
+  assert.equal(listRef.current, null)
+})
 
 // ---- The model list inside a clipped popover ------------------------------------------
 
@@ -2101,7 +2739,7 @@ test('a click inside the portalled list keeps it open, a click outside closes it
   anchor.props.ref.current = { contains: (target) => target === trigger }
   // The list lives under `document.body`, so `box.contains` is false for its own options. Without
   // the list's own ref the pointerdown capture would close it before the option click fired.
-  list.props.ref.current = { contains: (target) => target === inside }
+  list.props.ref({ contains: (target) => target === inside })
   pointerDown(inside)
   assert.ok(row.listbox(), 'a pointerdown inside the list leaves it open')
   pointerDown(trigger)
@@ -2113,8 +2751,8 @@ test('a click inside the portalled list keeps it open, a click outside closes it
 })
 
 test('the list paints above the composer menus once it is portalled', () => {
-  assert.equal(T.dropdownStyle.zIndex, 1100)
-  assert.equal(T.dropdownStyleOf(null).zIndex, 1100)
+  assert.equal(T.dropdownStyle.zIndex, 1120)
+  assert.equal(T.dropdownStyleOf(null).zIndex, 1120)
 })
 
 test('the allowed-tools card fills the stretched column without reporting a content height', () => {

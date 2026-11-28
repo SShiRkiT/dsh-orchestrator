@@ -324,7 +324,23 @@ test('Typert binding exposes strict, top-level session resources and releases bo
     return async () => registered.clear()
   }
   const controller = createSessionTools()
-  const remote = mountSessionToolsRemote(ctx, controller)
+  const routingCalls = []
+  const routingState = {
+    sessionId: 'A', available: true, workspaceRoot: '/workspace',
+    fileName: 'dsh-orchestrator-model.md', fileExists: true, enabled: true,
+    entries: [{ scenario: 'review', provider: 'p', model: 'm' }],
+  }
+  const workspaceRouting = {
+    async get(sessionId) {
+      routingCalls.push(['get', sessionId])
+      return routingState
+    },
+    async set(sessionId, config) {
+      routingCalls.push(['set', sessionId, config])
+      return { ...routingState, ...config }
+    },
+  }
+  const remote = mountSessionToolsRemote(ctx, controller, workspaceRouting)
   assert.equal(remote.available, true)
   const service = services.get(SESSION_TOOLS_NAMESPACE)
   assert.equal(Object.isFrozen(service.typertRemote), true)
@@ -333,6 +349,7 @@ test('Typert binding exposes strict, top-level session resources and releases bo
   assert.deepEqual([...registered.values()].map(({ method, parameters }) => [method, parameters.map(({ name }) => name)]), [
     ['get', ['sessionId']], ['set', ['sessionId', 'allowedTools', 'expectedRevision']],
     ['setConfig', ['sessionId', 'config', 'expectedRevision']], ['clear', ['sessionId', 'expectedRevision']],
+    ['getWorkspaceRouting', ['sessionId']], ['setWorkspaceRouting', ['sessionId', 'config']],
   ])
   for (const descriptor of registered.values()) {
     assert.deepEqual(descriptor.invocation, { kind: 'direct' })
@@ -353,10 +370,33 @@ test('Typert binding exposes strict, top-level session resources and releases bo
   assert.deepEqual(state.config, defaultConfig())
   assert.throws(() => parse({ ...state, allowedTools: ['read'] }), /must match config.allowedTools exactly/)
   assert.throws(() => parse({ ...state, config: { ...state.config, extra: true } }), TypeError)
+  const getRouting = registered.get(SESSION_TOOLS_PACKAGE + '/' + SESSION_TOOLS_NAMESPACE + '/getWorkspaceRouting')
+  const setRouting = registered.get(SESSION_TOOLS_PACKAGE + '/' + SESSION_TOOLS_NAMESPACE + '/setWorkspaceRouting')
+  assert.equal(getRouting.result.typeSymbol, 'OrchestratorWorkspaceRoutingResult')
+  assert.equal(setRouting.result.typeSymbol, 'OrchestratorWorkspaceRoutingResult')
+  const configCodec = setRouting.parameters[1].codec
+  assert.equal(configCodec.typeSymbol, 'OrchestratorWorkspaceRoutingConfig')
+  const config = configCodec.create().parse({ enabled: false, entries: routingState.entries })
+  assert.throws(() => configCodec.create().parse({ ...config, unknown: true }), TypeError)
+  assert.deepEqual(getRouting.result.create().parse(await service.getWorkspaceRouting('A')), routingState)
+  assert.deepEqual(setRouting.result.create().parse(await service.setWorkspaceRouting('A', config)), {
+    ...routingState, enabled: false,
+  })
+  assert.deepEqual(routingCalls, [['get', 'A'], ['set', 'A', config]])
   await remote.dispose()
   await remote.dispose()
   assert.equal(remote.available, false)
   assert.equal(services.size + registered.size, 0)
+
+  const withoutRouting = mountSessionToolsRemote(ctx, controller)
+  const fallback = services.get(SESSION_TOOLS_NAMESPACE)
+  const unavailable = {
+    ok: false,
+    error: { code: 'WORKSPACE_ROUTING_UNAVAILABLE', message: 'Workspace model routing is unavailable' },
+  }
+  assert.deepEqual(getRouting.result.create().parse(await fallback.getWorkspaceRouting('A')), unavailable)
+  assert.deepEqual(setRouting.result.create().parse(await fallback.setWorkspaceRouting('A', config)), unavailable)
+  await withoutRouting.dispose()
   const absent = mountSessionToolsRemote({}, controller)
   assert.equal(absent.available, false)
   assert.match(absent.error, /unavailable/)
