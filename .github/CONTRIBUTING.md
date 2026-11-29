@@ -36,7 +36,7 @@ For backend or UI changes involving a running host, include the host version and
 
 ## Documentation rule / 文档同步规范
 
-[README.zh.md](../README.zh.md) is the Simplified Chinese source of truth for user documentation. [README.md](../README.md) is the default English page displayed on GitHub. Every PR that changes a feature, configuration, or UI must update both files together. Update the Chinese README first, then sync the English README in the same PR. Update the relevant architecture decision record in [docs/adr/](../docs/adr/) when an architectural decision changes.
+[README.zh.md](../README.zh.md) is the Simplified Chinese source of truth for user documentation. [README.md](../README.md) is the default English page displayed on GitHub. Every PR that changes a feature, configuration, or UI must update both files together. Update the Chinese README first, then sync the English README in the same PR.
 
 ## Submit a pull request / 提交 PR
 

@@ -20,7 +20,7 @@
 - [ ] Client UI / 客户端界面 ([lib/client.js](../lib/client.js))
 - [ ] Cordis service patch / Cordis 服务补丁 ([cordis.patch.yml](../cordis.patch.yml))
 - [ ] Tests / 测试 ([test/](../test/))
-- [ ] Documentation / 文档 ([README.zh.md](../README.zh.md), [README.md](../README.md), [docs/adr/](../docs/adr/))
+- [ ] Documentation / 文档 ([README.zh.md](../README.zh.md), [README.md](../README.md))
 
 ## Checklist / 检查清单
 

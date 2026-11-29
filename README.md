@@ -292,10 +292,9 @@ All 15 user-configurable fields below are `volatile` (dynamic hot config, no res
 
 </div>
 
-The Chinese README is maintained first, and this English version is kept in sync. These documents cover terminology, architecture decisions, contribution workflows, and support channels:
+The Chinese README is maintained first, and this English version is kept in sync. These documents cover terminology, contribution workflows, and support channels:
 
 - Project glossary [`GLOSSARY.md`](docs/GLOSSARY.md)
-- Architecture decision records (ADRs) [`docs/adr/`](docs/adr/)
 - Release notes [`docs/releases/`](docs/releases/)
 - Contribution guide [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md)
 - Code of conduct [`.github/CODE_OF_CONDUCT.md`](.github/CODE_OF_CONDUCT.md)
