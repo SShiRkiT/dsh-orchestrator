@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { PEER_CONSULT_SOURCE_KIND } from '../lib/read-index.js'
 import { SESSION_TOOLS_DOMAIN, SESSION_TOOLS_NAMESPACE } from '../lib/session-tools.js'
+import { encodeRecordKey } from '../lib/state-store.js'
 import { NATIVE_TEAM_TOOLS } from '../lib/tool-surface.js'
 
 // Exercise the real plugin assembly; only the host-framework imports and services are fake.
@@ -144,7 +145,7 @@ function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, co
   }
   return {
     cwd, config, ctx, parent, starts, notices, prompts, toolSpecs, makeRoot, removed, replacements,
-    event: (name, ...args) => subscriptions.get(name)(...args),
+    event: (name, ...args) => subscriptions.get(name)?.(...args),
     check: (name, agent = parent, args = {}) => checkExecution(executionOf(name, agent, args)),
     checkPtc(agent, name, args = {}, outerArgs = {}) {
       // Model the rc.5 guard stages. The executor creates the SDK call only after the outer
@@ -447,76 +448,98 @@ test('Team-off dispatch accepts the same optional fields with global and session
   }
 })
 
-test('main model routing applies live session overrides and restores persisted routes on cold creation', async (t) => {
-  const storage = sessionStorage()
-  const initial = { provider: 'global', model: 'first' }
-  const updated = { provider: 'global', model: 'second' }
-  const pinned = { provider: 'session', model: 'pinned', reasoningEffort: 'high' }
-  let globalRoute = initial
-  const globalsWritten = []
-  const hostModel = {
-    currentSelection: () => globalRoute,
-    mutate: (route) => globalsWritten.push(route),
+test('ADR-0009: native main model changes and cold legacy creation never select root models', async (t) => {
+  const legacy = {
+    sessionId: 'legacy', revision: 3, updatedAt: 100,
+    config: { mainRoute: { provider: 'retired', model: 'pinned' }, readOnlyEnabled: true },
   }
-  const hostModelFor = (root, h) => {
-    const select = t.mock.fn((route) => { root.route = route })
-    return {
-      select,
-      model: { select },
-      routes: () => select.mock.calls.map(({ arguments: [route] }) => route),
-      async preparedRoute(agent) {
-        await h.preStep([], {
-          agent,
-          next: async () => {
-            root.prepared = root.route
-            return { kind: 'enter', messages: [] }
-          },
-        })
-        return root.prepared
-      },
-    }
+  const storage = sessionStorage(new Map([[encodeRecordKey(legacy.sessionId), legacy]]))
+  let globalRoute = { provider: 'global', model: 'first' }
+  const currentSelection = t.mock.fn(() => globalRoute)
+  const mutate = t.mock.fn()
+  const resolveCallConfig = t.mock.fn()
+  const host = {
+    ...storage.host, agentDefaultModel: { currentSelection, mutate }, llm: { resolveCallConfig },
   }
-  const h = harness(t, { host: { ...storage.host, agentDefaultModel: hostModel } })
-  const active = hostModelFor({ route: initial }, h)
-  const inherited = hostModelFor({ route: initial }, h)
-  const a = h.makeRoot('active', { model: active.model })
-  const b = h.makeRoot('inherited', { model: inherited.model })
+  const h = harness(t, { host })
+  const selectors = Array.from({ length: 4 }, () => t.mock.fn())
+  h.parent.model = { select: selectors[0] }
+  const a = h.makeRoot('active', { model: { select: selectors[1] } })
+  h.makeRoot('inherited', { model: { select: selectors[2] } })
   const before = await storage.remote.get(a.id)
-  await drain()
-  assert.equal(await active.preparedRoute(a), initial)
-  const changed = await storage.remote.setConfig(a.id, { mainRoute: pinned }, before.revision)
-  assert.deepEqual(changed.config.mainRoute, pinned)
-  assert.deepEqual(await active.preparedRoute(a), pinned)
-  assert.deepEqual(active.routes(), [pinned])
-  assert.deepEqual(inherited.routes(), [])
-  assert.equal(hostModel.currentSelection(), initial)
-
-  globalRoute = updated
-  h.event('settings/document-updated')
-  h.event('settings/document-updated')
-  assert.deepEqual(active.routes(), [pinned])
-  assert.deepEqual(inherited.routes(), [updated])
-  assert.deepEqual(await inherited.preparedRoute(b), updated)
-
-  const coldStorage = sessionStorage(storage.rows)
-  const cold = harness(t, { host: { ...coldStorage.host, agentDefaultModel: hostModel } })
-  await coldStorage.remote.get(cold.parent.id)
-  await drain()
-  const restored = hostModelFor({ route: updated }, cold)
-  const resumed = cold.makeRoot(a.id, { model: restored.model, announce: false })
-  assert.deepEqual(restored.routes(), [])
-  await cold.event('agent/created', { agent: resumed, source: 'resume' })
-  assert.deepEqual(restored.routes(), [pinned])
-  assert.deepEqual(await restored.preparedRoute(resumed), pinned)
-
-  const cleared = await storage.remote.clear(a.id, changed.revision)
+  const pinned = await storage.remote.setConfig(a.id, { readOnlyEnabled: true }, before.revision)
+  assert.equal(pinned.enabled, true)
+  globalRoute = { provider: 'global', model: 'second' }
+  for (const event of ['settings/document-updated', 'loader/volatile-update', 'settings/document-updated']) {
+    await h.event(event, { name: 'agent-default-model' })
+  }
+  const resumed = h.makeRoot(legacy.sessionId, { model: { select: selectors[3] }, announce: false })
+  await h.event('agent/created', { agent: resumed, source: 'resume' })
+  const restored = await storage.remote.get(resumed.id)
+  assert.equal(restored.storageReady, true)
+  assert.equal(restored.config.readOnlyEnabled, true)
+  assert.equal(Object.hasOwn(restored.config, 'mainRoute'), false)
+  const cleared = await storage.remote.clear(a.id, pinned.revision)
   assert.equal(cleared.enabled, false)
-  assert.deepEqual(cleared.config.mainRoute, updated)
-  assert.deepEqual(active.routes(), [pinned, updated])
-  assert.deepEqual(await active.preparedRoute(a), updated)
-  assert.deepEqual(inherited.routes(), [updated])
-  assert.deepEqual(globalsWritten, [])
-  assert.equal(hostModel.currentSelection(), updated)
+  await drain()
+  for (const select of selectors) assert.equal(select.mock.callCount(), 0)
+  assert.equal(currentSelection.mock.callCount(), 0)
+  assert.equal(mutate.mock.callCount(), 0)
+  assert.equal(resolveCallConfig.mock.callCount(), 0)
+})
+
+test('ADR-0009: scenario prompts isolate session overrides and immediately inherit after clear', async (t) => {
+  const storage = sessionStorage()
+  const contexts = new Map()
+  const globalEntries = [{ scenario: '全局调研', provider: 'global', model: 'research' }]
+  const sessionEntries = [{ scenario: '会话实现', provider: 'session', model: 'build', reasoningEffort: 'high' }]
+  const h = harness(t, {
+    host: { ...storage.host, systemPrompt: {
+      getContextOrder: () => 12,
+      context(block) { contexts.set(block.name, block); return () => contexts.delete(block.name) },
+    } },
+    config: { scenarioRoutingEnabled: true, scenarioRoutingEntries: globalEntries },
+  })
+  const routing = contexts.get('orchestrator:scenario-model-routing')
+  assert.equal(routing.order, 12)
+  assert.equal(routing.interpolate, false)
+  const a = h.parent
+  const b = h.makeRoot('B')
+  const before = await storage.remote.get(a.id)
+  const promptFor = (agent) => routing.text({ agent })
+  assert.match(promptFor(a), /全局调研 \| `global` \| `research`/)
+  assert.equal(promptFor(a), promptFor(b))
+  const scoped = await storage.remote.setConfig(a.id, {
+    ...before.config, scenarioRoutingEnabled: true, scenarioRoutingEntries: sessionEntries,
+  }, before.revision)
+  assert.equal(scoped.enabled, true)
+  assert.match(promptFor(a), /会话实现 \| `session` \| `build` \| `high`/)
+  assert.doesNotMatch(promptFor(a), /全局调研/)
+  assert.match(promptFor(b), /全局调研/)
+  assert.doesNotMatch(promptFor(b), /会话实现/)
+  assert.deepEqual(h.config.scenarioRoutingEntries, globalEntries)
+  assert.deepEqual((await storage.remote.get(b.id)).config.scenarioRoutingEntries, globalEntries)
+  const rows = [...storage.rows.values()]
+  assert.deepEqual(rows.map(({ sessionId }) => sessionId), [a.id])
+  assert.deepEqual(rows[0].config.scenarioRoutingEntries, sessionEntries)
+  assert.ok(storage.domains.has(SESSION_TOOLS_DOMAIN))
+
+  h.config.scenarioRoutingEntries = [{ scenario: '全局审查', provider: 'global', model: 'review' }]
+  h.event('loader/volatile-update')
+  assert.match(promptFor(a), /会话实现/)
+  assert.match(promptFor(b), /全局审查/)
+  h.config.scenarioRoutingEnabled = false
+  assert.equal(promptFor(b), '')
+  assert.match(promptFor(a), /会话实现/)
+  h.config.scenarioRoutingEnabled = true
+  const disabled = await storage.remote.setConfig(a.id, { scenarioRoutingEnabled: false }, scoped.revision)
+  assert.equal(promptFor(a), '')
+  assert.match(promptFor(b), /全局审查/)
+  const cleared = await storage.remote.clear(a.id, disabled.revision)
+  assert.equal(cleared.enabled, false)
+  assert.match(promptFor(a), /全局审查/)
+  assert.equal(promptFor(a), promptFor(b))
+  assert.equal(storage.rows.size, 0)
 })
 
 test('read-only dispatch is opt-in for the model schema, execution and guidance', async (t) => {

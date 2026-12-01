@@ -15,7 +15,8 @@ import { encodeRecordKey } from '../lib/state-store.js'
 function defaultConfig(allowedTools = []) {
   return {
     enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false,
-    peerReadOnlyConsultEnabled: false, mainRoute: null, workerRoute: null,
+    peerReadOnlyConsultEnabled: false, workerRoute: null,
+    scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
     superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
     superviseUnlimited: false, allowedTools,
   }
@@ -104,6 +105,117 @@ test('scoped records are durable and preserve explicit empty/default snapshots',
   assert.deepEqual(globalAllowed, ['glob'])
   const stale = await reopened.set(a.sessionId, ['read'], empty.revision)
   assert.equal(stale.error.code, 'REVISION_CONFLICT')
+})
+
+test('historical mainRoute is ignored on load and disappears from subsequent writes', async (t) => {
+  const key = encodeRecordKey('legacy-root')
+  const workerRoute = { provider: 'worker', model: 'retained' }
+  const rows = new Map([[key, {
+    sessionId: 'legacy-root', revision: 7, updatedAt: 100,
+    config: { mainRoute: { obsolete: 'unvalidated' }, workerRoute, readOnlyEnabled: true, allowedTools: ['read'] },
+  }]])
+  const facility = memoryFacility({ rows })
+  const controller = createSessionTools({ facility })
+  t.after(() => controller.close())
+  const state = await controller.get('legacy-root')
+  assert.equal(state.storageReady, true)
+  assert.equal(state.enabled, true)
+  assert.equal(state.revision, 7)
+  assert.deepEqual(state.config, { ...defaultConfig(['read']), workerRoute, readOnlyEnabled: true })
+  assert.equal(Object.hasOwn(state.config, 'mainRoute'), false)
+  assert.equal(Object.hasOwn(rows.get(key).config, 'mainRoute'), true, 'reading does not rewrite history')
+  const saved = await controller.setConfig(state.sessionId, { superviseUnlimited: true }, state.revision)
+  assert.equal(saved.revision, 8)
+  assert.equal(Object.hasOwn(rows.get(key).config, 'mainRoute'), false)
+  assert.deepEqual(rows.get(key).config.workerRoute, workerRoute)
+  await controller.close()
+  const reopened = createSessionTools({ facility })
+  t.after(() => reopened.close())
+  assert.deepEqual(await reopened.get(state.sessionId), saved)
+})
+
+test('scenario settings are normalized, copied, bounded and validated before storage', async (t) => {
+  const facility = memoryFacility()
+  const controller = createSessionTools({ facility })
+  t.after(() => controller.close())
+  const initial = await controller.get('A')
+  const entries = [
+    { scenario: ' 调研\r\n文档 ', provider: ' p ', model: ' m ', reasoningEffort: ' high ' },
+    { scenario: '实现', provider: 'p', model: 'm2', reasoningEffort: '   ' },
+  ]
+  const saved = await controller.setConfig('A', {
+    scenarioRoutingEnabled: true, scenarioRoutingEntries: entries, allowedTools: ['read', 'read'],
+  }, initial.revision)
+  const expected = [
+    { scenario: '调研文档', provider: 'p', model: 'm', reasoningEffort: 'high' },
+    { scenario: '实现', provider: 'p', model: 'm2' },
+  ]
+  assert.equal(saved.config.scenarioRoutingEnabled, true)
+  assert.deepEqual(saved.config.scenarioRoutingEntries, expected)
+  assert.deepEqual(saved.allowedTools, ['read'])
+  entries[0].model = 'mutated-input'
+  saved.config.scenarioRoutingEntries[0].model = 'mutated-result'
+  assert.deepEqual(controller.resolveSessionConfig('A').scenarioRoutingEntries, expected)
+  assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config.scenarioRoutingEntries, expected)
+  const maximal = Array.from({ length: 64 }, (_, index) => ({ ...expected[0], scenario: String(index) }))
+  const bounded = await controller.setConfig('A', { scenarioRoutingEntries: maximal }, saved.revision)
+  assert.equal(bounded.config.scenarioRoutingEntries.length, 64)
+  for (const patch of [
+    { scenarioRoutingEnabled: 'true' }, { scenarioRoutingEnabled: null },
+    { scenarioRoutingEntries: null }, { scenarioRoutingEntries: {} },
+    { scenarioRoutingEntries: [...maximal, expected[0]] },
+    { scenarioRoutingEntries: [null] }, { scenarioRoutingEntries: Array(1) },
+    { scenarioRoutingEntries: [{ ...expected[0], provider: ' ' }] },
+    { scenarioRoutingEntries: [{ ...expected[0], reasoningEffort: 1 }] },
+    { scenarioRoutingEntries: [{ ...expected[0], extra: true }] },
+  ]) {
+    assert.equal((await controller.setConfig('A', patch, bounded.revision)).error.code, 'INVALID_ARGUMENT')
+    assert.deepEqual(await controller.get('A'), bounded)
+  }
+  const disabled = await controller.setConfig('A', { scenarioRoutingEnabled: false, scenarioRoutingEntries: [] }, bounded.revision)
+  assert.equal(disabled.config.scenarioRoutingEnabled, false)
+  assert.deepEqual(disabled.config.scenarioRoutingEntries, [])
+})
+
+test('removed mainRoute settings are rejected without any model service calls', async (t) => {
+  const currentSelection = t.mock.fn()
+  const select = t.mock.fn()
+  const resolveCallConfig = t.mock.fn()
+  const controller = createSessionTools({ facility: memoryFacility(), ctx: {
+    agentDefaultModel: { currentSelection }, llm: { resolveCallConfig },
+    agents: new Map([['A', { id: 'A', session: { id: 'A' }, model: { select } }]]),
+  } })
+  t.after(() => controller.close())
+  const before = await controller.get('A')
+  for (const mainRoute of [null, { provider: 'p', model: 'm' }]) {
+    const result = await controller.setConfig('A', { mainRoute }, before.revision)
+    assert.equal(result.error.code, 'INVALID_ARGUMENT')
+    assert.match(result.error.message, /unknown config field: mainRoute/)
+  }
+  assert.deepEqual(await controller.get('A'), before)
+  assert.equal(currentSelection.mock.callCount(), 0)
+  assert.equal(select.mock.callCount(), 0)
+  assert.equal(resolveCallConfig.mock.callCount(), 0)
+})
+
+test('clearing a scenario override immediately inherits the latest global configuration', async (t) => {
+  const first = [{ scenario: '全局调研', provider: 'global', model: 'first' }]
+  const local = [{ scenario: '会话实现', provider: 'session', model: 'local' }]
+  let global = { scenarioRoutingEnabled: true, scenarioRoutingEntries: first }
+  const controller = createSessionTools({ facility: memoryFacility(), globalConfigFor: () => global })
+  t.after(() => controller.close())
+  const before = await controller.get('A')
+  const overridden = await controller.setConfig('A', {
+    scenarioRoutingEnabled: false, scenarioRoutingEntries: local,
+  }, before.revision)
+  const latest = [{ scenario: '全局审查', provider: 'global', model: 'latest' }]
+  global = { scenarioRoutingEnabled: true, scenarioRoutingEntries: latest }
+  assert.equal(controller.resolveSessionConfig('A').scenarioRoutingEnabled, false)
+  assert.deepEqual(controller.resolveSessionConfig('A').scenarioRoutingEntries, local)
+  assert.deepEqual(controller.resolveSessionConfig('B'), { ...defaultConfig(), ...global })
+  const cleared = await controller.clear('A', overridden.revision)
+  assert.equal(cleared.enabled, false)
+  assert.deepEqual(cleared.config, { ...defaultConfig(), ...global })
 })
 
 test('the synchronous resolver layers defaults, explicit arrays, Team priority and child exemption', async (t) => {

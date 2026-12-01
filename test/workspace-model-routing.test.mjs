@@ -5,17 +5,21 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
+  MAX_SCENARIO_ROUTING_ENTRIES,
   WORKSPACE_MODEL_FILE,
   WORKSPACE_MODEL_MARKER_RE,
   createWorkspaceModelRouting,
   createWorkspaceRoutingReader,
+  formatScenarioRoutingPrompt,
   formatWorkspaceModelFile,
   formatWorkspaceRoutingPrompt,
+  parseScenarioRoutingEntries,
   parseWorkspaceModelFile,
   parseWorkspaceRoutingConfig,
   parseWorkspaceRoutingEntry,
   parseWorkspaceRoutingResult,
   resolveSessionWorkspaceRoot,
+  sanitizeScenarioRoutingEntries,
 } from '../lib/workspace-model-routing.js'
 
 const entry = { scenario: '代码审查', provider: 'provider-a', model: 'model-a', reasoningEffort: 'high' }
@@ -113,6 +117,69 @@ test('提示词列出适用参数、用户优先级和默认路由', () => {
   assert.match(prompt, /当前用户消息显式指定的模型优先/)
   assert.match(prompt, /无匹配场景时，省略路由参数/)
   assert.match(prompt, /代码审查 \| `provider-a` \| `model-a` \| `high`/)
+})
+
+test('自定义情形路由严格校验数组与 64 项上限并返回独立规范化副本', () => {
+  assert.equal(MAX_SCENARIO_ROUTING_ENTRIES, 64)
+  const input = [
+    { scenario: ' 调研\r\n文档 ', provider: ' p ', model: ' m ', reasoningEffort: ' high ' },
+    { ...entry, reasoningEffort: ' ' },
+  ]
+  const expected = [
+    { scenario: '调研文档', provider: 'p', model: 'm', reasoningEffort: 'high' },
+    { scenario: entry.scenario, provider: entry.provider, model: entry.model },
+  ]
+  const parsed = parseScenarioRoutingEntries(input)
+  assert.deepEqual(parsed, expected)
+  assert.notEqual(parsed, input)
+  assert.notEqual(parsed[0], input[0])
+  input[0].model = 'changed'
+  assert.deepEqual(parsed, expected)
+  assert.deepEqual(parseScenarioRoutingEntries([]), [])
+  assert.equal(parseScenarioRoutingEntries(Array(64).fill(entry)).length, 64)
+  for (const value of [
+    undefined, null, {}, '[]', Array(65).fill(entry), Array(1), [null],
+    [{ ...entry, scenario: '' }], [{ ...entry, provider: 1 }],
+    [{ ...entry, reasoningEffort: undefined }], [{ ...entry, extra: true }],
+  ]) assert.throws(() => parseScenarioRoutingEntries(value), TypeError)
+})
+
+test('全局情形路由容错读取跳过损坏条目并只保留前 64 条合法记录', () => {
+  for (const value of [undefined, null, {}, '[]', 1]) {
+    assert.deepEqual(sanitizeScenarioRoutingEntries(value), [])
+  }
+  const valid = Array.from({ length: 65 }, (_, index) => ({
+    ...entry, scenario: `场景${index}`, reasoningEffort: ' ',
+  }))
+  const input = [null, {}, { ...entry, provider: '' }, valid[0], ...Array(2), ...valid.slice(1)]
+  const expected = valid.slice(0, 64).map(({ scenario, provider, model }) => ({ scenario, provider, model }))
+  const sanitized = sanitizeScenarioRoutingEntries(input)
+  assert.deepEqual(sanitized, expected)
+  assert.notEqual(sanitized[0], valid[0])
+  assert.deepEqual(sanitizeScenarioRoutingEntries([{ ...entry, reasoningEffort: ' high ' }]), [entry])
+  assert.equal(valid[0].reasoningEffort, ' ', '容错读取不改写 profile')
+})
+
+test('自定义情形提示词按精确开关注入并复用工作区表格的转义规则', () => {
+  for (const state of [
+    undefined, null, {}, { ...config, enabled: false }, { ...config, enabled: 1 },
+    { enabled: true }, { ...config, entries: null }, { ...config, entries: {} },
+    { ...config, entries: [] },
+  ]) assert.equal(formatScenarioRoutingPrompt(state), '')
+  assert.equal(formatScenarioRoutingPrompt(config), [
+    '子代理自定义情形模型指定（dsh-orchestrator）', '',
+    '调用 delegate 或 orchestrate 前，根据当前任务判断适用场景，显式填入对应的 provider 和 model。表中列出 reasoning_effort 时一并填入。',
+    '当前用户消息显式指定的模型优先于本表。无匹配场景时，省略路由参数，使用默认子代理配置。', '',
+    '| 使用场景 | provider | model | reasoning_effort |',
+    '| --- | --- | --- | --- |',
+    '| 代码审查 | `provider-a` | `model-a` | `high` |',
+  ].join('\n'))
+  const mixed = parseWorkspaceRoutingConfig({ enabled: true, entries: [
+    { scenario: '审查 | 验证', provider: 'p|q', model: 'm\\|`1', reasoningEffort: 'high|auto' },
+    { scenario: '默认', provider: 'p', model: 'm' },
+  ] })
+  const tableOf = (prompt) => prompt.slice(prompt.indexOf('| 使用场景 |'))
+  assert.equal(tableOf(formatScenarioRoutingPrompt(mixed)), tableOf(formatWorkspaceRoutingPrompt(mixed)))
 })
 
 test('同步提示词使用文件元数据缓存，并刷新外部写入和删除', async (t) => {
@@ -295,26 +362,58 @@ async function loadPlugin() {
   }
 }
 
-test('插件只向开启调度的根代理注入路由表，即使派发工具已出现在工具表', async (t) => {
+test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略旧磁盘提示词', async (t) => {
   const cwd = await workspace(t)
+  const otherCwd = await workspace(t)
   const filename = path.join(cwd, WORKSPACE_MODEL_FILE)
   await fs.promises.writeFile(filename, formatWorkspaceModelFile(config))
   const { apply } = await loadPlugin()
   const root = agent('root', cwd)
+  const other = agent('other', otherCwd)
   const child = agent('child', cwd, { delegationDepth: 1, rootSessionId: 'root' })
   const contexts = new Map()
   const cleanup = []
   let enabled = true
+  let remote
   let toolNames = ['delegate', 'orchestrate']
+  const options = {
+    enabled: { get: () => enabled }, scenarioRoutingEnabled: false, scenarioRoutingEntries: [entry],
+  }
   const ctx = {
-    get(name) { return name === 'systemPrompt' ? this.systemPrompt : undefined },
-    agents: new Map([['root', root], ['child', child]]),
-    sessions: new Map(),
+    get(name) { return this[name] },
+    agents: new Map([['root', root], ['other', other], ['child', child]]),
+    sessions: new Map([[root.id, root.session], [other.id, other.session]]),
     sessionProjections: {},
     subagents: {},
+    logger: { warn() {}, info() {} },
     tools: {
       register: () => () => {},
       definitions: () => toolNames.map((name) => ({ name })),
+    },
+    provide(name, service) {
+      assert.equal(name, 'orchestratorSession')
+      remote = service
+      return () => { remote = undefined }
+    },
+    typert: { register: () => () => {} },
+    storageDomain: {
+      async open(spec) {
+        const tables = new Map(Object.keys(spec.tables).map((name) => [name, new Map()]))
+        let global = spec.global?.initial
+        return {
+          table(name) {
+            const rows = tables.get(name)
+            return {
+              entries: () => rows.entries(),
+              async put(key, value) { rows.set(key, value) },
+              async delete(key) { return rows.delete(key) },
+              async deleteMany(keys) { for (const key of keys) rows.delete(key) },
+            }
+          },
+          global: { get: () => global, async set(value) { global = value } },
+          async close() {},
+        }
+      },
     },
     effect(setup) { cleanup.push(setup()) },
     on() {},
@@ -330,18 +429,49 @@ test('插件只向开启调度的根代理注入路由表，即使派发工具�
     },
   }
   t.after(async () => { for (const dispose of cleanup.reverse()) await dispose() })
-  apply(ctx, { enabled: { get: () => enabled } })
-  const routing = contexts.get('orchestrator:workspace-model-routing')
+  apply(ctx, options)
+  assert.equal(contexts.has('orchestrator:workspace-model-routing'), false)
+  const routing = contexts.get('orchestrator:scenario-model-routing')
   const base = contexts.get('orchestrator:root-dispatch-rule')
   assert.equal(routing.order, 12)
   assert.equal(routing.interpolate, false)
   assert.equal(base.text({ agent: root }), '', '派发工具已声明')
+  assert.equal(routing.text({ agent: root }), '', '关闭情形开关时不读取旧工作区文件')
+  options.scenarioRoutingEnabled = true
   assert.match(routing.text({ agent: root }), /代码审查 \| `provider-a` \| `model-a`/)
+  assert.equal(routing.text({ agent: root }), routing.text({ agent: other }))
   toolNames = []
-  assert.match(base.text({ agent: root }), /dsh-orchestrator-model\.md/)
-  assert.match(routing.text({ agent: root }), /代码审查/)
+  assert.match(base.text({ agent: root }), /面板子代理情形路由表/)
   assert.equal(routing.text({ agent: child }), '')
   assert.equal(routing.text({}), '')
+
+  const before = await remote.get(root.id)
+  const scoped = await remote.setConfig(root.id, {
+    scenarioRoutingEnabled: true,
+    scenarioRoutingEntries: [{ ...entry, scenario: '当前会话', model: 'session-model' }],
+  }, before.revision)
+  assert.equal(scoped.enabled, true)
+  options.scenarioRoutingEntries = [{ ...entry, model: 'global-model' }]
+  assert.match(routing.text({ agent: root }), /session-model/)
+  assert.doesNotMatch(routing.text({ agent: root }), /global-model/)
+  assert.match(routing.text({ agent: other }), /global-model/)
+  options.scenarioRoutingEnabled = false
+  assert.match(routing.text({ agent: root }), /session-model/)
+  assert.equal(routing.text({ agent: other }), '')
+  const cleared = await remote.clear(root.id, scoped.revision)
+  assert.equal(cleared.enabled, false)
+  assert.equal(routing.text({ agent: root }), '')
+  options.scenarioRoutingEnabled = true
+  assert.match(routing.text({ agent: root }), /global-model/)
+  assert.doesNotMatch(routing.text({ agent: root }), /model-a/)
+
+  options.scenarioRoutingEntries = [null, {}, { ...entry, model: 'valid-profile-model', reasoningEffort: ' ' }]
+  assert.match(routing.text({ agent: root }), /valid-profile-model/)
+  for (const damaged of [null, 'not an array', {}]) {
+    options.scenarioRoutingEntries = damaged
+    assert.equal(routing.text({ agent: root }), '')
+  }
+  options.scenarioRoutingEntries = [entry]
   enabled = false
   assert.equal(routing.text({ agent: root }), '')
 })

@@ -100,13 +100,12 @@ In non-Git workspaces and shared mode, the plugin coordinates declared write sco
 
 ### 4. Dispatch Mode Panel
 
-In the **Dispatch** panel next to the composer, main-agent and subagent models are configured completely separately:
-- Both the default main model and default subagent model can be set explicitly.
+The **Dispatch** panel to the right of the composer focuses on subagent dispatch and routing settings. The main-agent model is managed directly by DSH's native model selector, not by the panel, and is no longer broadcast over existing sessions.
 
 > Specify a subagent model for a turn or workspace in your prompt or `AGENTS.md`. The main agent passes `provider` and `model` together and adds `reasoning_effort` only when requested.
 > The workspace’s main-agent model can still be switched independently in DSH’s native model selector.
 
-Starting with `v1.0.7`, you can also manage workspace-level routes visually via **More -> Enable workspace-level model routing**, which writes `dsh-orchestrator-model.md` at the workspace root without touching `AGENTS.md`.
+Starting with `v1.1.0`, the middle of the left column contains the **Enable custom scenario model routing** table, with 6 built-in presets and custom scenarios (up to 64 routes), plus horizontal hover details for truncated text. Routes are global plugin settings shared across all workspaces by default; turning on **Only for this session** switches to independent session settings. When enabled, the plugin injects the table into the main agent's system prompt before each delegation: a scenario route is used only when the main agent judges that the task matches; otherwise the default subagent model is used. Explicit instructions in the current user message still take precedence.
 
 **Set up a tiered model routing table in `AGENTS.md` or your prompt**
 
@@ -240,29 +239,29 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 
 ## Right-Side Composer "Dispatch" Panel
 
-The bilingual panel follows DSH's locale and provides live controls without a restart:
+The bilingual panel follows DSH's locale, uses an `834px`-wide layout with three sections in the left column, and provides live controls without a restart:
 
 - **Enable dispatch mode** toggles the main-agent whitelist gate for open conversations.
-- **Main agent / Subagent default model & reasoning effort** offers a searchable model picker for each route. In global mode, the main-agent default is saved to the host's `agent-default-model`. The worker route applies from the next dispatch unless a task or stage overrides it.
-- **Subagent check interval / check count / Unlimited checks** can be adjusted while workers run.
+- **Default subagent** model and **Reasoning effort** sit in a compact single row at the top left, with keyword search and changes applied from the next dispatch unless a task or stage overrides them. DSH's native model selector manages the main-agent model.
+- **Enable custom scenario model routing** sits in the middle of the left column. It provides 6 built-in presets and custom scenarios (up to 64 routes, with a circled `+` virtual add row), a separator before **Custom scenario…**, and horizontal hover details for truncated text. Global mode shares routes across workspaces; session mode isolates them by session. When enabled, the table is injected into the main agent's system prompt before each delegation; the main agent decides whether a scenario applies, unmatched tasks use the default subagent model, and explicit instructions in the current user message still take precedence.
+- **Subagent check interval (seconds)**, **Subagent check count**, and **Unlimited checks** sit at the bottom left in an adaptive side-by-side layout and can be adjusted while workers run.
 - The **right-hand `Allowed Tools` checklist** lets you search, select tools for the main agent, and reset the list.
 
-Starting with `v1.0.3`, **Only for this session** and **More** sit above a divider at the top of the right column. The switch applies to the entire panel. Turning it on saves a snapshot of the current settings, and subsequent edits stay in this session. The snapshot covers all ten settings: `enabled`, `worktreeIsolationEnabled`, `readOnlyEnabled`, `peerReadOnlyConsultEnabled`, `mainRoute`, `workerRoute`, `superviseIntervalSeconds`, `superviseMaxNoticesPerChild`, `superviseUnlimited`, and `allowedTools`.
+**Only for this session** and **More** sit above a divider at the top of the right column. The switch applies to the entire panel. Turning it on saves a snapshot of the current settings, and subsequent edits stay in this session. Since `v1.1.0`, the snapshot covers **11** settings: `enabled`, `worktreeIsolationEnabled`, `readOnlyEnabled`, `peerReadOnlyConsultEnabled`, `workerRoute`, `scenarioRoutingEnabled`, `scenarioRoutingEntries`, `superviseIntervalSeconds`, `superviseMaxNoticesPerChild`, `superviseUnlimited`, and `allowedTools` (no longer `mainRoute`; that field is automatically ignored in older records).
 
-Session mode leaves global settings and the host's `agent-default-model` intact. A session-specific main model takes effect on the next model step that has yet to be prepared. Turning **Only for this session** off clears the override and automatically restores the current global default model and settings. If session storage is unavailable, the switch is disabled and explicit global editing is still available.
+Session mode leaves global settings intact, and custom scenario routes inherit the global table when there is no session override. Turning **Only for this session** off opens a confirmation dialog: only confirmation discards and clears all independent settings for this session and restores inheritance from global defaults. **Cancel** or `Esc` leaves session settings unchanged. If session storage is unavailable, the switch is disabled and explicit global editing is still available.
 
-**More** opens a separate dialog centered in the conversation. Dismiss it with the close button, `Esc`, or a click on the backdrop.
+**More** opens a separate dialog centered in the conversation, retaining only the following 3 advanced switches. Dismiss it with the close button, `Esc`, or a click on the backdrop.
 
 - **Enable Git Worktree isolation by default** (`worktreeIsolationEnabled`, defaults to `true`) controls isolation for Git write tasks using `isolation: "auto"`.
 - **Enable the read-only parameter** (`readOnlyEnabled`, defaults to `false`) controls whether `delegate` and `orchestrate` expose and accept `readOnly`. With it off, the model is directed to use `isolation: "shared"` for read-only research that needs no isolation. If you enable it, we recommend also enabling **Allow peer consultation**.
 - **Allow peer consultation** (`peerReadOnlyConsultEnabled`, defaults to `false`) lets subagents with the same parent in one session share an index of the files they have read and ask each other about that context via `send_message`. The index contains only paths and locations. The main agent silently filters recognized peer consultation relays.
-- **Enable workspace-level model routing**: expands a two-column table mapping preset or custom usage scenarios to a subagent model and reasoning effort (up to 64 routes, with a circled `+` virtual row to add entries). Routes are saved to a standalone `dsh-orchestrator-model.md` file at the workspace root without modifying existing `AGENTS.md` or `CLAUDE.md`, and are injected into the main agent's system prompt before delegation. Explicit model choices in the current user message still take precedence; unmatched scenarios fall back to the default worker route.
 
 When the composer is centered on the new-session screen (the Hero layout), the Dispatch panel respects the viewport's safe edges and can open above or below the button to avoid being clipped by the top navigation bar.
 
 ## Configuration Reference
 
-All 15 user-configurable fields below are `volatile` (dynamic hot config, no restart required: execution gates reread per call, tool surfaces update on the next request, and worker routes apply on the next dispatch):
+All 17 user-configurable fields below are `volatile` (dynamic hot config, no restart required: execution gates reread per call, tool surfaces update on the next request, and worker routes apply on the next dispatch):
 
 | Field | Default | Description |
 | --- | --- | --- |
@@ -275,6 +274,8 @@ All 15 user-configurable fields below are `volatile` (dynamic hot config, no res
 | `workerProvider` | `""` | Default worker route provider. When no explicit override applies, both this and `workerModel` are required; there is no fallback to the main model. |
 | `workerModel` | `""` | Default worker route model; same requirement as above. |
 | `workerReasoningEffort` | `""` | Default worker reasoning effort; leave empty to let the chosen worker model use its own default. |
+| `scenarioRoutingEnabled` | `false` | Enables global custom scenario model routing for subagents across all workspaces; session settings override it when **Only for this session** is on. |
+| `scenarioRoutingEntries` | `[]` | Global custom scenario routing table (up to 64 entries, each containing `scenario`, `provider`, `model`, and `reasoningEffort`). |
 | `superviseEnabled` | `true` | Master switch for background sidecar supervision (in the host plugin settings card). |
 | `superviseIntervalSeconds` | `600` | Sidecar supervision interval in seconds (`10–86400`); changes apply immediately to running workers. |
 | `superviseMaxNoticesPerChild` | `3` | Maximum supervision notices per subagent (`0–20`). When unlimited checks are off, `0` disables supervision. |
@@ -282,7 +283,7 @@ All 15 user-configurable fields below are `volatile` (dynamic hot config, no res
 | `superviseNotifyOnNoProgress` | `false` | Whether to notify even when a worker's log shows no new activity (in the host plugin settings card; effectively always on when `superviseUnlimited` is enabled). |
 | `restoreTodoOnSupervision` | `true` | Silently restores Todo UI state via `todo/write` from an eligible snapshot during supervision, with no model history entry and zero token cost (in the host plugin settings card). |
 
-> Note: The config schema also includes `toolCatalog`, an **internal read-only runtime mirror** published automatically by the plugin so the Web panel can render the host's complete registered tool list — no manual editing is needed. The main agent's default model lives in the host's `agent-default-model`, read and written by the same Dispatch panel.
+> Note: The config schema also includes `toolCatalog`, an **internal read-only runtime mirror** published automatically by the plugin so the Web panel can render the host's complete registered tool list — no manual editing is needed. The main-agent model is managed directly by DSH's native model selector.
 
 ---
 

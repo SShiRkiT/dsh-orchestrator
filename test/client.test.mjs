@@ -155,7 +155,7 @@ function nodes(tree, out = []) {
 }
 
 function mountField(scope, component = T.SuperviseIntervalField) {
-  const picker = mountPicker({ scopes: { main: fakeScope(), worker: fakeScope(), orch: scope } })
+  const picker = mountPicker({ scopes: { worker: fakeScope(), orch: scope } })
   picker.open()
   const child = mountPickerChild(picker.view, (node) => node.type === component)
   const view = {
@@ -227,17 +227,18 @@ const pointerDown = (target) => {
 const clientRuntime = vm.createContext({
   window: fakeWindow,
   document: fakeDocument,
-  // The field schedules its transient warning; tests drive the timer by hand.
+  // Warning and hover timers are advanced explicitly; cancellation must prevent firing.
   setTimeout: (fn, ms) => {
-    const timer = { fn, ms }
+    const timer = { fn, ms, elapsed: 0, cancelled: false, fired: false }
     timers.push(timer)
     return timer
   },
-  clearTimeout: () => {},
+  clearTimeout: (timer) => { if (timer) timer.cancelled = true },
 })
 vm.runInContext(src, clientRuntime)
 const T = mod.__test
 const t = (k) => k
+const routeFields = { provider: 'provider', model: 'model', effort: 'reasoningEffort', clear: 'unset' }
 // Values built inside the vm context have another Object.prototype; compare them as plain JSON.
 const plain = (v) => JSON.parse(JSON.stringify(v))
 const fromWire = (value) => vm.runInContext(
@@ -253,7 +254,7 @@ test('route keys round-trip, including ids with slashes, and reject junk', () =>
 })
 
 test('routeOf reads the two stored shapes and treats missing fields as empty', () => {
-  assert.deepEqual(plain(T.routeOf(T.MAIN.fields, { provider: 'p', model: 'm', reasoningEffort: 'high' })), {
+  assert.deepEqual(plain(T.routeOf(routeFields, { provider: 'p', model: 'm', reasoningEffort: 'high' })), {
     provider: 'p',
     model: 'm',
     effort: 'high',
@@ -263,7 +264,7 @@ test('routeOf reads the two stored shapes and treats missing fields as empty', (
     model: 'x',
     effort: '',
   })
-  assert.deepEqual(plain(T.routeOf(T.MAIN.fields, undefined)), { provider: '', model: '', effort: '' })
+  assert.deepEqual(plain(T.routeOf(routeFields, undefined)), { provider: '', model: '', effort: '' })
 })
 
 test('routeOps sets provider and model, and sets or unsets the effort', () => {
@@ -272,7 +273,7 @@ test('routeOps sets provider and model, and sets or unsets the effort', () => {
     { op: 'set', path: ['workerModel'], value: 'm' },
     { op: 'set', path: ['workerReasoningEffort'], value: 'high' },
   ])
-  const cleared = T.routeOps(T.MAIN.fields, { provider: 'p', model: 'm', effort: '' })
+  const cleared = T.routeOps(routeFields, { provider: 'p', model: 'm', effort: '' })
   assert.deepEqual(plain(cleared[2]), { op: 'unset', path: ['reasoningEffort'] })
 })
 
@@ -336,8 +337,8 @@ test('saveRoute writes with the snapshot revision and reports success', async ()
 
 test('saveRoute clears a stored effort when the new choice is the model default', async () => {
   const scope = fakeScope()
-  await T.saveRoute(scope, T.MAIN.fields, { provider: 'p', model: 'm', effort: 'high' }, t)
-  const failure = await T.saveRoute(scope, T.MAIN.fields, { provider: 'p', model: 'm', effort: '' }, t)
+  await T.saveRoute(scope, routeFields, { provider: 'p', model: 'm', effort: 'high' }, t)
+  const failure = await T.saveRoute(scope, routeFields, { provider: 'p', model: 'm', effort: '' }, t)
   assert.equal(failure, null)
   assert.equal('reasoningEffort' in scope.getSnapshot().value, false)
 })
@@ -351,25 +352,25 @@ test('clearing the subagent effort must beat the value the plugin bundle ships w
   assert.equal(plain(scope.getSnapshot().value).workerReasoningEffort, '')
 })
 
-test('clearing the main agent effort removes the override, since that field has no empty value', async () => {
+test('clearing an optional route effort removes the override, since that field has no empty value', async () => {
   const scope = fakeScope()
-  await T.saveRoute(scope, T.MAIN.fields, { provider: 'p', model: 'm', effort: 'high' }, t)
-  assert.equal(await T.saveRoute(scope, T.MAIN.fields, { provider: 'p', model: 'm', effort: '' }, t), null)
+  await T.saveRoute(scope, routeFields, { provider: 'p', model: 'm', effort: 'high' }, t)
+  assert.equal(await T.saveRoute(scope, routeFields, { provider: 'p', model: 'm', effort: '' }, t), null)
   assert.equal('reasoningEffort' in plain(scope.getSnapshot().value), false)
 })
 
 test('saveRoute refuses an unwritable or unready scope without calling mutate', async () => {
   for (const scope of [fakeScope({ writable: false }), fakeScope({ status: 'loading' })]) {
-    assert.equal(await T.saveRoute(scope, T.MAIN.fields, { provider: 'p', model: 'm', effort: '' }, t), 'route.readonly')
+    assert.equal(await T.saveRoute(scope, routeFields, { provider: 'p', model: 'm', effort: '' }, t), 'route.readonly')
     assert.equal(scope.calls.length, 0)
   }
 })
 
 test('saveRoute surfaces a rejected write and a write that did not land', async () => {
   const rejected = fakeScope({ reject: 'settings changed since it was read' })
-  assert.match(await T.saveRoute(rejected, T.MAIN.fields, { provider: 'p', model: 'm', effort: '' }, t), /settings changed/)
+  assert.match(await T.saveRoute(rejected, routeFields, { provider: 'p', model: 'm', effort: '' }, t), /settings changed/)
   const dropped = fakeScope({ drop: 'model' })
-  assert.equal(await T.saveRoute(dropped, T.MAIN.fields, { provider: 'p', model: 'm', effort: '' }, t), 'route.saveFailed')
+  assert.equal(await T.saveRoute(dropped, routeFields, { provider: 'p', model: 'm', effort: '' }, t), 'route.saveFailed')
 })
 
 test('apply registers only the picker in input.right and keeps model catalog access', async () => {
@@ -387,11 +388,12 @@ test('apply registers only the picker in input.right and keeps model catalog acc
     ['conversation.input.right', 'orchestrator-route-picker', 11],
   ])
   const props = regs[0].opts.inject('S1')
-  assert.deepEqual([props.scopes.main.ns, props.scopes.worker.ns, props.scopes.orch.ns], [
-    'agent-default-model', 'orchestrator', 'orchestrator',
-  ])
+  assert.deepEqual(Object.keys(props.scopes), ['worker', 'orch'])
+  assert.deepEqual([props.scopes.worker.ns, props.scopes.orch.ns], ['orchestrator', 'orchestrator'])
   assert.deepEqual(dictionaries.map(({ ns }) => ns), ['orchestrator'])
   const { zh, en } = dictionaries[0].translations
+  assert.equal(zh['route.worker'], '默认子代理')
+  assert.equal(en['route.worker'], 'Default subagent')
   const allowedKeys = (dictionary) => Object.keys(dictionary).filter((key) => key.startsWith('allowed.')).sort()
   assert.deepEqual(allowedKeys(zh), allowedKeys(en))
   for (const key of allowedKeys(en)) {
@@ -1088,7 +1090,7 @@ test('the switch draws a focus ring only while focused', () => {
 function mountAllowed(scope, props = {}, existingPicker) {
   const picker = existingPicker ?? mountPicker({
     sessionId: undefined, ...props,
-    scopes: { main: fakeScope(), worker: fakeScope(), orch: scope },
+    scopes: { worker: fakeScope(), orch: scope },
   }).view
   if (!existingPicker) picker.tree.kids[0].props.onClick()
   const child = mountPickerChild(picker, (node) => node.type === T.AllowedToolsPanel)
@@ -1279,7 +1281,7 @@ test('a rejected write is reported without dropping the stored state', async () 
 const settleSessionPanel = () => new Promise((resolve) => setImmediate(resolve))
 const sessionDefaults = (allowedTools = []) => ({
   enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
-  mainRoute: null, workerRoute: null, superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
+  workerRoute: null, scenarioRoutingEnabled: false, scenarioRoutingEntries: [], superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
   superviseUnlimited: false, allowedTools,
 })
 const sessionState = (sessionId, enabled, allowedTools = [], revision = 0, storageReady = true, patch = {}) => ({
@@ -1359,6 +1361,67 @@ test('the slot mounts the strict session Remote before any call and releases it 
   assert.equal(unmounted, 1)
   await assert.rejects(sessionRemote.call('get', 'S1'), /unavailable/)
   assert.deepEqual(calls, ['S1'])
+})
+
+test('session config codecs match the backend eleven-field contract and reject main routes', () => {
+  const client = Object.fromEntries(T.createSessionToolsDescriptors().map((item) => [item.method, item]))
+  const server = Object.fromEntries(createSessionToolsDescriptors().map((item) => [item.method, item]))
+  const dirty = { scenario: ' a' + String.fromCharCode(13, 10) + 'b' + String.fromCharCode(8232) + 'c ',
+    provider: ' p ', model: ' m ', reasoningEffort: ' ' }
+  const clean = { scenario: 'abc', provider: 'p', model: 'm' }
+  const valid = [
+    [{ scenarioRoutingEnabled: true, scenarioRoutingEntries: [dirty] },
+      { scenarioRoutingEnabled: true, scenarioRoutingEntries: [clean] }],
+    [{ scenarioRoutingEnabled: false, scenarioRoutingEntries: Array(64).fill(workspaceEntry) },
+      { scenarioRoutingEnabled: false, scenarioRoutingEntries: Array(64).fill(workspaceEntry) }],
+    [sessionDefaults(), sessionDefaults()],
+  ]
+  const invalid = [
+    { mainRoute: null }, { scenarioRoutingEnabled: 1 }, { scenarioRoutingEntries: {} },
+    { scenarioRoutingEntries: Array(65).fill(workspaceEntry) },
+    ...[null, { ...dirty, extra: true }, { ...dirty, provider: '' }, { ...dirty, reasoningEffort: 3 }]
+      .map((entry) => ({ scenarioRoutingEntries: [entry] })),
+  ]
+  const parse = client.setConfig.parameters[1].codec.create().parse
+  const serverParse = server.setConfig.parameters[1].codec.create().parse
+  for (const [input, expected] of valid) {
+    assert.deepEqual(plain(parse(fromWire(input))), expected)
+    assert.deepEqual(serverParse(input), expected)
+  }
+  for (const input of invalid) {
+    assert.throws(() => parse(fromWire(input)), { name: 'TypeError' })
+    assert.throws(() => serverParse(input), TypeError)
+  }
+  for (const method of ['get', 'set', 'setConfig', 'clear']) {
+    const clientParse = client[method].result.create().parse
+    const backendParse = server[method].result.create().parse
+    const input = sessionState('S1', true, [], 2, true, valid[0][0])
+    assert.deepEqual(plain(clientParse(fromWire(input))), backendParse(input))
+    for (const config of [Object.assign({}, input.config, { mainRoute: null }),
+      Object.fromEntries(Object.entries(input.config).filter(([key]) => key !== 'scenarioRoutingEntries'))]) {
+      assert.throws(() => clientParse(fromWire({ ...input, config })), { name: 'TypeError' })
+      assert.throws(() => backendParse({ ...input, config }), TypeError)
+    }
+  }
+})
+
+test('global scenario snapshots normalize valid entries, skip malformed rows and cap at 64', () => {
+  const dirty = { scenario: ' Batch' + String.fromCharCode(13, 10) + ' jobs ',
+    provider: ' provider ', model: ' worker ', reasoningEffort: ' ' }
+  const entries = [null, false, { ...dirty, extra: true }, { ...dirty, scenario: ' ' }, dirty,
+    ...Array.from({ length: 70 }, (_, index) => ({ ...dirty, scenario: 'Row ' + index }))]
+  const normalized = plain(T.scenarioEntriesOf({ scenarioRoutingEntries: entries }))
+  assert.equal(normalized.length, 64)
+  assert.deepEqual(normalized[0], { scenario: 'Batch jobs', provider: 'provider', model: 'worker' })
+  assert.equal('reasoningEffort' in normalized[0], false)
+  assert.deepEqual(plain(T.scenarioEntriesOf({ scenarioRoutingEntries: 'bad' })), [])
+  assert.deepEqual(plain(T.scenarioEntriesOf(null)), [])
+  const snapshot = plain(T.createGlobalSnapshot({ allowedTools: ['delegate'], scenarioRoutingEnabled: true,
+    scenarioRoutingEntries: [dirty] }, { workerProvider: 'provider', workerModel: 'worker' }))
+  assert.deepEqual(Object.keys(snapshot).sort(), Object.keys(sessionDefaults()).sort())
+  assert.deepEqual(snapshot.scenarioRoutingEntries, normalized.slice(0, 1))
+  assert.deepEqual(snapshot.workerRoute, { provider: 'provider', model: 'worker' })
+  assert.equal(snapshot.scenarioRoutingEnabled, true)
 })
 
 test('workspace Remote codecs match the backend for normalization and exact fields', () => {
@@ -1561,11 +1624,13 @@ test('the desktop slot waits for the guarded Cordis injection and writes only to
   await saving
   assert.equal(panel.session().props.checked, true)
   await changeBox(panel.session(), false)
+  await nodes(panel.picker.tree).find((node) => node.type === T.SessionClearConfirmDialog).props.onConfirm()
   assert.equal(panel.alert(), 'session clear refused')
   assert.equal(panel.session().props.checked, true)
   assert.deepEqual(host.scope.calls, [])
   rejectClear = false
   await changeBox(panel.session(), false)
+  await nodes(panel.picker.tree).find((node) => node.type === T.SessionClearConfirmDialog).props.onConfirm()
   assert.equal(panel.alert(), undefined)
   assert.equal(panel.session().props.checked, false)
   assert.deepEqual(calls, [['get', 'S1'], ['setConfig', 'S1', sessionDefaults(['delegate']), 4], ['clear', 'S1', 5], ['clear', 'S1', 5]])
@@ -1714,27 +1779,29 @@ test('a context without inject can look up the session Remote with get', async (
   await remote.dispose()
 })
 
-test('only for this session snapshots and edits all ten settings without writing global config', async (t) => {
+test('session snapshots cover all eleven fields and clear requires explicit confirmation', async (test) => {
+  const initialEntry = { scenario: 'Global routing', provider: 'global', model: 'worker' }
   const defaults = {
-    enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
-    mainRoute: { provider: 'global', model: 'main', reasoningEffort: 'low' },
-    workerRoute: { provider: 'global', model: 'worker' },
-    superviseIntervalSeconds: 1200, superviseMaxNoticesPerChild: 3, superviseUnlimited: false,
-    allowedTools: ['delegate'],
+    ...sessionDefaults(['delegate']), workerRoute: { provider: 'global', model: 'worker' },
+    scenarioRoutingEnabled: true, scenarioRoutingEntries: [initialEntry], superviseIntervalSeconds: 1200,
   }
   const scopes = {
-    main: fakeScope({ initial: { provider: 'global', model: 'main', reasoningEffort: 'low' } }),
     worker: fakeScope({ initial: { workerProvider: 'global', workerModel: 'worker' } }),
-    orch: fakeScope({ initial: { allowedTools: ['delegate'], superviseIntervalSeconds: 1200 } }),
+    orch: fakeScope({ initial: { allowedTools: ['delegate'], superviseIntervalSeconds: 1200,
+      scenarioRoutingEnabled: true, scenarioRoutingEntries: [initialEntry] } }),
   }
+  Object.defineProperty(scopes, 'main', { get() { assert.fail('main model scope must not be read') } })
   let state = sessionState('A', false, [], 4)
   const calls = []
   const sessionRemote = { async call(method, ...args) {
     calls.push(plain([method, ...args]))
     if (method === 'get') return state
-    if (method === 'clear') return sessionState('A', false, [], state.revision + 1)
+    assert.equal(args.at(-1), state.revision)
+    if (method === 'clear') {
+      state = sessionState('A', false, [], state.revision + 1)
+      return state
+    }
     assert.equal(method, 'setConfig')
-    assert.equal(args[2], state.revision)
     const config = { ...state.config, ...plain(args[1]) }
     state = sessionState('A', true, config.allowedTools, state.revision + 1, true, config)
     return state
@@ -1742,23 +1809,29 @@ test('only for this session snapshots and edits all ten settings without writing
   const picker = mountPicker({ scopes, sessionId: 'A', sessionRemote })
   picker.open()
   const panel = mountAllowed(scopes.orch, {}, picker.view)
-  t.after(panel.view.unmount)
+  test.after(panel.view.unmount)
   assert.equal(panel.session().props.disabled, true)
   await settleSessionPanel()
   assert.equal(panel.session().props.disabled, false)
   await changeBox(panel.session(), true)
   assert.equal(panel.session().props.checked, true)
   assert.deepEqual(state.config, defaults)
+  assert.deepEqual(calls[1], ['setConfig', 'A', defaults, 4])
+  assert.equal('mainRoute' in calls[1][2], false)
 
   const field = (name) => nodes(picker.view.tree).find((node) => node.props?.field === name)
-  const row = (which) => nodes(picker.view.tree).find((node) => node.type === T.RouteRow && node.props.label === 'route.' + which)
+  const worker = () => nodes(picker.view.tree).find((node) => node.type === T.RouteRow)
+  const routing = () => nodes(picker.view.tree).find((node) => node.type === T.ScenarioRoutingSection).props.routing
   await field('enabled').props.onChange(false)
-  await row('main').props.onChange({ provider: 'session', model: 'main', effort: 'high' })
-  await row('worker').props.onChange({ provider: 'session', model: 'worker', effort: '' })
+  await worker().props.onChange({ provider: 'session', model: 'worker', effort: 'high' })
+  await routing().update(routing().rows[0].id, { scenario: 'Session routing', custom: true })
+  assert.deepEqual(scopes.orch.calls, [])
+  assert.deepEqual(calls.at(-1)[2], { scenarioRoutingEnabled: true,
+    scenarioRoutingEntries: [{ ...initialEntry, scenario: 'Session routing' }] })
   const interval = mountPickerChild(picker.view, (node) => node.type === T.SuperviseIntervalField)
   const count = mountPickerChild(picker.view, (node) => node.type === T.SuperviseCountField)
-  t.after(interval.unmount)
-  t.after(count.unmount)
+  test.after(interval.unmount)
+  test.after(count.unmount)
   for (const [fieldView, value] of [[interval, '1800'], [count, '7']]) {
     const input = () => nodes(fieldView.tree).find((node) => node.type === 'input')
     input().props.onChange({ target: { value } })
@@ -1767,38 +1840,63 @@ test('only for this session snapshots and edits all ten settings without writing
   await nodes(count.tree).find((node) => node.type === T.EnableSwitch).props.onChange(true)
   panel.more().props.onClick()
   const more = mountPickerChild(picker.view, (node) => node.type === T.MoreSettingsPanel)
-  t.after(more.unmount)
+  test.after(more.unmount)
   for (const [key, value] of [['worktreeIsolationEnabled', false], ['readOnlyEnabled', true], ['peerReadOnlyConsultEnabled', true]]) {
     await nodes(more.tree).find((node) => node.props?.field === key).props.onChange(value)
     assert.equal(nodes(more.tree).find((node) => node.props?.field === key).props.checked, value)
   }
+  nodes(picker.view.tree).find((node) => node.type === T.MoreSettingsPanel).props.onClose()
   await changeBox(panel.box('orchestrate'), true)
-
-  const patches = [
-    { enabled: false },
-    { mainRoute: { provider: 'session', model: 'main', reasoningEffort: 'high' } },
-    { workerRoute: { provider: 'session', model: 'worker' } },
-    { superviseIntervalSeconds: 1800 }, { superviseMaxNoticesPerChild: 7 }, { superviseUnlimited: true },
-    { worktreeIsolationEnabled: false }, { readOnlyEnabled: true }, { peerReadOnlyConsultEnabled: true },
-    { allowedTools: ['delegate', 'orchestrate'] },
-  ]
-  assert.deepEqual(calls, [['get', 'A'], ['getWorkspaceRouting', 'A'], ['setConfig', 'A', defaults, 4],
-    ...patches.map((patch, index) => ['setConfig', 'A', patch, index + 5])])
-  assert.deepEqual(state.config, Object.assign({}, defaults, ...patches))
-  scopes.orch.externalSet({ allowedTools: ['compress'], superviseIntervalSeconds: 2400 })
-  scopes.main.externalSet({ model: 'latest' })
-  assert.equal(row('main').props.route.model, 'main')
+  const replacement = { ...initialEntry, scenario: 'Updated global routing' }
+  scopes.orch.externalSet({ allowedTools: ['compress'], superviseIntervalSeconds: 2400,
+    scenarioRoutingEntries: [replacement] })
+  assert.equal(routing().rows[0].scenario, 'Session routing')
   await panel.button().props.onClick()
-  assert.deepEqual(calls.at(-1), ['setConfig', 'A', { allowedTools: ['compress'] }, 15])
-  assert.deepEqual(state.config, Object.assign({}, defaults, ...patches, { allowedTools: ['compress'] }))
-  assert.equal(panel.box('compress').props.checked, true)
+  assert.deepEqual(state.config.allowedTools, ['compress'])
+  assert.equal(worker().props.route.provider, 'session')
+  const confirmNode = () => nodes(picker.view.tree).find((node) => node.type === T.SessionClearConfirmDialog)
+  const clearCalls = () => calls.filter(([method]) => method === 'clear')
+  const mainOpen = () => nodes(picker.view.tree).some((node) => node.props?.['data-panel'] === 'orchestrator-settings')
+  for (const cancel of ['button', 'Escape', 'backdrop', 'outside']) {
+    await changeBox(panel.session(), false)
+    assert.ok(confirmNode())
+    assert.equal(clearCalls().length, 0)
+    const dialog = mount(confirmNode().type, confirmNode().props)
+    const overlay = dialog.tree.kids[0]
+    assert.equal(dialog.tree.props.target, fakeDocument.body)
+    assert.equal(overlay.props['data-overlay'], 'session-clear-confirm')
+    const alert = nodes(dialog.tree).find((node) => node.props?.role === 'alertdialog')
+    assert.equal(alert.props['aria-modal'], true)
+    assert.equal(alert.props['aria-label'], 'allowed.sessionClearTitle')
+    if (cancel === 'button') {
+      nodes(dialog.tree).find((node) => node.props?.['data-action'] === 'cancel-clear-session').props.onClick()
+    } else if (cancel === 'Escape') {
+      fakeDocument.listeners.filter(({ type }) => type === 'keydown').at(-1).fn({
+        key: 'Escape', preventDefault() {}, stopPropagation() {},
+      })
+    } else if (cancel === 'backdrop') {
+      const backdrop = {}
+      overlay.props.onClick({ target: backdrop, currentTarget: backdrop })
+    } else pointerDown({})
+    dialog.unmount()
+    assert.equal(confirmNode(), undefined)
+    assert.equal(panel.session().props.checked, true)
+    assert.equal(clearCalls().length, 0)
+    assert.equal(mainOpen(), true)
+  }
   await changeBox(panel.session(), false)
-  assert.deepEqual(calls.at(-1), ['clear', 'A', 16])
+  const dialog = mount(confirmNode().type, confirmNode().props)
+  await nodes(dialog.tree).find((node) => node.props?.['data-action'] === 'confirm-clear-session').props.onClick()
+  dialog.unmount()
+  assert.equal(clearCalls().length, 1)
   assert.equal(panel.session().props.checked, false)
-  assert.equal(row('main').props.route.model, 'latest')
-  assert.equal(row('worker').props.route.provider, 'global')
+  assert.equal(confirmNode(), undefined)
+  assert.equal(worker().props.route.provider, 'global')
+  assert.equal(routing().rows[0].scenario, 'Updated global routing')
   assert.equal(nodes(interval.tree).find((node) => node.type === 'input').props.value, '2400')
-  assert.deepEqual(Object.values(scopes).flatMap((scope) => scope.calls), [])
+  assert.deepEqual(scopes.orch.calls, [])
+  assert.deepEqual(scopes.worker.calls, [])
+  assert.equal(calls.some(([method]) => method.endsWith('WorkspaceRouting')), false)
 })
 
 test('the Dispatch switch displays the last confirmed session value while writes are pending', async (t) => {
@@ -1907,8 +2005,7 @@ test('late reads and writes cannot overwrite the new session loading, state or e
   assert.equal(panel.alert(), 'C unavailable')
   assert.equal(panel.session().props.disabled, true)
   assert.deepEqual(calls, [
-    ['get', 'A'], ['getWorkspaceRouting', 'A'], ['get', 'B'], ['getWorkspaceRouting', 'B'],
-    ['setConfig', 'B'], ['get', 'C'], ['getWorkspaceRouting', 'C'],
+    ['get', 'A'], ['get', 'B'], ['setConfig', 'B'], ['get', 'C'],
   ])
   assert.deepEqual(scope.calls, [])
 })
@@ -1925,8 +2022,28 @@ test('the main body portal keeps dispatch fields left and orders the right colum
   assert.match(left.props.style.borderRight, /^1px solid/)
   assert.equal(right.type, T.AllowedToolsPanel)
   assert.equal(nodes(left).find((node) => node.props?.field === 'enabled').props.label, 'route.enable')
-  const settings = nodes(left).filter((node) => [T.SuperviseIntervalField, T.SuperviseCountField].includes(node.type))
-  assert.deepEqual(settings.map((node) => node.type), [T.SuperviseIntervalField, T.SuperviseCountField])
+  const routes = nodes(left).filter((node) => node.type === T.RouteRow)
+  assert.equal(routes.length, 1)
+  assert.equal(routes[0].props.label, 'route.worker')
+  assert.equal(routes[0].props.inline, true)
+  const section = nodes(left).find((node) => node.type === T.ScenarioRoutingSection)
+  const supervise = nodes(left).find((node) => node.props?.['data-section'] === 'supervise-settings')
+  assert.ok(left.kids.indexOf(routes[0]) < left.kids.indexOf(section))
+  assert.ok(left.kids.indexOf(section) < left.kids.indexOf(supervise))
+  assert.equal(left.kids.filter((node) => node?.props?.role === 'separator').length, 3)
+  assert.equal(left.kids.at(-2)?.props?.role, 'separator')
+  assert.equal(left.kids.at(-1)?.kids?.[0], 'route.note')
+  assert.equal(supervise.type, 'div')
+  assert.deepEqual(plain(supervise.props.style), {
+    display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+    gap: '12px', alignItems: 'start', minWidth: 0,
+  })
+  assert.deepEqual(supervise.kids.map((node) => node.type), [T.SuperviseIntervalField, T.SuperviseCountField])
+  for (const component of [T.SuperviseIntervalField, T.SuperviseCountField]) {
+    const field = mountPickerChild(panel.picker, (node) => node.type === component)
+    t.after(field.unmount)
+    assert.equal(field.tree.props.style.minWidth, 0)
+  }
   const [session, separator, heading, list] = panel.view.tree.kids
   assert.equal(session.props['data-scope'], 'session-tools')
   assert.ok(nodes(session).includes(panel.more()))
@@ -1953,6 +2070,8 @@ test('more settings has a centered body portal and dismisses independently by Es
   assert.equal(overlay.props.style, T.moreOverlayStyle)
   assert.equal(dialog.props['data-panel'], 'more-settings')
   assert.equal(dialog.props['aria-modal'], true)
+  assert.equal(dialog.props.style.width, 'min(100%, 400px)')
+  assert.equal(nodes(dialog).some((node) => node.type === T.ScenarioRoutingSection), false)
   assert.deepEqual(nodes(dialog).flatMap((node) => node.props?.field ?? []), [
     'worktreeIsolationEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
   ])
@@ -1975,23 +2094,23 @@ test('more settings has a centered body portal and dismisses independently by Es
 })
 
 
-// ---- Workspace-level model routing ---------------------------------------------------
+// ---- Global and session scenario model routing ---------------------------------------------------
 
-function fakeWorkspaceRemote(initial = {}) {
-  let state = workspaceState('S1', initial)
-  const calls = []
+/** Global configuration fixture: workspace Remote methods are forbidden in the UI. */
+function fakeScenarioRemote(initial = {}) {
+  const scope = fakeScope({ initial: {
+    scenarioRoutingEnabled: initial.enabled === true, scenarioRoutingEntries: initial.entries ?? [],
+  } })
   return {
-    calls,
-    async call(method, id, config) {
-      if (method === 'get') return sessionState(id, false)
-      if (method === 'getWorkspaceRouting') {
-        calls.push([method, id])
-        return state
-      }
-      assert.equal(method, 'setWorkspaceRouting')
-      calls.push([method, id, plain(config)])
-      state = { ...state, fileExists: true, ...plain(config) }
-      return state
+    scope,
+    get calls() {
+      return scope.calls.map(({ ops }) => ['mutate', 'orch', Object.fromEntries(ops.map(({ path, value }) => [
+        path[0] === 'scenarioRoutingEnabled' ? 'enabled' : 'entries', plain(value),
+      ]))])
+    },
+    async call(method, id) {
+      assert.equal(method, 'get', 'scenario UI must not call workspace routing Remotes')
+      return sessionState(id, false)
     },
   }
 }
@@ -2004,32 +2123,27 @@ const workspaceGroups = [{
   ],
 }]
 
-function mountWorkspaceSettings(test, props = {}) {
+function mountScenarioSettings(test, props = {}) {
   const picker = mountPicker({
     scopes: {
-      main: fakeScope(),
       worker: fakeScope({ initial: { workerProvider: 'provider', workerModel: 'worker' } }),
-      orch: fakeScope(),
+      orch: props.sessionRemote?.scope ?? fakeScope(),
     },
     loadCatalog: async () => ({ ok: true, value: { groups: workspaceGroups } }),
     ...props,
   })
   test.after(picker.view.unmount)
   picker.open()
-  const allowed = () => nodes(picker.view.tree).find((node) => node.type === T.AllowedToolsPanel)
-  allowed().props.onMore()
-  const moreNode = () => nodes(picker.view.tree).find((node) => node.type === T.MoreSettingsPanel)
-  const more = mountPickerChild(picker.view, (node) => node.type === T.MoreSettingsPanel)
-  const section = mountPickerChild(more, (node) => node.type === T.WorkspaceRoutingSection)
-  test.after(more.unmount)
+  const section = mountPickerChild(picker.view, (node) => node.type === T.ScenarioRoutingSection)
   test.after(section.unmount)
   const all = () => nodes(section.tree)
-  const rows = () => all().filter((node) => node.props?.['data-row'] === 'workspace-routing-item')
+  const rows = () => all().filter((node) => node.props?.['data-row'] === 'scenario-routing-item')
+  const mainNode = () => nodes(picker.view.tree).find((node) => node.props?.['data-panel'] === 'orchestrator-settings')
   return {
-    picker, more, moreNode, section, rows,
-    dialog: () => nodes(more.tree).find((node) => node.props?.['data-panel'] === 'more-settings'),
-    toggle: () => all().find((node) => node.props?.field === 'workspaceModelRouting'),
-    add: () => all().find((node) => node.props?.['data-row'] === 'workspace-routing-virtual'),
+    picker, section, rows, mainNode,
+    dialog: mainNode,
+    toggle: () => all().find((node) => node.props?.field === 'scenarioRoutingEnabled'),
+    add: () => all().find((node) => node.props?.['data-row'] === 'scenario-routing-virtual'),
     status: (role) => all().find((node) => node.props?.role === role)?.kids[0],
   }
 }
@@ -2056,6 +2170,50 @@ const scenarioList = (tree) => nodes(tree).find((node) => node.props?.role === '
 const scenarioOption = (tree, value) => nodes(scenarioList(tree)).find((node) => (
   node.props?.role === 'option' && node.props['data-value'] === value
 ))
+const HOVER_SCENARIO_TEXT = 'Project refactoring, planning & architecture design'
+
+/** Mount a measured scenario picker with a manually advanced, cancellation-aware clock. */
+function mountScenarioHover(test, { left = 100, viewportWidth = 1024 } = {}) {
+  const timerStart = timers.length
+  const previousWidth = fakeWindow.innerWidth
+  fakeWindow.innerWidth = viewportWidth
+  const rect = { top: 100, bottom: 128, left, right: left + 180, width: 180, height: 28 }
+  const optionRect = { ...rect, top: 132, bottom: 160 }
+  const triggerNode = { getBoundingClientRect: () => rect }
+  const triggerLabelNode = { scrollWidth: 420, clientWidth: 140 }
+  const optionNode = {
+    scrollWidth: 420, clientWidth: 180, getBoundingClientRect: () => optionRect,
+  }
+  const view = mount(T.ScenarioPicker, {
+    presets: [{ id: 'refactor', label: HOVER_SCENARIO_TEXT }],
+    selected: 'refactor', disabled: false, onChange() {}, listRef: { current: null }, t,
+  })
+  const trigger = () => scenarioTrigger(view.tree)
+  const list = () => scenarioList(view.tree)
+  const option = () => scenarioOption(view.tree, 'refactor')
+  const tooltip = () => nodes(view.tree).find((node) => node.props?.role === 'tooltip')
+  trigger().props.ref.current = triggerNode
+  trigger().kids[0].props.ref.current = triggerLabelNode
+  const open = () => {
+    trigger().props.onClick()
+    option().props.ref(optionNode)
+  }
+  const advance = (milliseconds) => {
+    for (const timer of timers.slice(timerStart)) {
+      if (timer.cancelled || timer.fired) continue
+      timer.elapsed += milliseconds
+      if (timer.elapsed < timer.ms) continue
+      timer.fired = true
+      timer.fn()
+    }
+  }
+  test.after(() => {
+    view.unmount()
+    if (previousWidth === undefined) delete fakeWindow.innerWidth
+    else fakeWindow.innerWidth = previousWidth
+  })
+  return { view, trigger, list, option, tooltip, open, advance, rect, optionRect, triggerLabelNode, optionNode }
+}
 
 function pickScenario(row, value) {
   const control = rowControl(row, T.ScenarioPicker)
@@ -2075,33 +2233,35 @@ function mountCustomScenario(panel, row, test) {
 }
 
 const editScenario = (field, value) => field().props.onChange({ target: { value } })
-const lastWorkspaceWrite = (remote) => remote.calls.at(-1)[2]
+const lastScenarioWrite = (remote) => remote.calls.at(-1)[2]
 
-test('workspace settings show bilingual instructions and seed a two-column table with a circled add button', async (test) => {
+test('scenario settings show bilingual global instructions and seed a two-column table with a circled add button', async (test) => {
   const dictionaries = workspaceTranslations(test)
   const labels = (locale) => plain(T.workspacePresets((key) => dictionaries[locale][key])).map(({ label }) => label)
   assert.deepEqual(labels('zh'), [
-    '便宜批量处理情形', '项目重构规划情形', '复杂代码调试情形',
-    '文档与文案撰写情形', '轻量只读检索情形', '高难度架构设计情形',
+    '便宜批量处理情形', '项目重构规划与架构设计情形', '复杂代码调试情形',
+    '文档与文案撰写情形', '轻量只读检索情形', '测试与验收情形',
   ])
   assert.deepEqual(labels('en'), [
-    'Cheap batch processing', 'Project refactoring & planning', 'Complex debugging & root-cause analysis',
-    'Documentation & writing', 'Lightweight read-only research', 'Complex architecture & algorithm design',
+    'Cheap batch processing', 'Project refactoring, planning & architecture design', 'Complex debugging & root-cause analysis',
+    'Documentation & writing', 'Lightweight read-only research', 'Testing & acceptance verification',
   ])
-  const remote = fakeWorkspaceRemote()
-  const panel = mountWorkspaceSettings(test, { sessionRemote: remote, t: (key) => dictionaries.zh[key] })
-  assert.equal(panel.status('status'), dictionaries.zh['workspaceRouting.loading'])
+  const remote = fakeScenarioRemote()
+  const panel = mountScenarioSettings(test, { sessionRemote: remote, t: (key) => dictionaries.zh[key] })
+  assert.equal(panel.status('alert'), undefined)
   assert.equal(panel.toggle().props.disabled, true)
   await settleSessionPanel()
-  assert.deepEqual(remote.calls, [['getWorkspaceRouting', 'S1']])
-  assert.equal(panel.section.tree.props['data-section'], 'workspace-model-routing')
-  assert.equal(panel.toggle().props.label, '启用工作区级模型指定')
-  assert.match(panel.toggle().props.hint, /dsh-orchestrator-model.md.*不修改.*AGENTS.md.*CLAUDE.md/)
-  assert.match(panel.toggle().props.hint, /每轮委派前.*主代理系统提示词/)
-  assert.equal(panel.dialog().props.style.width, 'min(100%, 400px)')
+  assert.deepEqual(remote.calls, [])
+  assert.equal(panel.section.tree.props['data-section'], 'scenario-model-routing')
+  assert.equal(panel.toggle().props.label, '启用自定义情形模型路由')
+  assert.match(panel.toggle().props.hint, /全局配置，跨所有工作区通用/)
+  assert.match(panel.toggle().props.hint, /每次委派前.*主代理系统提示词/)
+  assert.match(panel.toggle().props.hint, /适用情形仅在主代理判断属于该情形时才会调用对应子代理，否则一律走默认子代理模型/)
+  assert.match(dictionaries.zh['scenarioRouting.sessionHint'], /每次委派前.*适用情形仅在主代理判断属于该情形时才会调用对应子代理，否则一律走默认子代理模型/)
+  assert.equal(panel.dialog().props.style.width, 'min(834px, calc(100vw - 16px))')
   assert.equal(panel.add(), undefined)
   await panel.toggle().props.onChange(true)
-  assert.equal(panel.dialog().props.style.width, 'min(100%, 640px)')
+  assert.equal(panel.dialog().props.style.width, 'min(834px, calc(100vw - 16px))')
   assert.equal(panel.rows().length, 1)
   const [row] = panel.rows()
   const table = nodes(panel.section.tree).find((node) => node.kids?.includes(panel.add()))
@@ -2111,6 +2271,10 @@ test('workspace settings show bilingual instructions and seed a two-column table
   assert.equal(scenarioTrigger(scenario.tree).props['data-value'], 'batch')
   scenarioTrigger(scenario.tree).props.onClick()
   assert.equal(nodes(scenarioList(scenario.tree)).filter((node) => node.props?.role === 'option').length, 7)
+  const listKids = scenarioList(scenario.tree).kids.flat()
+  const customIndex = listKids.findIndex((node) => node?.props?.['data-value'] === '')
+  assert.ok(customIndex > 0)
+  assert.equal(listKids[customIndex - 1]?.props?.role, 'separator')
   assert.equal(rowControl(row, T.RouteRow).props.hideLabel, true)
   assert.deepEqual(plain(rowControl(row, T.RouteRow).props.route), { provider: 'provider', model: 'worker', effort: '' })
   assert.equal(panel.add().type, 'button')
@@ -2119,28 +2283,28 @@ test('workspace settings show bilingual instructions and seed a two-column table
   assert.equal(panel.add().kids[0].props.style.borderRadius, '50%')
   assert.equal(panel.add().kids[0].kids[0], '+')
   assert.equal(panel.add().kids[1], '添加适用情形…')
-  assert.deepEqual(lastWorkspaceWrite(remote), {
+  assert.deepEqual(lastScenarioWrite(remote), {
     enabled: true, entries: [{ scenario: '便宜批量处理情形', provider: 'provider', model: 'worker' }],
   })
 })
 
 test('presets, custom blur and Enter, model choices, and reasoning effort persist complete rows', async (test) => {
-  const remote = fakeWorkspaceRemote()
-  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  const remote = fakeScenarioRemote()
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
   await settleSessionPanel()
   await panel.toggle().props.onChange(true)
   const row = () => panel.rows()[0]
   await pickScenario(row(), 'debug')
-  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'workspaceRouting.preset.debug')
+  assert.equal(lastScenarioWrite(remote).entries[0].scenario, 'scenarioRouting.preset.debug')
   await pickScenario(row(), '')
-  assert.deepEqual(lastWorkspaceWrite(remote), { enabled: true, entries: [] })
-  assert.ok(nodes(panel.section.tree).some((node) => node.kids?.includes('workspaceRouting.incomplete')))
+  assert.deepEqual(lastScenarioWrite(remote), { enabled: true, entries: [] })
+  assert.ok(nodes(panel.section.tree).some((node) => node.kids?.includes('scenarioRouting.incomplete')))
   const callCount = remote.calls.length
   const custom = mountCustomScenario(panel, row, test)
   editScenario(custom, '  Diagnose regressions  ')
   assert.equal(remote.calls.length, callCount)
   await custom().props.onBlur()
-  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'Diagnose regressions')
+  assert.equal(lastScenarioWrite(remote).entries[0].scenario, 'Diagnose regressions')
   editScenario(custom, 'Review regressions')
   let intercepted = false
   await custom().props.onKeyDown({ key: 'Enter', preventDefault() { intercepted = true } })
@@ -2148,29 +2312,29 @@ test('presets, custom blur and Enter, model choices, and reasoning effort persis
   const model = mountPickerChild(panel.section, (node) => node === rowControl(row(), T.RouteRow))
   test.after(model.unmount)
   const trigger = () => nodes(model.tree).find((node) => node.props?.['aria-haspopup'] === 'listbox')
-  assert.equal(trigger().props['aria-label'], 'workspaceRouting.model')
+  assert.equal(trigger().props['aria-label'], 'scenarioRouting.model')
   assert.equal(model.tree.kids[0], null)
   trigger().props.onClick()
   const alternative = nodes(model.tree).find((node) => node.props?.role === 'option' && node.kids[0] === 'Alternate')
   alternative.props.onClick()
   await settleSessionPanel()
-  assert.deepEqual(lastWorkspaceWrite(remote), {
+  assert.deepEqual(lastScenarioWrite(remote), {
     enabled: true, entries: [{ scenario: 'Review regressions', provider: 'provider', model: 'alternate' }],
   })
   await rowControl(model.tree, 'select').props.onChange({ target: { value: 'high' } })
-  assert.deepEqual(lastWorkspaceWrite(remote).entries, [
+  assert.deepEqual(lastScenarioWrite(remote).entries, [
     { scenario: 'Review regressions', provider: 'provider', model: 'alternate', reasoningEffort: 'high' },
   ])
 })
 
 test('the add row uses unused presets, keeps drafts, removes rows, and restores the table on enable', async (test) => {
-  const remote = fakeWorkspaceRemote()
-  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  const remote = fakeScenarioRemote()
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
   await settleSessionPanel()
   await panel.toggle().props.onChange(true)
   for (let i = 0; i < 6; i++) panel.add().props.onClick()
   assert.deepEqual(panel.rows().map((row) => rowControl(row, T.ScenarioPicker).props.selected), [
-    'batch', 'refactor', 'debug', 'writing', 'research', 'architecture', '',
+    'batch', 'refactor', 'debug', 'writing', 'research', 'verification', '',
   ])
   const lastRow = () => panel.rows().at(-1)
   const custom = mountCustomScenario(panel, lastRow, test)
@@ -2178,120 +2342,167 @@ test('the add row uses unused presets, keeps drafts, removes rows, and restores 
   assert.equal(rowControl(lastRow(), T.RouteRow).props.route.model, '')
   editScenario(custom, 'Draft with no model')
   await custom().props.onBlur()
-  assert.equal(lastWorkspaceWrite(remote).entries.length, 1)
+  assert.equal(lastScenarioWrite(remote).entries.length, 1)
   await rowControl(panel.rows()[1], T.RouteRow).props.onChange({ provider: 'provider', model: 'alternate', effort: '' })
   const remove = rowControl(panel.rows()[0], 'button')
-  assert.equal(remove.props['aria-label'], 'workspaceRouting.delete')
+  assert.equal(remove.props['aria-label'], 'scenarioRouting.delete')
   await remove.props.onClick()
-  const saved = lastWorkspaceWrite(remote).entries
-  assert.deepEqual(saved, [{ scenario: 'workspaceRouting.preset.refactor', provider: 'provider', model: 'alternate' }])
+  const saved = lastScenarioWrite(remote).entries
+  assert.deepEqual(saved, [{ scenario: 'scenarioRouting.preset.refactor', provider: 'provider', model: 'alternate' }])
   const ids = panel.rows().map((row) => row.props.key)
   await panel.toggle().props.onChange(false)
-  assert.equal(panel.dialog().props.style.width, 'min(100%, 400px)')
+  assert.equal(panel.dialog().props.style.width, 'min(834px, calc(100vw - 16px))')
   assert.equal(panel.rows().length, 0)
   assert.equal(panel.add(), undefined)
-  assert.deepEqual(lastWorkspaceWrite(remote), { enabled: false, entries: saved })
+  assert.deepEqual(lastScenarioWrite(remote), { enabled: false, entries: saved })
   await panel.toggle().props.onChange(true)
-  assert.deepEqual(lastWorkspaceWrite(remote), { enabled: true, entries: saved })
+  assert.deepEqual(lastScenarioWrite(remote), { enabled: true, entries: saved })
   assert.deepEqual(panel.rows().map((row) => row.props.key), ids)
   assert.equal(custom().props.value, 'Draft with no model')
 })
 
-test('unavailable workspace routing disables the switch for missing sessions and older Remotes', async (test) => {
-  const unavailable = fakeWorkspaceRemote({ available: false })
-  const missing = fakeWorkspaceRemote()
-  const legacy = { async call(method, id) {
-    if (method === 'get') return sessionState(id, false)
-    throw new Error('Unknown Remote method')
-  } }
-  for (const props of [
-    { sessionRemote: unavailable }, { sessionId: undefined, sessionRemote: missing }, { sessionRemote: legacy },
-  ]) {
-    const panel = mountWorkspaceSettings(test, props)
+test('global scenario editing works without a session or workspace routing Remote', async (test) => {
+  for (const sessionId of [undefined, 'S1']) {
+    const remote = fakeScenarioRemote()
+    const panel = mountScenarioSettings(test, { sessionId, sessionRemote: remote })
     await settleSessionPanel()
-    assert.equal(panel.toggle().props.disabled, true)
-    assert.equal(panel.toggle().props.checked, false)
-    assert.equal(panel.status('status'), 'workspaceRouting.unavailable')
+    assert.equal(panel.toggle().props.disabled, false)
+    await panel.toggle().props.onChange(true)
+    assert.deepEqual(plain(remote.scope.calls[0].ops), [
+      { op: 'set', path: ['scenarioRoutingEnabled'], value: true },
+      { op: 'set', path: ['scenarioRoutingEntries'], value: [
+        { scenario: 'scenarioRouting.preset.batch', provider: 'provider', model: 'worker' },
+      ] },
+    ])
     assert.equal(panel.status('alert'), undefined)
-    assert.equal(panel.add(), undefined)
   }
-  assert.deepEqual(unavailable.calls, [['getWorkspaceRouting', 'S1']])
-  assert.deepEqual(missing.calls, [])
 })
 
-test('workspace writes run in order and a failed save leaves the draft available for retry', async (test) => {
+/** Render the draft hook directly to exercise serialized saves independently of UI locks. */
+function ScenarioDraft(props) {
+  return T.useScenarioModelRouting(props)
+}
+
+const scenarioDraftProps = (patch = {}) => ({
+  scopeKey: 'global', enabled: false, entries: [], workerRoute: { provider: 'provider', model: 'worker' },
+  editable: true, onSave: async () => null, t, ...patch,
+})
+
+test('scenario saves serialize and preserve newer drafts after an earlier write and failed save', async (test) => {
   const first = deferredSessionResult()
   const writes = []
-  const remote = { async call(method, id, config) {
-    if (method === 'get') return sessionState(id, false)
-    if (method === 'getWorkspaceRouting') return workspaceState(id)
-    assert.equal(method, 'setWorkspaceRouting')
-    writes.push(plain(config))
+  const draft = mount(ScenarioDraft, scenarioDraftProps({ onSave: async (enabled, entries) => {
+    writes.push(plain({ enabled, entries }))
     if (writes.length === 1) await first.promise
-    if (writes.length === 2) throw new Error('disk refused')
-    return workspaceState(id, config)
-  } }
-  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
-  await settleSessionPanel()
-  const initial = panel.toggle().props.onChange(true)
-  const update = pickScenario(panel.rows()[0], 'research')
+    if (writes.length === 2) return 'disk refused'
+    draft.update({ enabled, entries })
+    return null
+  } }))
+  test.after(draft.unmount)
+  const initial = draft.tree.toggle(true)
+  const update = draft.tree.update(draft.tree.rows[0].id, { scenario: 'scenarioRouting.preset.research' })
   await settleSessionPanel()
   assert.equal(writes.length, 1)
-  assert.equal(writes[0].entries[0].scenario, 'workspaceRouting.preset.batch')
   first.resolve()
   await Promise.all([initial, update])
-  assert.equal(writes[1].entries[0].scenario, 'workspaceRouting.preset.research')
-  assert.equal(panel.status('alert'), 'workspaceRouting.saveFailed')
-  assert.equal(rowControl(panel.rows()[0], T.ScenarioPicker).props.selected, 'research')
-  await pickScenario(panel.rows()[0], 'debug')
-  assert.equal(writes[2].entries[0].scenario, 'workspaceRouting.preset.debug')
-  assert.equal(panel.status('alert'), undefined)
+  assert.deepEqual(writes.map(({ entries }) => entries[0].scenario), [
+    'scenarioRouting.preset.batch', 'scenarioRouting.preset.research',
+  ])
+  assert.equal(draft.tree.problem, 'disk refused')
+  assert.equal(draft.tree.rows[0].scenario, 'scenarioRouting.preset.research')
+  await draft.tree.update(draft.tree.rows[0].id, { scenario: 'scenarioRouting.preset.debug' })
+  assert.equal(writes[2].entries[0].scenario, 'scenarioRouting.preset.debug')
+  assert.equal(draft.tree.problem, null)
 })
 
-test('late workspace reads and writes cannot update another session or an unmounted picker', async (test) => {
-  const oldRead = deferredSessionResult()
+test('scope changes discard drafts immediately and late writes cannot affect another scope', async (test) => {
   const oldWrite = deferredSessionResult()
-  const unmountedRead = deferredSessionResult()
-  const calls = []
-  const remote = { async call(method, id) {
-    if (method === 'get') return sessionState(id, false)
-    calls.push([method, id])
-    if (method === 'setWorkspaceRouting') return oldWrite.promise
-    assert.equal(method, 'getWorkspaceRouting')
-    if (id === 'A') return oldRead.promise
-    if (id === 'D') return unmountedRead.promise
-    return workspaceState(id, { enabled: id === 'B', entries: [workspaceEntry] })
-  } }
-  const panel = mountWorkspaceSettings(test, { sessionId: 'A', sessionRemote: remote })
+  const initial = { scenario: 'A route', provider: 'provider', model: 'worker' }
+  const draft = mount(ScenarioDraft, scenarioDraftProps({ scopeKey: 'session:A', enabled: true,
+    entries: [initial], onSave: () => oldWrite.promise }))
+  test.after(draft.unmount)
+  const saving = draft.tree.update(draft.tree.rows[0].id, { scenario: 'Pending A' })
   await settleSessionPanel()
-  assert.equal(panel.status('status'), 'workspaceRouting.loading')
-  panel.picker.view.update({ sessionId: 'B' })
-  await settleSessionPanel()
-  oldRead.resolve(workspaceState('A', { available: false }))
-  await settleSessionPanel()
-  assert.equal(panel.toggle().props.checked, true)
-  assert.equal(panel.rows().length, 1)
-  const saving = pickScenario(panel.rows()[0], 'batch')
-  await settleSessionPanel()
-  panel.picker.view.update({ sessionId: 'C' })
-  await settleSessionPanel()
-  oldWrite.reject(new Error('stale write failed'))
+  draft.tree.add()
+  assert.equal(draft.tree.rows.length, 2)
+  draft.update({ scopeKey: 'session:B', entries: [{ ...initial, scenario: 'B route' }] })
+  assert.deepEqual(plain(draft.tree.rows.map(({ scenario }) => scenario)), ['B route'])
+  oldWrite.reject(new Error('stale A failure'))
   await saving
-  assert.equal(panel.toggle().props.checked, false)
-  assert.equal(panel.toggle().props.disabled, false)
-  assert.equal(panel.status('alert'), undefined)
+  assert.equal(draft.tree.problem, null)
+  draft.tree.add()
+  draft.update({ entries: [{ ...initial, scenario: 'External B route' }] })
+  assert.deepEqual(plain(draft.tree.rows.map(({ scenario }) => scenario)), ['External B route'])
+  draft.tree.add()
+  draft.update({ scopeKey: 'global', entries: [{ ...initial, scenario: 'Global route' }] })
+  assert.deepEqual(plain(draft.tree.rows.map(({ scenario }) => scenario)), ['Global route'])
+  const last = draft.tree
+  draft.unmount()
+  await settleSessionPanel()
+  assert.equal(draft.tree, last)
+})
 
-  panel.picker.view.update({ sessionId: 'D' })
+test('scenario sections show save errors and allow retry without losing the seeded route', async (test) => {
+  const remote = fakeScenarioRemote()
+  const original = remote.scope.mutate
+  let reject = true
+  remote.scope.mutate = async (...args) => {
+    if (reject) throw new Error('global config refused')
+    return original(...args)
+  }
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
   await settleSessionPanel()
-  const lastTree = panel.picker.view.tree
-  panel.picker.view.unmount()
-  unmountedRead.resolve(workspaceState('D', { enabled: true }))
+  await panel.toggle().props.onChange(true)
+  assert.equal(panel.status('alert'), 'global config refused')
+  const alerts = () => nodes(panel.section.tree).concat(nodes(panel.picker.view.tree))
+    .filter((node) => node.props?.role === 'alert')
+  assert.equal(alerts().length, 1)
+  assert.equal(alerts()[0].kids[0], 'global config refused')
+  assert.equal(remote.calls.length, 0)
+  reject = false
+  await panel.toggle().props.onChange(true)
+  assert.equal(panel.status('alert'), undefined)
+  assert.equal(alerts().length, 0)
+  assert.equal(panel.rows().length, 1)
+  assert.equal(lastScenarioWrite(remote).entries[0].model, 'worker')
+})
+
+test('global scenario writes that return false or fail confirmation show only one save-failure alert', async (test) => {
+  for (const failure of ['returned false', 'unconfirmed write']) {
+    const scope = fakeScope({ drop: 'scenarioRoutingEnabled' })
+    if (failure === 'returned false') scope.mutate = async () => false
+    const panel = mountScenarioSettings(test, {
+      sessionId: undefined,
+      scopes: {
+        worker: fakeScope({ initial: { workerProvider: 'provider', workerModel: 'worker' } }),
+        orch: scope,
+      },
+    })
+    await settleSessionPanel()
+    await panel.toggle().props.onChange(true)
+    assert.equal(panel.status('alert'), 'route.saveFailed')
+    const alerts = nodes(panel.section.tree).concat(nodes(panel.picker.view.tree))
+      .filter((node) => node.props?.role === 'alert')
+    assert.equal(alerts.length, 1, failure)
+    assert.equal(alerts[0].kids[0], 'route.saveFailed')
+  }
+})
+
+test('scenario drafts stop at 64 rows and disabling preserves the last stored entries', async (test) => {
+  const entries = Array.from({ length: 64 }, (_, index) => ({ ...workspaceEntry, scenario: 'Scenario ' + index }))
+  const remote = fakeScenarioRemote({ enabled: true, entries })
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
   await settleSessionPanel()
-  assert.equal(panel.picker.view.tree, lastTree)
-  assert.deepEqual(calls, [
-    ['getWorkspaceRouting', 'A'], ['getWorkspaceRouting', 'B'], ['setWorkspaceRouting', 'B'],
-    ['getWorkspaceRouting', 'C'], ['getWorkspaceRouting', 'D'],
-  ])
+  assert.equal(panel.rows().length, 64)
+  assert.equal(panel.add().props.disabled, true)
+  panel.add().props.onClick()
+  assert.equal(panel.rows().length, 64)
+  assert.ok(nodes(panel.section.tree).some((node) => node.kids?.includes('scenarioRouting.limit')))
+  const routing = () => nodes(panel.picker.view.tree).find((node) => node.type === T.ScenarioRoutingSection).props.routing
+  routing().update(routing().rows[0].id, { scenario: 'Uncommitted custom draft' }, false)
+  await panel.toggle().props.onChange(false)
+  assert.deepEqual(lastScenarioWrite(remote), { enabled: false, entries })
+  assert.equal(panel.rows().length, 0)
 })
 
 test('More settings grows with its content and scrolls within the frame safe area', () => {
@@ -2316,9 +2527,9 @@ test('More settings grows with its content and scrolls within the frame safe are
   assert.equal(panel.minHeight, 0)
 })
 
-test('scenario options use theme tokens and keyboard dismissal leaves More open', async (test) => {
-  const remote = fakeWorkspaceRemote({ enabled: true, entries: [workspaceEntry] })
-  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+test('scenario options use theme tokens and keyboard dismissal leaves the main panel open', async (test) => {
+  const remote = fakeScenarioRemote({ enabled: true, entries: [workspaceEntry] })
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
   await settleSessionPanel()
   const scenario = mountPickerChild(panel.section, (node) => node.type === T.ScenarioPicker)
   test.after(scenario.unmount)
@@ -2327,7 +2538,7 @@ test('scenario options use theme tokens and keyboard dismissal leaves More open'
   const style = trigger().props.style
   assert.equal(trigger().type, 'button')
   assert.equal(trigger().props.type, 'button')
-  assert.equal(trigger().props['aria-label'], 'workspaceRouting.scenario')
+  assert.equal(trigger().props['aria-label'], 'scenarioRouting.scenario')
   assert.equal(trigger().props['aria-expanded'], false)
   assert.equal(trigger().props['data-value'], '')
   assert.equal(style.width, '100%')
@@ -2362,7 +2573,7 @@ test('scenario options use theme tokens and keyboard dismissal leaves More open'
   bindList({ contains: (target) => target === option })
   pointerDown(option)
   assert.ok(list())
-  assert.ok(panel.moreNode())
+  assert.ok(panel.mainNode())
 
   const escape = key('Escape')
   const beforeEscape = consumed
@@ -2374,22 +2585,212 @@ test('scenario options use theme tokens and keyboard dismissal leaves More open'
   assert.equal(consumed, beforeEscape + 2)
   assert.equal(list(), undefined)
   assert.equal(focused, 1)
-  assert.ok(panel.moreNode())
+  assert.ok(panel.mainNode())
 
   trigger().props.onClick()
   list().props.onKeyDown(key('ArrowDown'))
   list().props.onKeyDown(key('ArrowUp'))
   list().props.onKeyDown(key('ArrowUp'))
   await list().props.onKeyDown(key('Enter'))
-  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'workspaceRouting.preset.architecture')
-  assert.equal(trigger().props['data-value'], 'architecture')
-  const overlay = panel.more.tree.kids[0]
+  assert.equal(lastScenarioWrite(remote).entries[0].scenario, 'scenarioRouting.preset.verification')
+  assert.equal(trigger().props['data-value'], 'verification')
+  const overlay = panel.mainNode()
   const backdrop = {}
   overlay.props.ref.current = { contains: (target) => target === backdrop }
   trigger().props.onClick()
   pointerDown(backdrop)
   assert.equal(list(), undefined)
-  assert.ok(panel.moreNode())
+  assert.ok(panel.mainNode())
+})
+
+test('scenario hover details appear after the delay in a same-height horizontal body portal', (test) => {
+  const picker = mountScenarioHover(test)
+  picker.open()
+  assert.equal(picker.list().props.style.width, 180)
+  picker.option().props.onMouseEnter()
+  assert.equal(timers.at(-1).ms, T.HOVER_DETAIL_DELAY_MS)
+  assert.equal(picker.tooltip(), undefined)
+  picker.advance(T.HOVER_DETAIL_DELAY_MS - 1)
+  assert.equal(picker.tooltip(), undefined)
+  picker.advance(1)
+  const tooltip = picker.tooltip()
+  assert.equal(tooltip.kids[0], HOVER_SCENARIO_TEXT)
+  assert.equal(tooltip.props['data-scenario-hover-detail'], 'true')
+  assert.equal(tooltip.props['data-side'], 'right')
+  assert.equal(tooltip.props.style.left, picker.optionRect.right + 8)
+  assert.equal(tooltip.props.style.top, picker.optionRect.top)
+  assert.equal(tooltip.props.style.height, '28px')
+  assert.equal(tooltip.props.style.whiteSpace, 'nowrap')
+  assert.equal(tooltip.props.style.pointerEvents, 'none')
+  const portal = nodes(picker.view.tree).find((node) => node.type === 'portal' && node.kids[0] === tooltip)
+  assert.equal(portal.props.target, fakeDocument.body)
+  assert.equal(picker.list().props.style.width, 180)
+})
+
+test('leaving scenario options cancels a pending hover and immediately hides a visible detail', (test) => {
+  const picker = mountScenarioHover(test)
+  picker.open()
+  picker.option().props.onMouseEnter()
+  const pending = timers.at(-1)
+  picker.advance(T.HOVER_DETAIL_DELAY_MS - 1)
+  picker.option().props.onMouseLeave()
+  assert.equal(pending.cancelled, true)
+  picker.advance(1)
+  assert.equal(picker.tooltip(), undefined)
+  picker.option().props.onMouseEnter()
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  assert.ok(picker.tooltip())
+  picker.option().props.onMouseLeave()
+  assert.equal(picker.tooltip(), undefined)
+})
+
+test('scenario hover ignores untruncated options and rechecks truncation after the delay', (test) => {
+  const picker = mountScenarioHover(test)
+  picker.open()
+  for (const scrollWidth of [180, 181]) {
+    picker.optionNode.scrollWidth = scrollWidth
+    const count = timers.length
+    picker.option().props.onMouseEnter()
+    assert.equal(timers.length, count)
+    picker.advance(T.HOVER_DETAIL_DELAY_MS)
+    assert.equal(picker.tooltip(), undefined)
+  }
+  picker.optionNode.scrollWidth = 420
+  picker.option().props.onMouseEnter()
+  picker.optionNode.scrollWidth = 180
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  assert.equal(picker.tooltip(), undefined)
+})
+
+test('scenario hover falls back to the event node and flips left near the right viewport edge', (test) => {
+  const picker = mountScenarioHover(test, { left: 840 })
+  picker.open()
+  picker.option().props.ref(null)
+  picker.option().props.onMouseEnter({ currentTarget: picker.optionNode })
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  const tooltip = picker.tooltip()
+  assert.equal(tooltip.props['data-side'], 'left')
+  assert.equal(tooltip.props.style.left, 'auto')
+  assert.equal(tooltip.props.style.right, 192)
+  assert.equal(tooltip.props.style.top, picker.optionRect.top)
+  assert.equal(tooltip.props.style.height, '28px')
+  assert.equal(tooltip.kids[0], HOVER_SCENARIO_TEXT)
+})
+
+test('closed scenario triggers show full truncated labels and hide details on click or leave', (test) => {
+  const picker = mountScenarioHover(test)
+  assert.equal(nodes(picker.view.tree).some((node) => node.type === 'portal'), false)
+  picker.trigger().props.onMouseEnter()
+  picker.advance(T.HOVER_DETAIL_DELAY_MS - 1)
+  assert.equal(picker.tooltip(), undefined)
+  picker.advance(1)
+  const tooltip = picker.tooltip()
+  assert.equal(tooltip.kids[0], HOVER_SCENARIO_TEXT)
+  assert.equal(tooltip.props.style.top, picker.rect.top)
+  assert.equal(tooltip.props.style.left, picker.rect.right + 8)
+  assert.equal(tooltip.props.style.height, '28px')
+  assert.equal(tooltip.props.style.whiteSpace, 'nowrap')
+  assert.equal(picker.list(), undefined)
+  assert.equal(nodes(picker.view.tree).find((node) => node.type === 'portal').props.target, fakeDocument.body)
+  picker.trigger().props.onClick()
+  assert.ok(picker.list())
+  assert.equal(picker.tooltip(), undefined)
+  const count = timers.length
+  picker.trigger().props.onMouseEnter()
+  assert.equal(timers.length, count)
+  picker.trigger().props.onClick()
+  picker.trigger().props.onMouseEnter()
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  assert.ok(picker.tooltip())
+  picker.trigger().props.onMouseLeave()
+  assert.equal(picker.tooltip(), undefined)
+  picker.trigger().props.onMouseEnter()
+  const pending = timers.at(-1)
+  picker.trigger().props.onMouseLeave()
+  assert.equal(pending.cancelled, true)
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  assert.equal(picker.tooltip(), undefined)
+  picker.triggerLabelNode.scrollWidth = picker.triggerLabelNode.clientWidth
+  const beforeFittingLabel = timers.length
+  picker.trigger().props.onMouseEnter()
+  assert.equal(timers.length, beforeFittingLabel)
+})
+
+test('scenario scroll, keyboard, close, disable and unmount clear hover timers and visible details', (test) => {
+  const picker = mountScenarioHover(test)
+  picker.open()
+  const clearActions = [
+    () => picker.list().props.onScroll(),
+    () => picker.list().props.onKeyDown({ key: 'Tab' }),
+  ]
+  for (const clear of clearActions) {
+    picker.option().props.onMouseEnter()
+    const pending = timers.at(-1)
+    clear()
+    assert.equal(pending.cancelled, true)
+    picker.advance(T.HOVER_DETAIL_DELAY_MS)
+    assert.equal(picker.tooltip(), undefined)
+    picker.option().props.onMouseEnter()
+    picker.advance(T.HOVER_DETAIL_DELAY_MS)
+    assert.ok(picker.tooltip())
+    clear()
+    assert.equal(picker.tooltip(), undefined)
+  }
+  picker.option().props.onMouseEnter()
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  picker.trigger().props.onClick()
+  assert.equal(picker.tooltip(), undefined)
+  assert.equal(picker.list(), undefined)
+  picker.open()
+  picker.option().props.onMouseEnter()
+  const beforeDisable = timers.at(-1)
+  picker.view.update({ disabled: true })
+  assert.equal(beforeDisable.cancelled, true)
+  assert.equal(picker.list(), undefined)
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  assert.equal(picker.tooltip(), undefined)
+  picker.view.update({ disabled: false })
+  picker.open()
+  picker.option().props.onMouseEnter()
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  picker.view.update({ disabled: true })
+  assert.equal(picker.tooltip(), undefined)
+  picker.view.update({ disabled: false })
+  picker.open()
+  picker.option().props.onMouseEnter()
+  const beforeUnmount = timers.at(-1)
+  picker.view.unmount()
+  assert.equal(beforeUnmount.cancelled, true)
+  picker.advance(T.HOVER_DETAIL_DELAY_MS)
+  assert.equal(picker.tooltip(), undefined)
+})
+
+test('the default worker route places label, searchable model button and effort on one line', () => {
+  const route = mount(T.RouteRow, {
+    label: 'Subagent', inline: true, route: { provider: 'p', model: 'm', effort: 'high' },
+    groups: [{ id: 'p', models: [{ id: 'm', reasoning: { efforts: [{ id: 'high' }] } }] }],
+    disabled: false, onChange() {}, t,
+  })
+  assert.equal(route.tree.props['data-row'], 'worker-default-route')
+  assert.equal(route.tree.props.style.display, 'grid')
+  assert.equal(route.tree.props.style.gridTemplateColumns, 'auto minmax(0, 1fr) minmax(88px, 112px)')
+  assert.equal(route.tree.props.style.alignItems, 'center')
+  assert.equal(route.tree.props.style.gap, '8px')
+  assert.equal(route.tree.kids[0].kids[0], 'Subagent')
+  assert.equal(route.tree.kids[0].props.style.whiteSpace, 'nowrap')
+  const model = rowControl(route.tree.kids[1], 'button')
+  assert.equal(model.props.style.minWidth, 0)
+  assert.equal(route.tree.kids[2].type, 'select')
+  model.props.onClick()
+  assert.equal(nodes(route.tree).find((node) => node.type === 'portal').props.target, fakeDocument.body)
+  assert.ok(nodes(route.tree).find((node) => node.props?.type === 'search'))
+  route.update({ groups: [{ id: 'p', models: [{ id: 'm' }] }] })
+  assert.equal(route.tree.props.style.gridTemplateColumns, 'auto minmax(0, 1fr)')
+  assert.equal(rowControl(route.tree, 'select'), undefined)
+  route.update({ inline: false, hideLabel: true })
+  assert.equal(route.tree.props['data-row'], undefined)
+  assert.equal(route.tree.kids[0], null)
+  route.unmount()
 })
 
 test('the native reasoning select gives every option a theme background and foreground', () => {
@@ -2410,8 +2811,8 @@ test('the native reasoning select gives every option a theme background and fore
 })
 
 test('the custom textarea wraps on focus and saves each collapse only once', async (test) => {
-  const remote = fakeWorkspaceRemote({ enabled: true, entries: [workspaceEntry] })
-  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+  const remote = fakeScenarioRemote({ enabled: true, entries: [workspaceEntry] })
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
   await settleSessionPanel()
   const scenario = mountPickerChild(panel.section, (node) => node.type === T.ScenarioPicker)
   test.after(scenario.unmount)
@@ -2439,7 +2840,7 @@ test('the custom textarea wraps on focus and saves each collapse only once', asy
   assert.equal(field().props.style.whiteSpace, 'pre-wrap')
   assert.equal(field().props.style.overflowWrap, 'anywhere')
 
-  const count = () => remote.calls.filter(([method]) => method === 'setWorkspaceRouting').length
+  const count = () => remote.calls.length
   node.scrollHeight = 58
   editScenario(field, 'Review\r\nlarge\u2028code\u2029changes')
   assert.equal(field().props.value, 'Review large code changes')
@@ -2453,7 +2854,7 @@ test('the custom textarea wraps on focus and saves each collapse only once', asy
   assert.equal(node.scrollTop, 0)
   assert.equal(node.scrollLeft, 0)
   assert.equal(count(), 1)
-  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'Review large code changes')
+  assert.equal(lastScenarioWrite(remote).entries[0].scenario, 'Review large code changes')
 
   field().props.onFocus()
   editScenario(field, 'Run regression tests')
@@ -2466,7 +2867,7 @@ test('the custom textarea wraps on focus and saves each collapse only once', asy
   checkCollapsed()
   assert.equal(prevented, 1)
   assert.equal(count(), 2)
-  assert.equal(lastWorkspaceWrite(remote).entries[0].scenario, 'Run regression tests')
+  assert.equal(lastScenarioWrite(remote).entries[0].scenario, 'Run regression tests')
 
   field().props.onFocus()
   const escape = {
@@ -2478,12 +2879,12 @@ test('the custom textarea wraps on focus and saves each collapse only once', asy
   field().props.onKeyDown(escape)
   checkCollapsed()
   assert.equal(prevented, 3)
-  assert.ok(panel.moreNode())
+  assert.ok(panel.mainNode())
 })
 
-test('workspace model portals keep More open and Escape closes the list first', async (test) => {
-  const remote = fakeWorkspaceRemote({ enabled: true, entries: [workspaceEntry] })
-  const panel = mountWorkspaceSettings(test, { sessionRemote: remote })
+test('scenario model portals keep the main panel open and Escape closes the list first', async (test) => {
+  const remote = fakeScenarioRemote({ enabled: true, entries: [workspaceEntry] })
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
   await settleSessionPanel()
   const model = mountPickerChild(panel.section, (node) => node.type === T.RouteRow)
   test.after(model.unmount)
@@ -2492,9 +2893,9 @@ test('workspace model portals keep More open and Escape closes the list first', 
   const option = nodes(list()).find((node) => node.props?.role === 'option')
   const listRef = list().props.ref
   listRef({ contains: (target) => target === option })
-  assert.ok(list().props.style.zIndex > panel.more.tree.kids[0].props.style.zIndex)
+  assert.ok(list().props.style.zIndex > panel.mainNode().props.style.zIndex)
   pointerDown(option)
-  assert.ok(panel.moreNode())
+  assert.ok(panel.mainNode())
   assert.ok(list())
   let consumed = 0
   const escape = {
@@ -2506,9 +2907,9 @@ test('workspace model portals keep More open and Escape closes the list first', 
   list().props.onKeyDown(escape)
   assert.equal(list(), undefined)
   listRef(null)
-  assert.ok(panel.moreNode())
+  assert.ok(panel.mainNode())
   keydown.fn(escape)
-  assert.equal(panel.moreNode(), undefined)
+  assert.equal(panel.mainNode(), undefined)
 })
 
 test('a shared list ref retains the latest model list when another row unmounts', (test) => {
@@ -2562,6 +2963,75 @@ test('a catalog that reads empty mid-write does not collapse the panel to the sh
   scope.externalSet({ toolCatalog: ['ops_new'] })
   assert.ok(names().includes('ops_new'))
   assert.equal(names().includes('mcp__demo__ping'), false)
+})
+
+test('text truncation requires measured overflow beyond one pixel of subpixel tolerance', () => {
+  assert.equal(T.HOVER_DETAIL_DELAY_MS, 260)
+  for (const node of [
+    undefined, null, {}, { scrollWidth: 200 }, { clientWidth: 100 },
+    { scrollWidth: '200', clientWidth: 100 }, { scrollWidth: 200, clientWidth: '100' },
+    { scrollWidth: 200, clientWidth: 0 }, { scrollWidth: 200, clientWidth: -1 },
+    { scrollWidth: 100, clientWidth: 100 }, { scrollWidth: 100.5, clientWidth: 100 },
+    { scrollWidth: 101, clientWidth: 100 },
+  ]) assert.equal(T.isTextTruncated(node), false)
+  assert.equal(T.isTextTruncated({ scrollWidth: 101.01, clientWidth: 100 }), true)
+  assert.equal(T.isTextTruncated({ scrollWidth: 420, clientWidth: 180 }), true)
+})
+
+test('horizontal detail placement prefers the right and flips left without vertical expansion', () => {
+  const rect = { top: 100, left: 100, right: 280, width: 180, height: 28 }
+  const right = T.horizontalTooltipPlacement(rect, 1024)
+  assert.deepEqual(plain(right), {
+    side: 'right', top: 100, left: 288, right: 'auto', height: 28, maxWidth: 728,
+  })
+  const left = T.horizontalTooltipPlacement({ ...rect, left: 840, right: 1020 }, 1024)
+  assert.deepEqual(plain(left), {
+    side: 'left', top: 100, left: 'auto', right: 192, height: 28, maxWidth: 824,
+  })
+  // Enough space on the right takes priority even when the left has more room.
+  assert.equal(T.horizontalTooltipPlacement({ top: 100, left: 500, width: 100 }, 1000).side, 'right')
+  const tied = T.horizontalTooltipPlacement({ top: 100, left: 80, width: 120 }, 280)
+  assert.equal(tied.side, 'right')
+  assert.equal(tied.maxWidth, 80)
+  const narrow = T.horizontalTooltipPlacement({ top: 100, left: 50, width: 200 }, 250)
+  assert.equal(narrow.side, 'left')
+  assert.equal(narrow.maxWidth, 80)
+  assert.equal(T.horizontalTooltipPlacement(null, 1024), null)
+  assert.equal(T.horizontalTooltipPlacement({}, 1024), null)
+  assert.equal(T.horizontalTooltipPlacement({ top: 0, left: '0' }, 1024), null)
+  for (const viewportWidth of [undefined, 0, -1, '1024']) {
+    assert.deepEqual(plain(T.horizontalTooltipPlacement({ top: 12, left: 24 }, viewportWidth)), {
+      side: 'right', top: 12, left: 32, right: 'auto', height: 28, maxWidth: 984,
+    })
+  }
+  const bottomHeight = T.horizontalTooltipPlacement({ top: 12, left: 24, height: 0, bottom: 44 }, 1024)
+  assert.equal(bottomHeight.height, 32)
+  assert.equal(T.horizontalTooltipPlacement({ top: 12, left: 24, bottom: 10 }, 1024).height, 28)
+  const custom = T.horizontalTooltipPlacement(
+    { top: 5, left: 600, width: 100, bottom: 40 }, 1000,
+    { gap: 12, margin: 16, minPreferred: 300 },
+  )
+  assert.deepEqual(plain(custom), {
+    side: 'left', top: 5, left: 'auto', right: 412, height: 35, maxWidth: 572,
+  })
+})
+
+test('horizontal detail styles stay fixed, single-line, row-height and non-interactive on both sides', () => {
+  const rect = { top: 100, left: 100, right: 280, width: 180, height: 28 }
+  for (const placement of [
+    T.horizontalTooltipPlacement(rect, 1024),
+    T.horizontalTooltipPlacement({ ...rect, left: 840, right: 1020 }, 1024),
+  ]) {
+    assert.deepEqual(plain(T.horizontalTooltipStyleOf(placement)), {
+      position: 'fixed', top: rect.top, left: placement.left, right: placement.right,
+      height: '28px', maxWidth: placement.maxWidth + 'px', zIndex: 1130,
+      display: 'inline-flex', alignItems: 'center', padding: '0 10px', borderRadius: '8px',
+      border: T.dropdownStyle.border, background: 'var(--dsw-alias-bg-layer-2, Canvas)',
+      color: 'var(--dsw-alias-label-primary, CanvasText)', boxShadow: '0 12px 32px rgba(0, 0, 0, .3)',
+      fontSize: '12px', lineHeight: 1, whiteSpace: 'nowrap', overflow: 'hidden',
+      textOverflow: 'ellipsis', boxSizing: 'border-box', pointerEvents: 'none',
+    })
+  }
 })
 
 test('the model list opens on the side with room and caps its height to that room', () => {
@@ -2827,7 +3297,7 @@ function directoryForTest(initialGroups = modelGroups('old')) {
 }
 
 function mountPicker({ directory, loadCatalog = async () => ({ ok: true, value: { groups: [] } }),
-  scopes = { main: fakeScope({ initial: { provider: 'provider', model: 'old' } }), worker: fakeScope(), orch: fakeScope() },
+  scopes = { worker: fakeScope(), orch: fakeScope() },
   ...props
 } = {}) {
   const view = mount(T.RoutePicker, {
@@ -2843,7 +3313,7 @@ function mountPicker({ directory, loadCatalog = async () => ({ ok: true, value: 
   return { view, scopes, open }
 }
 
-test('modelDirectories renders its groups without calling modelCatalog, updates both rows, and unsubscribes', () => {
+test('modelDirectories renders its groups without calling modelCatalog, updates the worker row, and unsubscribes', () => {
   const host = directoryForTest()
   let calls = 0
   const picker = mountPicker({
@@ -2855,13 +3325,11 @@ test('modelDirectories renders its groups without calling modelCatalog, updates 
   })
   picker.open()
   const rows = () => nodes(picker.view.tree).filter((node) => node.type === T.RouteRow)
-  assert.equal(rows().length, 2)
+  assert.equal(rows().length, 1)
   assert.equal(rows()[0].props.groups[0].models[0].id, 'old')
-  assert.equal(rows()[1].props.groups[0].models[0].id, 'old')
   assert.equal(calls, 0)
   host.push({ groups: modelGroups('new') })
   assert.equal(rows()[0].props.groups[0].models[0].id, 'new')
-  assert.equal(rows()[1].props.groups[0].models[0].id, 'new')
   assert.equal(host.listenerCount(), 1)
   picker.view.unmount()
   assert.equal(host.listenerCount(), 0)
@@ -2909,12 +3377,11 @@ test('missing modelDirectories reloads on each open and ignores late responses w
 
 function mountPickerFromCordis({ directory, loadCatalog }) {
   let entry
-  const main = fakeScope()
   const config = fakeScope()
   mod.apply({
     effect: (fn) => fn(),
     locale: { register: () => {} },
-    configForms: { get: (name) => name === T.MAIN.ns ? main : config },
+    configForms: { get: (name) => { assert.equal(name, 'orchestrator'); return config } },
     remote: { session: { modelCatalog: loadCatalog } },
     slots: {
       inject: (_name, callback) => callback(),
@@ -2950,9 +3417,9 @@ test('Cordis optional lookup reaches the host model directory without reading th
     loadCatalog: async () => { rpcCalls += 1 },
   })
   picker.open()
-  assert.deepEqual(picker.modelIds(), ['old', 'old'])
+  assert.deepEqual(picker.modelIds(), ['old'])
   host.push({ groups: modelGroups('new') })
-  assert.deepEqual(picker.modelIds(), ['new', 'new'])
+  assert.deepEqual(picker.modelIds(), ['new'])
   assert.equal(rpcCalls, 0)
   assert.equal(host.listenerCount(), 1)
   picker.view.unmount()
@@ -2971,7 +3438,7 @@ test('Cordis optional lookup keeps the RPC fallback when the directory service i
   picker.open()
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(rpcCalls, 1)
-  assert.deepEqual(picker.modelIds(), ['rpc', 'rpc'])
+  assert.deepEqual(picker.modelIds(), ['rpc'])
   picker.view.unmount()
 })
 
@@ -3019,4 +3486,72 @@ test('the body portal respects the host top inset for centered and near-header t
   assert.equal(T.panelColumnStyle.overflowX, 'hidden')
   assert.equal(T.panelColumnStyle.overflowY, 'auto')
   assert.equal(T.panelColumnStyle.gap, '8px')
+})
+
+
+test('frame headers affect the safe top only when they overlap the widened panel columns', (test) => {
+  const saved = { width: fakeWindow.innerWidth, query: fakeDocument.querySelectorAll }
+  fakeWindow.innerWidth = 1400
+  test.after(() => {
+    fakeWindow.innerWidth = saved.width
+    if (saved.query === undefined) delete fakeDocument.querySelectorAll
+    else fakeDocument.querySelectorAll = saved.query
+  })
+  const rect = { top: 700, bottom: 734, right: 900 }
+  for (const [left, right, expected] of [[200, 300, 56], [300, 301, 120], [1132, 1200, 56]]) {
+    fakeDocument.querySelectorAll = () => [{
+      getBoundingClientRect: () => ({ left, right, width: right - left, top: 0, bottom: 120, height: 120 }),
+    }]
+    const picker = mountPicker({ sessionId: undefined })
+    nodes(picker.view.tree).find((node) => node.type === 'button').props.ref.current = {
+      getBoundingClientRect: () => rect,
+    }
+    picker.open()
+    const panel = nodes(picker.view.tree).find((node) => node.props?.['data-panel'] === 'orchestrator-settings')
+    assert.equal(panel.props.style.top, expected)
+    picker.view.unmount()
+  }
+})
+
+test('834px panels grow left of the trigger, stay within viewport edges and keep their width on toggle', (test) => {
+  assert.equal(T.panelStyle.width, 'min(834px, calc(100vw - 16px))')
+  assert.equal(T.expandedPanelWidth, 834)
+  assert.equal(T.panelColumnStyle.flex, '600 1 0px')
+  const centered = { top: 700, bottom: 734, right: 900 }
+  const original = T.panelPlacement(centered, 900, 1400, 56, 450, 574)
+  const widened = T.panelPlacement(centered, 900, 1400, 56, 450)
+  assert.equal(original.left, centered.right - 340)
+  assert.equal(widened.left, centered.right - 600)
+  assert.equal(widened.left, original.left - 260)
+  assert.equal(widened.left + 600, original.left + 340)
+  assert.equal(T.panelPlacement({ ...centered, right: undefined }, 900, 1400).left, 8)
+  const rect = { top: 700, bottom: 734, right: 1180 }
+  for (const viewport of [320, 574, 740, 834, 1200, 1600]) {
+    for (const right of [20, rect.right]) {
+      const placement = T.panelPlacement({ ...rect, right }, 900, viewport, 56, 450)
+      const style = T.panelStyleOf(placement)
+      assert.ok(style.left >= 8)
+      assert.ok(style.left + Math.min(834, viewport - 16) <= viewport - 8)
+      assert.equal(style.width, 'min(834px, calc(100vw - 16px))')
+    }
+  }
+  const oldWidth = fakeWindow.innerWidth
+  fakeWindow.innerWidth = 1200
+  test.after(() => { fakeWindow.innerWidth = oldWidth })
+  const scope = fakeScope()
+  const picker = mountPicker({ sessionId: undefined, scopes: { worker: fakeScope(), orch: scope } })
+  test.after(picker.view.unmount)
+  nodes(picker.view.tree).find((node) => node.type === 'button').props.ref.current = {
+    getBoundingClientRect: () => rect,
+  }
+  picker.open()
+  const panel = () => nodes(picker.view.tree).find((node) => node.props?.['data-panel'] === 'orchestrator-settings')
+  const initial = { ...panel().props.style }
+  assert.equal(initial.left, 358)
+  scope.externalSet({ scenarioRoutingEnabled: true })
+  assert.deepEqual(plain(panel().props.style), plain(initial))
+  assert.equal(panel().kids[0].props.style.flex, '600 1 0px')
+  scope.externalSet({ scenarioRoutingEnabled: false })
+  assert.deepEqual(plain(panel().props.style), plain(initial))
+  assert.equal(T.allowedColumnStyle.flex, '232 1 0px')
 })
