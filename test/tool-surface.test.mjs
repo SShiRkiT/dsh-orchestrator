@@ -274,6 +274,101 @@ test('custom deny and shadow lists are honoured', () => {
   for (const name of ROOT_ONLY) assert.equal(names.includes(name), false, `${name} is root-only`)
 })
 
+test('context inheritance reaches only delegate descriptions for the current live scope', () => {
+  const a = { id: 'A', session: { id: 'A', header: {} } }
+  const b = { id: 'B', session: { id: 'B', header: {} } }
+  const originals = [
+    { name: DELEGATE_TOOL, description: 'global delegate', parameters: { prompt: { type: 'string' } } },
+    { name: ORCHESTRATE_TOOL, description: 'global orchestrate', parameters: { items: { type: 'array' } } },
+  ]
+  const { service } = fakeTools({ result: originals })
+  const overrides = new Map([['A', false]])
+  const reads = []
+  const calls = { delegate: [], orchestrate: [] }
+  let global = true
+  let enabled = true
+  const dispose = installToolSurface({
+    tools: service,
+    allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
+    enabled: () => enabled,
+    readOnlyEnabled: () => true,
+    delegateInheritContextEnabled(scope) {
+      reads.push(scope)
+      return overrides.get(scope.session.id) ?? global
+    },
+    describeDelegate(allowed, options) {
+      calls.delegate.push({ allowed, options })
+      return options.delegateInheritContextEnabled ? 'inherits completed history' : 'requires complete prompt'
+    },
+    describeOrchestrate(allowed, options) {
+      calls.orchestrate.push({ allowed, options })
+      return 'unchanged orchestrate'
+    },
+  })
+  const descriptions = (scope) => service.definitions(scope).map(({ description }) => description)
+  assert.deepEqual(descriptions(a), ['requires complete prompt', 'unchanged orchestrate'])
+  assert.deepEqual(descriptions(b), ['inherits completed history', 'unchanged orchestrate'])
+  assert.deepEqual(descriptions(a), ['requires complete prompt', 'unchanged orchestrate'])
+  assert.deepEqual(reads, [a, b, a])
+  assert.deepEqual(calls.delegate.map(({ options }) => options), [false, true, false].map((value) => ({
+    enabled: true, readOnlyEnabled: true, delegateInheritContextEnabled: value,
+  })))
+  for (const { allowed, options } of calls.orchestrate) {
+    assert.deepEqual(allowed, [DELEGATE_TOOL, ORCHESTRATE_TOOL])
+    assert.deepEqual(options, { enabled: true, readOnlyEnabled: true })
+  }
+  global = false
+  overrides.set('A', true)
+  assert.deepEqual(descriptions(a), ['inherits completed history', 'unchanged orchestrate'])
+  assert.deepEqual(descriptions(b), ['requires complete prompt', 'unchanged orchestrate'])
+  assert.equal(service.definitions(a)[0].parameters, originals[0].parameters)
+  assert.deepEqual(service.definitions(), originals)
+  assert.equal(service.definitions()[0], originals[0], 'global declarations retain their identity')
+  assert.equal(originals[0].description, 'global delegate')
+  assert.equal(originals[1].description, 'global orchestrate')
+  const count = reads.length
+  assert.deepEqual(service.definitions(childAgent), [])
+  assert.deepEqual(service.definitions(resumedChild), [])
+  enabled = false
+  assert.deepEqual(service.definitions(a), [])
+  assert.equal(reads.length, count, 'global, child and disabled scopes do not read the setting')
+  dispose()
+})
+
+test('delegate description options default to false and do not coerce truthy values', () => {
+  for (const value of [undefined, null, 'true', 1, false, true]) {
+    const { service } = fakeTools({ names: [DELEGATE_TOOL] })
+    const dispose = installToolSurface({
+      tools: service,
+      allowed: [DELEGATE_TOOL],
+      ...(value !== undefined && { delegateInheritContextEnabled: () => value }),
+      describeDelegate(allowed, options) {
+        assert.deepEqual(options, {
+          enabled: true, readOnlyEnabled: undefined, delegateInheritContextEnabled: value === true,
+        })
+        return 'delegate'
+      },
+    })
+    assert.equal(service.definitions(mainAgent)[0].description, 'delegate')
+    dispose()
+  }
+})
+
+test('orchestrate-only descriptions never read or receive the delegate inheritance option', () => {
+  const { service } = fakeTools({ names: [ORCHESTRATE_TOOL] })
+  const dispose = installToolSurface({
+    tools: service,
+    allowed: [ORCHESTRATE_TOOL],
+    delegateInheritContextEnabled() { assert.fail('orchestrate must not read this setting') },
+    describeOrchestrate(allowed, options) {
+      assert.deepEqual(options, { enabled: true, readOnlyEnabled: undefined })
+      return 'orchestrate body'
+    },
+  })
+  assert.match(service.definitions(mainAgent)[0].description, /orchestrate body$/)
+  dispose()
+})
+
 test('dispose restores the original method and a second install is a no-op', () => {
   const { service, calls } = fakeTools()
   const original = service.definitions

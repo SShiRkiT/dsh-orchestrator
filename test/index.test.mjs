@@ -120,7 +120,10 @@ function fakeCtx({
   catalogNames = HOST_TOOLS,
   surface = SURFACE_TOOLS,
 } = {}) {
-  const state = { enabled, allowed, worktreeIsolationEnabled: undefined, readOnlyEnabled: false }
+  const state = {
+    enabled, allowed, worktreeIsolationEnabled: undefined, readOnlyEnabled: false,
+    delegateInheritContextEnabled: false,
+  }
   const tools = []
   const handlers = new Map()
   // The options each subscription was made with: a lifecycle edge of a child is dispatched
@@ -174,6 +177,7 @@ function fakeCtx({
     enabled: { get: () => state.enabled },
     worktreeIsolationEnabled: { get: () => state.worktreeIsolationEnabled },
     readOnlyEnabled: { get: () => state.readOnlyEnabled },
+    delegateInheritContextEnabled: { get: () => state.delegateInheritContextEnabled },
     allowedTools: { get: () => state.allowed },
     workerProvider: { get: () => '' },
     workerModel: { get: () => '' },
@@ -304,9 +308,9 @@ test('a main agent gets the full rule and no scoped registration', () => {
   const delegate = tools.find((tool) => tool.name === 'delegate')
   const orchestrate = tools.find((tool) => tool.name === 'orchestrate')
   assert.match(delegate.description, /主代理仅规划/)
-  // The rule is rendered once: the batch brief only points back at it.
+  // The rule is rendered once: the batch brief only points back at it, without a list.
   assert.match(orchestrate.description, /^主代理规则同 delegate/)
-  assert.equal(orchestrate.description.includes('主代理白名单:'), false)
+  assert.equal(orchestrate.description.includes(mod.DEFAULT_ALLOWED_TOOLS.join(', ')), false)
   assert.equal(orchestrate.description.includes('子代理无收尾中断'), false)
 })
 
@@ -480,26 +484,33 @@ test('a whitelist written in the panel reaches an open conversation, live', () =
   }
 })
 
-test('the whitelist clause follows the live config without re-registering', () => {
-  // The description is a getter, so the same registered tool renders the new list: a
-  // settings change reaches the prompt without a restart or a new session. The clause is
-  // rendered by `delegate` only — `orchestrate` points at it instead of repeating it.
+test('the rule never enumerates the live whitelist, for the default or a long custom list', () => {
+  // The description is a getter, so the same registered tool re-renders on a settings
+  // change. It must never spell the whitelist out: a canary name proves the text does
+  // not follow the list, and `orchestrate` only points back at the rule.
   const { tools, state } = start()
   const delegate = tools.find((tool) => tool.name === 'delegate')
   const orchestrate = tools.find((tool) => tool.name === 'orchestrate')
-  const allowedOf = (tool) =>
-    /主代理白名单: ([^。]+)。/.exec(tool.description)?.[1]
-  assert.equal(allowedOf(delegate), mod.DEFAULT_ALLOWED_TOOLS.join(', '))
-  assert.equal(allowedOf(orchestrate), undefined)
+  const canary = 'canary_whitelist_tool_4d2e'
+  const longList = [...mod.DEFAULT_ALLOWED_TOOLS, 'read', 'edit', 'glob', 'grep', canary]
 
-  state.allowed = ['delegate', 'orchestrate', 'read']
-  assert.equal(allowedOf(delegate), 'delegate, orchestrate, read')
-  assert.equal(orchestrate.description.includes('delegate, orchestrate, read'), false)
+  assert.equal(delegate.description.includes(mod.DEFAULT_ALLOWED_TOOLS.join(', ')), false)
+  state.allowed = longList
+  assert.equal(delegate.description.includes(canary), false)
+  assert.equal(delegate.description.includes(longList.join(', ')), false)
+  assert.equal(orchestrate.description.includes(canary), false)
+
+  // The same registered tool still follows the whitelist's conditional guidance.
+  state.allowed = ['delegate', 'delegate_status']
+  assert.match(delegate.description, /delegate_status\(edit\) 更新，再用 send_message 唤醒/)
+  state.allowed = ['delegate']
+  assert.doesNotMatch(delegate.description, /delegate_status\(edit\) 更新/)
+  assert.match(delegate.description, /须评审后显式合回或丢弃/)
 
   // The rule has a second sentence for the case where the panel unchecks everything.
   state.allowed = []
   assert.match(delegate.description, /当前主代理无可用工具（白名单为空）。/)
-  assert.equal(allowedOf(delegate), undefined)
+  assert.equal(delegate.description.includes('主代理白名单'), false)
 })
 /** Only the members supervision adapters use, with recording friendly defaults. */
 function fakeSupervisionHost({ parents = new Map(), sessions = new Map(), stateOf, flush } = {}) {
@@ -1025,6 +1036,81 @@ function beforeMessage(harness, exec, target) {
   assert.deepEqual(harness.handlerOptions.get('tools/pre-execute'), { global: true })
   return harness.handlers.get('tools/pre-execute')({ ...exec, name: 'send_message', arguments: { agent: target } }, async () => ({ kind: 'continue' }))
 }
+
+test('context inheritance defaults off and the session Remote receives live global and local settings', async (t) => {
+  assert.equal(mod.Config.fields.delegateInheritContextEnabled.defaultValue, false)
+  const a = fakeAgent({ id: 'A' }).agent
+  const b = fakeAgent({ id: 'B' }).agent
+  a.session.id = a.id
+  b.session.id = b.id
+  const harness = fakeCtx({
+    allowed: ['delegate', 'orchestrate'],
+    agents: new Map([[a.id, a], [b.id, b]]),
+    sessions: new Map([[a.id, a.session], [b.id, b.session]]),
+  })
+  const services = new Map()
+  const facility = {
+    async open(spec) {
+      const tables = new Map(Object.keys(spec.tables).map((name) => [name, new Map()]))
+      let global = structuredClone(spec.global?.initial)
+      return {
+        table(name) {
+          const rows = tables.get(name)
+          return {
+            entries: () => rows.entries(),
+            async put(key, value) { rows.set(key, spec.tables[name].valueSchema.parse(structuredClone(value))) },
+            async delete(key) { return rows.delete(key) },
+          }
+        },
+        global: { get: () => global, async set(value) { global = value } },
+        async close() {},
+      }
+    },
+  }
+  harness.ctx.get = (name) => name === 'storageDomain' ? facility : services.get(name)
+  harness.ctx.provide = (name, service) => {
+    services.set(name, service)
+    return () => services.delete(name)
+  }
+  services.set('typert', { register: () => () => {} })
+  mod.apply(harness.ctx, harness.config)
+  t.after(async () => {
+    for (const { dispose } of harness.effects.toReversed()) await dispose?.()
+  })
+  const remote = services.get('orchestratorSession')
+  assert.ok(remote)
+  const initial = await remote.get(a.id)
+  assert.equal(initial.config.delegateInheritContextEnabled, false)
+  for (const value of ['true', 1, null, undefined]) {
+    harness.state.delegateInheritContextEnabled = value
+    assert.equal((await remote.get(a.id)).config.delegateInheritContextEnabled, false)
+  }
+  harness.state.delegateInheritContextEnabled = true
+  const global = await remote.get(a.id)
+  assert.equal(global.config.delegateInheritContextEnabled, true)
+  const snapshot = await remote.setConfig(a.id, global.config, global.revision)
+  assert.equal(snapshot.config.delegateInheritContextEnabled, true)
+  const local = await remote.setConfig(a.id, { delegateInheritContextEnabled: false }, snapshot.revision)
+  assert.equal(local.config.delegateInheritContextEnabled, false)
+  assert.equal((await remote.get(b.id)).config.delegateInheritContextEnabled, true)
+  const delegate = toolNamed(harness, 'delegate')
+  const scoped = (scope, name) => harness.ctx.tools.definitions(scope).find((tool) => tool.name === name)
+  const describe = (value) => delegate.describeFor(['delegate', 'orchestrate'], {
+    enabled: true, readOnlyEnabled: false, delegateInheritContextEnabled: value,
+  })
+  assert.equal(scoped(a, 'delegate').description, describe(false))
+  assert.equal(scoped(b, 'delegate').description, describe(true))
+  const batch = scoped(a, 'orchestrate').description
+  assert.equal(scoped(b, 'orchestrate').description, batch)
+  harness.state.delegateInheritContextEnabled = false
+  assert.equal((await remote.get(b.id)).config.delegateInheritContextEnabled, false)
+  assert.equal(scoped(b, 'delegate').description, describe(false))
+  harness.state.delegateInheritContextEnabled = true
+  const cleared = await remote.clear(a.id, local.revision)
+  assert.equal(cleared.config.delegateInheritContextEnabled, true)
+  assert.equal(scoped(a, 'delegate').description, describe(true))
+  assert.equal(scoped(a, 'orchestrate').description, batch)
+})
 
 test('dispatch off hides and blocks all four tools, and descendants cannot govern worktrees', async () => {
   assert.equal(mod.Config.fields.worktreeIsolationEnabled.defaultValue, true)

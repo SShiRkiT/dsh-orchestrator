@@ -15,7 +15,7 @@ import { encodeRecordKey } from '../lib/state-store.js'
 function defaultConfig(allowedTools = []) {
   return {
     enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false,
-    peerReadOnlyConsultEnabled: false, workerRoute: null,
+    peerReadOnlyConsultEnabled: false, delegateInheritContextEnabled: false, workerRoute: null,
     scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
     superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
     superviseUnlimited: false, allowedTools,
@@ -105,6 +105,135 @@ test('scoped records are durable and preserve explicit empty/default snapshots',
   assert.deepEqual(globalAllowed, ['glob'])
   const stale = await reopened.set(a.sessionId, ['read'], empty.revision)
   assert.equal(stale.error.code, 'REVISION_CONFLICT')
+})
+
+test('context inheritance snapshots isolate sessions, copy live defaults and survive reopening', async (t) => {
+  const facility = memoryFacility()
+  let global = { delegateInheritContextEnabled: true }
+  const create = () => createSessionTools({ facility, globalConfigFor: () => global })
+  const controller = create()
+  t.after(() => controller.close())
+  const a = await controller.get('A')
+  assert.equal(a.config.delegateInheritContextEnabled, true)
+  const snapshot = await controller.setConfig('A', a.config, a.revision)
+  assert.equal(facility.rows.get(encodeRecordKey('A')).config.delegateInheritContextEnabled, true)
+  const local = await controller.setConfig('A', { delegateInheritContextEnabled: false }, snapshot.revision)
+  assert.equal(local.config.delegateInheritContextEnabled, false)
+  assert.equal(controller.resolveSessionConfig({ session: { id: 'A' } }).delegateInheritContextEnabled, false)
+  assert.equal(controller.resolveSessionConfig('B').delegateInheritContextEnabled, true)
+  const child = { session: { id: 'child', header: { parentSession: 'A', delegationDepth: 1 } } }
+  assert.equal(controller.resolveSessionConfig(child).delegateInheritContextEnabled, false)
+  const b = await controller.get('B')
+  const copied = await controller.setConfig('B', b.config, b.revision)
+  global = { delegateInheritContextEnabled: false }
+  assert.equal(controller.resolveSessionConfig('B').delegateInheritContextEnabled, true)
+  assert.equal(controller.resolveSessionConfig('C').delegateInheritContextEnabled, false)
+  await controller.close()
+
+  const reopened = create()
+  t.after(() => reopened.close())
+  assert.deepEqual(await reopened.get('A'), local)
+  assert.deepEqual(await reopened.get('B'), copied)
+  global = { delegateInheritContextEnabled: true }
+  const cleared = await reopened.clear('A', local.revision)
+  assert.equal(cleared.enabled, false)
+  assert.equal(cleared.config.delegateInheritContextEnabled, true)
+})
+
+for (const preScenarioRouting of [false, true]) {
+  test(`old full ${preScenarioRouting ? 'pre-scenario' : 'eleven-field'} snapshots keep context inheritance disabled`, async (t) => {
+    const config = defaultConfig(['delegate'])
+    delete config.delegateInheritContextEnabled
+    if (preScenarioRouting) {
+      delete config.scenarioRoutingEnabled
+      delete config.scenarioRoutingEntries
+      config.mainRoute = { retired: 'ignored' }
+    }
+    const row = { sessionId: 'old', config, revision: 7, updatedAt: 100 }
+    const facility = memoryFacility({ rows: new Map([[encodeRecordKey('old'), row]]) })
+    const create = () => createSessionTools({ facility, globalConfigFor: () => ({ delegateInheritContextEnabled: true }) })
+    const controller = create()
+    t.after(() => controller.close())
+    const old = await controller.get('old')
+    assert.equal(old.storageReady, true)
+    assert.equal(old.config.delegateInheritContextEnabled, false)
+    assert.equal(controller.resolveSessionConfig('fresh').delegateInheritContextEnabled, true)
+    assert.deepEqual(facility.rows.get(encodeRecordKey('old')), row, 'hydration must not rewrite disk')
+    const saved = await controller.setConfig('old', { superviseUnlimited: true }, old.revision)
+    assert.equal(saved.config.delegateInheritContextEnabled, false)
+    assert.equal(facility.rows.get(encodeRecordKey('old')).config.delegateInheritContextEnabled, false)
+    assert.equal(Object.hasOwn(facility.rows.get(encodeRecordKey('old')).config, 'mainRoute'), false)
+    await controller.close()
+    const reopened = create()
+    t.after(() => reopened.close())
+    assert.deepEqual(await reopened.get('old'), saved)
+  })
+}
+
+for (const legacyEnvelope of [false, true]) {
+  test(`${legacyEnvelope ? 'legacy' : 'config'} whitelist-only records keep inheriting context defaults`, async (t) => {
+    const row = { sessionId: 'old', revision: 7, updatedAt: 100,
+      ...(legacyEnvelope ? { allowedTools: [] } : { config: { allowedTools: [] } }),
+    }
+    let global = { delegateInheritContextEnabled: true }
+    const facility = memoryFacility({ rows: new Map([[encodeRecordKey('old'), row]]) })
+    const controller = createSessionTools({ facility, globalConfigFor: () => global })
+    t.after(() => controller.close())
+    const old = await controller.get('old')
+    assert.equal(old.storageReady, true)
+    assert.equal(old.config.delegateInheritContextEnabled, true)
+    assert.deepEqual(old.allowedTools, [])
+    const saved = await controller.set('old', ['read'], old.revision)
+    assert.deepEqual(facility.rows.get(encodeRecordKey('old')).config, { allowedTools: ['read'] })
+    global = { delegateInheritContextEnabled: false }
+    assert.equal(controller.resolveSessionConfig('old').delegateInheritContextEnabled, false)
+    assert.deepEqual((await controller.get('old')).allowedTools, saved.allowedTools)
+  })
+}
+
+const invalidContextSettings = ['true', 'false', 0, 1, null, undefined, [], {}]
+
+test('context inheritance patches and strict results accept only booleans', async (t) => {
+  const facility = memoryFacility()
+  const controller = createSessionTools({ facility })
+  t.after(() => controller.close())
+  const before = await controller.get('A')
+  const descriptor = createSessionToolsDescriptors().find(({ method }) => method === 'setConfig')
+  const patch = descriptor.parameters.find(({ name }) => name === 'config').codec.create().parse
+  const result = descriptor.result.create().parse
+  for (const value of [false, true]) {
+    assert.deepEqual(patch({ delegateInheritContextEnabled: value }), { delegateInheritContextEnabled: value })
+    const state = { ...before, config: { ...before.config, delegateInheritContextEnabled: value } }
+    assert.deepEqual(result(state), state)
+  }
+  for (const value of invalidContextSettings) {
+    const changes = { delegateInheritContextEnabled: value }
+    assert.throws(() => patch(changes), /delegateInheritContextEnabled must be a boolean/)
+    assert.throws(() => result({ ...before, config: { ...before.config, ...changes } }), /must be a boolean/)
+    assert.equal((await controller.setConfig('A', changes, before.revision)).error.code, 'INVALID_ARGUMENT')
+    assert.deepEqual(await controller.get('A'), before)
+    assert.equal(facility.rows.size, 0)
+  }
+  const missing = { ...before.config }
+  delete missing.delegateInheritContextEnabled
+  assert.throws(() => result({ ...before, config: missing }), TypeError)
+  assert.throws(() => patch({ unknown: false }), /unknown config field/)
+})
+
+test('corrupt stored context inheritance values fail hydration without accepting writes', async (t) => {
+  for (const delegateInheritContextEnabled of invalidContextSettings) {
+    const row = { sessionId: 'A', revision: 7, updatedAt: 100,
+      config: { ...defaultConfig(), delegateInheritContextEnabled },
+    }
+    const facility = memoryFacility({ rows: new Map([[encodeRecordKey('A'), row]]) })
+    const controller = createSessionTools({ facility })
+    t.after(() => controller.close())
+    const state = await controller.get('A')
+    assert.equal(state.storageReady, false)
+    assert.equal((await controller.setConfig('A', { delegateInheritContextEnabled: true }, state.revision)).error.code,
+      'STORAGE_UNAVAILABLE')
+    assert.deepEqual(facility.rows.get(encodeRecordKey('A')), row)
+  }
 })
 
 test('historical mainRoute is ignored on load and disappears from subsequent writes', async (t) => {

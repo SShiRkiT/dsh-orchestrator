@@ -352,9 +352,9 @@ test('reasoning_effort passes through with the override and is trimmed', async (
   ])
 })
 
-test('the description keeps the main-agent rule, the whitelist and the execute contract', () => {
-  // The rule names exactly what the gate lets through, so the test drives it with a
-  // whitelist rather than a deny list: every other tool is blocked by not being named.
+test('the description keeps the main-agent rule and the execute contract, without a name list', () => {
+  // The gate is an allow list, so the test drives it with a whitelist: every other tool
+  // is blocked by not being named. The description no longer repeats those names.
   const allowed = ['delegate', 'orchestrate', 'delegate_status', 'todo_write']
   const tool = createDelegateTool({
     defineTool: (d) => d,
@@ -364,7 +364,15 @@ test('the description keeps the main-agent rule, the whitelist and the execute c
     allowedTools: allowed,
   })
   assert.equal(tool.description.startsWith(mainAgentRule(allowed)), true)
-  assert.match(tool.description, /主代理白名单: delegate, orchestrate, delegate_status, todo_write。/)
+  // The whitelist is enforced, never enumerated: no name list and no canary leaks.
+  const canary = 'canary_whitelist_tool_7f31'
+  const longList = [...allowed, canary, 'read', 'edit', 'glob', 'grep', 'bash']
+  assert.equal(tool.description.includes(allowed.join(', ')), false)
+  assert.equal(tool.description.includes(canary), false)
+  assert.equal(tool.describeFor(longList).includes(canary), false)
+  assert.equal(mainAgentRule(longList).includes(canary), false)
+  assert.equal(mainAgentRule(longList).includes(longList.join(', ')), false)
+  assert.equal(tool.describeFor(longList).includes('主代理白名单'), false)
   // The planning-only rule, in one dense Chinese paragraph.
   assert.match(tool.description, /主代理仅规划/)
   assert.match(tool.description, /读写、命令和检索均交给子代理/)
@@ -412,6 +420,12 @@ test('the description only recommends delegate_status while it is on the live wh
   assert.match(tool.description, /delegate_status\(edit\) 更新，再用 send_message 唤醒/)
   allowed = ['delegate']
   assert.doesNotMatch(tool.description, /delegate_status/)
+
+  // The same registered tool follows another membership clause without re-registering.
+  allowed = ['delegate', 'worktree_manage']
+  assert.match(tool.description, /须用 worktree_manage 评审后显式合回或丢弃/)
+  allowed = ['delegate']
+  assert.match(tool.description, /须评审后显式合回或丢弃/)
 })
 
 test('a delegated child no longer sees this tool, so there is no worker variant', () => {
@@ -450,7 +464,6 @@ test('when dispatch mode is off, delegate drops the main-agent rule and refuses 
   })
 
   assert.equal(tool.description.includes('主代理仅规划'), false)
-  assert.equal(tool.description.includes('主代理白名单:'), false)
   assert.match(tool.description, /^Team 任务板只作对齐。派发单个独立任务/)
 
   await assert.rejects(

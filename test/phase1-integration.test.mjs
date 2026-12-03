@@ -273,14 +273,16 @@ test('one session override drives declarations, delegate descriptions and direct
   assert.deepEqual(base.allowedTools, ['delegate', 'orchestrate'])
   assert.deepEqual(domains, new Set(['dsh_orchestrator_state', SESSION_TOOLS_DOMAIN]))
 
-  // Model-facing copies may differ even as the registry object and other sessions stay stable.
+  // The model-facing tool declaration may differ per session even as the registry object
+  // stays stable; the description itself no longer enumerates the whitelist.
   const custom = await remote.set(a.session.id, ['delegate', 'workflow', NATIVE_TEAM_TOOLS[0]], base.revision)
   assert.deepEqual(h.definitions(a), ['delegate', NATIVE_TEAM_TOOLS[0], 'workflow'])
   assert.deepEqual(h.definitions(b), ['delegate', 'orchestrate'])
-  assert.match(description(a), /: delegate, workflow, team_task_create。/)
-  assert.match(description(b), /: delegate, orchestrate。/)
-  assert.match(shared.description, /: delegate, orchestrate。/)
-  assert.doesNotMatch(shared.description, /: delegate, workflow/)
+  assert.doesNotMatch(description(a), /delegate, workflow, team_task_create/)
+  assert.doesNotMatch(description(b), /delegate, orchestrate/)
+  assert.doesNotMatch(shared.description, /delegate, orchestrate/)
+  assert.match(description(a), /本轮工具表限定主代理可调用范围/)
+  assert.match(description(b), /本轮工具表限定主代理可调用范围/)
   assert.equal(h.ctx.tools.definitions().find(({ name }) => name === 'delegate'), shared)
   assert.equal(h.check('workflow', a), undefined)
   assert.match(h.check('workflow', b), /默认禁用/)

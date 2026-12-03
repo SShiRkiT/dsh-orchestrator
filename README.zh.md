@@ -22,6 +22,7 @@
 [![license](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/SShiRkiT/dsh-orchestrator?style=flat-square&logo=github)](https://github.com/SShiRkiT/dsh-orchestrator/stargazers)
 [![npm](https://img.shields.io/npm/v/@sshirkit/dsh-orchestrator?color=cb3837)](https://www.npmjs.com/package/@sshirkit/dsh-orchestrator)
+[![npm 累计下载量](https://img.shields.io/npm/d18m/@sshirkit/dsh-orchestrator?style=flat-square&label=downloads)](https://www.npmjs.com/package/@sshirkit/dsh-orchestrator)
 
 [插件特点](#插件特点与能力补齐) · [核心优势](#七大核心优势) · [工具速查](#工具速查) · [安装与兼容](#安装与环境要求) · [面板与配置](#调度面板与配置说明) · [参与贡献](#参与贡献)
 
@@ -246,13 +247,14 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 - **子代理巡检间隔 / 巡检次数 / 无限次数巡检**位于左栏底部，采用自适应左右并排布局，可在运行中动态调整。
 - **右侧 `Allowed Tools` 列表**支持按关键字搜索、勾选主代理可用工具和重置白名单。
 
-右栏顶部的「**仅当前会话**」开关和「**更多**」按钮位于分隔线上方，作用范围覆盖整个面板。开启后会保存当前设置的会话快照，之后的修改也只保存到当前会话。自 `v1.1.0` 起，快照涵盖以下 **11** 项：`enabled`、`worktreeIsolationEnabled`、`readOnlyEnabled`、`peerReadOnlyConsultEnabled`、`workerRoute`、`scenarioRoutingEnabled`、`scenarioRoutingEntries`、`superviseIntervalSeconds`、`superviseMaxNoticesPerChild`、`superviseUnlimited`、`allowedTools`（不再包含 `mainRoute`，旧记录中的该字段会自动忽略）。
+右栏顶部的「**仅当前会话**」开关和「**更多**」按钮位于分隔线上方，作用范围覆盖整个面板。开启后会保存当前设置的会话快照，之后的修改也只保存到当前会话。快照涵盖以下 **12** 项：`enabled`、`worktreeIsolationEnabled`、`delegateInheritContextEnabled`、`readOnlyEnabled`、`peerReadOnlyConsultEnabled`、`workerRoute`、`scenarioRoutingEnabled`、`scenarioRoutingEntries`、`superviseIntervalSeconds`、`superviseMaxNoticesPerChild`、`superviseUnlimited`、`allowedTools`（不再包含 `mainRoute`，旧记录中的该字段会自动忽略）。旧会话的完整独立快照缺少 `delegateInheritContextEnabled` 时保持关闭；仅保存工具白名单的旧记录仍继承全局默认。
 
 会话模式保留全局配置不动；自定义情形路由在没有会话覆盖时继承全局路由表。关闭「仅当前会话」时会弹出二次确认对话框，确认后才弃用并清空当前会话的所有独立设置，恢复继承全局默认；取消或按 `Esc` 保持不变。若会话存储不可用，开关会禁用，仍可明确选择编辑全局设置。
 
-点击「**更多**」会在会话中央打开独立浮窗，仅保留以下 3 项进阶开关，可用关闭按钮、`Esc` 或点击遮罩关闭：
+点击「**更多**」会在会话中央打开独立浮窗，包含以下 4 项进阶开关，可用关闭按钮、`Esc` 或点击遮罩关闭：
 
 - **默认启用 Git Worktree 隔离**（`worktreeIsolationEnabled`，默认 `true`）控制 `isolation: "auto"` 下 Git 写任务的隔离行为。
+- **新建 delegate 子代理时继承主会话历史**（`delegateInheritContextEnabled`，默认 `false`）从下一次 `delegate` 新建子代理起生效。「仅当前会话」关闭时修改跨工作区的全局默认，开启时只修改当前会话快照；复用已有子代理的 `send_message` 和 `orchestrate` 不受影响。仅复制主会话已完成轮次，本轮需求和信息必须由任务提示携带；首轮没有可复制的已完成历史。即使子代理 fork 了上下文，工具表变动仍会导致 KV cache 复用丢失，因此大上下文慎用；历史会发给所选子模型或服务商并增加输入 Token 成本。宿主无法安全继承历史时，会明确拒绝本次新建，可关闭开关后重试；原生工具的可见性及授权规则继续生效。
 - **启用只读参数**（`readOnlyEnabled`，默认 `false`）控制 `delegate` 和 `orchestrate` 是否显示、接受 `readOnly`。关闭时，模型会被引导使用 `isolation: "shared"` 做无需隔离的只读调研。开启时建议同时打开「允许平级询问」。
 - **允许平级询问**（`peerReadOnlyConsultEnabled`，默认 `false`）让同一会话中同属一个父代理的子代理共享已读文件索引，并用 `send_message` 互相咨询已读上下文。索引仅包含路径和位置信息。主代理会静默过滤已识别的平级咨询转发。
 
@@ -260,12 +262,13 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 
 ## 配置项速查表
 
-以下 17 项用户可配参数均为 `volatile` 动态热配置，修改后无需重启 DSH（执行门禁每次调用重读、工具面下一次请求生效、子代理路由下一次派发生效）：
+以下 18 项用户可配参数均为 `volatile` 动态热配置，修改后无需重启 DSH（执行门禁每次调用重读、工具面下一次请求生效、子代理路由下一次派发生效）：
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 调度模式总开关。关闭后一键恢复宿主原生工具面；`delegate` / `orchestrate` 仍禁用，已绑定巡检回合的硬禁仍优先。 |
 | `worktreeIsolationEnabled` | `true` | 控制 `isolation: "auto"` 下是否为 Git 写任务创建独立 Worktree。非 Git 工作区使用共享模式，由写租约协调声明范围。 |
+| `delegateInheritContextEnabled` | `false` | 新建 `delegate` 子代理时继承主会话已完成轮次，新建时读取，可用会话快照覆盖全局默认。本轮信息由任务提示携带；不支持继承时拒绝新建，可关闭后重试。 |
 | `readOnlyEnabled` | `false` | 开启后 `delegate` / `orchestrate` 可使用 `readOnly`。关闭时隐藏并拒绝该参数，模型会获得使用共享工作区做只读调研的提示。 |
 | `peerReadOnlyConsultEnabled` | `false` | 开启后同一会话的平级子代理可共享已读文件索引，并通过 `send_message` 咨询。 |
 | `allowedTools` | 未配置（默认 9 项基础工具；`allowAgentTeam: true` 时自动追加已注册的 4 项原生 Team 工具） | 主代理显式工具白名单。显式数组（包括 `[]`）会**替换**默认名单。关闭「仅当前会话」开关时，右侧 `Allowed Tools` 列表的改动实时写入此项。 |

@@ -788,16 +788,20 @@ test('the patrol count hint disappears when its timer fires', async () => {
 
 // ---- Worktree isolation -------------------------------------------------------------
 
-function mountWorktreeIsolation(scope) {
-  const panel = mountAllowed(scope)
+function mountMoreSetting(scope, field, props = {}) {
+  const panel = mountAllowed(scope, props)
   panel.more().props.onClick()
   const more = mountPickerChild(panel.picker, (node) => node.type === T.MoreSettingsPanel)
   return {
+    panel,
     view: { unmount() { more.unmount(); panel.view.unmount() } },
-    toggle: () => nodes(more.tree).find((node) => node.props?.field === 'worktreeIsolationEnabled'),
+    toggle: () => nodes(more.tree).find((node) => node.props?.field === field),
     alert: () => nodes(more.tree).find((node) => node.props?.role === 'alert'),
+    close: () => nodes(panel.picker.tree).find((node) => node.type === T.MoreSettingsPanel).props.onClose(),
   }
 }
+
+const mountWorktreeIsolation = (scope) => mountMoreSetting(scope, 'worktreeIsolationEnabled')
 
 test('the Worktree switch defaults on and persists boolean changes to the orchestrator scope', async () => {
   const scope = fakeScope()
@@ -844,6 +848,102 @@ test('an unpersisted Worktree switch change reports failure without changing the
   assert.equal(field.toggle().props.checked, true)
   assert.equal(field.alert().kids[0], 'route.saveFailed')
   field.view.unmount()
+})
+
+// ---- Delegate history inheritance ---------------------------------------------------
+
+const HISTORY_FIELD = 'delegateInheritContextEnabled'
+
+const mountDelegateHistory = (scope, props) => mountMoreSetting(scope, HISTORY_FIELD, props)
+
+test('delegate history defaults off and saves global changes with revisions and external refresh', async (test) => {
+  const scope = fakeScope()
+  const field = mountDelegateHistory(scope)
+  test.after(field.view.unmount)
+  assert.equal(field.toggle().props.checked, false)
+  assert.equal(field.toggle().props.disabled, false)
+  assert.equal(scope.calls.length, 0, 'missing legacy fields do not trigger a write')
+
+  await field.toggle().props.onChange(true)
+  assert.deepEqual(plain(scope.calls[0]), {
+    ops: [{ op: 'set', path: [HISTORY_FIELD], value: true }], expected: 1,
+  })
+  assert.equal(field.toggle().props.checked, true)
+  await field.toggle().props.onChange(false)
+  assert.deepEqual(plain(scope.calls[1]), {
+    ops: [{ op: 'set', path: [HISTORY_FIELD], value: false }], expected: 2,
+  })
+  assert.equal(field.toggle().props.checked, false)
+  field.close()
+  scope.externalSet({ [HISTORY_FIELD]: true })
+  field.panel.more().props.onClick()
+  assert.equal(field.toggle().props.checked, true)
+  scope.externalSet({ [HISTORY_FIELD]: false })
+  assert.equal(field.toggle().props.checked, false)
+  assert.equal(field.alert(), undefined)
+})
+
+test('delegate history respects read-only settings and reports rejected or unpersisted changes', async (test) => {
+  for (const options of [
+    { writable: false, initial: { [HISTORY_FIELD]: true } },
+    { reject: 'history setting could not be saved' },
+    { drop: HISTORY_FIELD },
+  ]) {
+    const scope = fakeScope(options)
+    const field = mountDelegateHistory(scope)
+    test.after(field.view.unmount)
+    const previous = field.toggle().props.checked
+    assert.equal(field.toggle().props.disabled, options.writable === false)
+    await field.toggle().props.onChange(!previous)
+    assert.equal(field.toggle().props.checked, previous)
+    if (options.writable === false) {
+      assert.equal(scope.calls.length, 0)
+      assert.equal(field.alert(), undefined)
+    } else {
+      assert.equal(field.alert().kids[0], options.reject ?? 'route.saveFailed')
+      assert.equal(field.toggle().props.disabled, false, 'a failed save does not lock the switch')
+    }
+  }
+})
+
+test('delegate history never treats native tool catalog entries as backend fork capability', async (test) => {
+  for (const toolCatalog of [[], ['subagent', 'subagent_fork']]) {
+    const scope = fakeScope({ initial: { toolCatalog } })
+    const field = mountDelegateHistory(scope)
+    test.after(field.view.unmount)
+    assert.equal(field.toggle().props.disabled, false)
+    await field.toggle().props.onChange(true)
+    assert.equal(field.toggle().props.checked, true)
+    for (const name of toolCatalog) assert.equal(field.panel.box(name).props.checked, false)
+    await field.toggle().props.onChange(false)
+    assert.equal(field.toggle().props.checked, false)
+    assert.deepEqual(scope.calls.map(({ ops }) => plain(ops[0].path)), [[HISTORY_FIELD], [HISTORY_FIELD]])
+    assert.equal(Object.hasOwn(scope.getSnapshot().value, 'allowedTools'), false)
+  }
+})
+
+test('delegate history uses the shared accessible Switch with bilingual history and provider notices', (test) => {
+  const dictionaries = workspaceTranslations(test)
+  for (const language of ['zh', 'en']) {
+    const dictionary = dictionaries[language]
+    const field = mountDelegateHistory(fakeScope(), { t: (key) => dictionary[key] ?? key })
+    test.after(field.view.unmount)
+    const setting = field.toggle()
+    assert.equal(setting.props.label, dictionary['delegateInheritContext.label'])
+    assert.equal(setting.props.hint, dictionary['delegateInheritContext.hint'])
+    assert.match(setting.props.label, language === 'zh' ? /新建 delegate 子代理.*主会话历史/ : /new delegate subagents/)
+    assert.match(setting.props.hint, language === 'zh' ? /已完成轮次.*本轮信息由任务提示携带/ : /completed turns only.*task prompt carries the current turn/)
+    assert.match(setting.props.hint, language === 'zh' ? /工具表变动.*KV cache 复用丢失/ : /changed tool table.*KV-cache reuse/)
+    assert.match(setting.props.hint, language === 'zh' ? /拒绝新建.*关闭/ : /rejects creation.*turn this off/)
+    const view = mount(setting.type, setting.props)
+    test.after(view.unmount)
+    const control = nodes(view.tree).find((node) => node.type === T.EnableSwitch)
+    assert.ok(control, 'the history option uses the existing Switch')
+    const switchView = mountSwitch(control.props)
+    test.after(switchView.view.unmount)
+    assert.equal(switchView.input().props['aria-label'], dictionary['delegateInheritContext.label'])
+    assert.equal(switchView.input().props['aria-checked'], 'false')
+  }
 })
 
 // ---- Allowed tools ------------------------------------------------------------------
@@ -1280,7 +1380,8 @@ test('a rejected write is reported without dropping the stored state', async () 
 
 const settleSessionPanel = () => new Promise((resolve) => setImmediate(resolve))
 const sessionDefaults = (allowedTools = []) => ({
-  enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
+  enabled: true, worktreeIsolationEnabled: true, delegateInheritContextEnabled: false,
+  readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
   workerRoute: null, scenarioRoutingEnabled: false, scenarioRoutingEntries: [], superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
   superviseUnlimited: false, allowedTools,
 })
@@ -1363,7 +1464,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
   assert.deepEqual(calls, ['S1'])
 })
 
-test('session config codecs match the backend eleven-field contract and reject main routes', () => {
+test('session config codecs match the backend twelve-field contract and reject main routes', () => {
   const client = Object.fromEntries(T.createSessionToolsDescriptors().map((item) => [item.method, item]))
   const server = Object.fromEntries(createSessionToolsDescriptors().map((item) => [item.method, item]))
   const dirty = { scenario: ' a' + String.fromCharCode(13, 10) + 'b' + String.fromCharCode(8232) + 'c ',
@@ -1374,10 +1475,13 @@ test('session config codecs match the backend eleven-field contract and reject m
       { scenarioRoutingEnabled: true, scenarioRoutingEntries: [clean] }],
     [{ scenarioRoutingEnabled: false, scenarioRoutingEntries: Array(64).fill(workspaceEntry) },
       { scenarioRoutingEnabled: false, scenarioRoutingEntries: Array(64).fill(workspaceEntry) }],
+    [{ [HISTORY_FIELD]: true }, { [HISTORY_FIELD]: true }],
+    [{ [HISTORY_FIELD]: false }, { [HISTORY_FIELD]: false }],
     [sessionDefaults(), sessionDefaults()],
   ]
   const invalid = [
     { mainRoute: null }, { scenarioRoutingEnabled: 1 }, { scenarioRoutingEntries: {} },
+    ...[null, 0, 1, 'false', [], {}].map((value) => ({ [HISTORY_FIELD]: value })),
     { scenarioRoutingEntries: Array(65).fill(workspaceEntry) },
     ...[null, { ...dirty, extra: true }, { ...dirty, provider: '' }, { ...dirty, reasoningEffort: 3 }]
       .map((entry) => ({ scenarioRoutingEntries: [entry] })),
@@ -1401,6 +1505,41 @@ test('session config codecs match the backend eleven-field contract and reject m
       Object.fromEntries(Object.entries(input.config).filter(([key]) => key !== 'scenarioRoutingEntries'))]) {
       assert.throws(() => clientParse(fromWire({ ...input, config })), { name: 'TypeError' })
       assert.throws(() => backendParse({ ...input, config }), TypeError)
+    }
+  }
+})
+
+test('delegate history has a strict boolean codec and safe global defaults', () => {
+  const descriptors = T.createSessionToolsDescriptors()
+  const patchCodec = descriptors.find(({ method }) => method === 'setConfig').parameters[1].codec
+  assert.equal(patchCodec.mode, 'strict')
+  const parse = patchCodec.create().parse
+  for (const value of [true, false]) {
+    assert.deepEqual(plain(parse(fromWire({ [HISTORY_FIELD]: value }))), { [HISTORY_FIELD]: value })
+    assert.equal(T.createGlobalSnapshot({ [HISTORY_FIELD]: value }).delegateInheritContextEnabled, value)
+  }
+  for (const value of [undefined, null, 0, 1, 'true', [], {}]) {
+    const patch = fromWire({ [HISTORY_FIELD]: null })
+    patch[HISTORY_FIELD] = value
+    assert.throws(() => parse(patch), { name: 'TypeError' })
+    assert.equal(T.createGlobalSnapshot({ [HISTORY_FIELD]: value }).delegateInheritContextEnabled, false)
+  }
+  assert.equal(T.createGlobalSnapshot(undefined).delegateInheritContextEnabled, false)
+  for (const name of ['orchestrateInheritContextEnabled', 'sendMessageInheritContextEnabled', 'forkAvailable']) {
+    assert.throws(() => parse(fromWire({ [name]: true })), { name: 'TypeError' })
+  }
+  const config = sessionDefaults()
+  for (const descriptor of descriptors.filter(({ method }) => ['get', 'set', 'setConfig', 'clear'].includes(method))) {
+    assert.equal(descriptor.result.mode, 'strict')
+    const parseResult = descriptor.result.create().parse
+    const value = sessionState('S1', true, [], 2, true, { [HISTORY_FIELD]: true })
+    assert.equal(parseResult(fromWire(value)).config.delegateInheritContextEnabled, true)
+    for (const invalidConfig of [
+      { ...config, [HISTORY_FIELD]: 'false' },
+      { ...config, forkAvailable: true },
+      Object.fromEntries(Object.entries(config).filter(([name]) => name !== HISTORY_FIELD)),
+    ]) {
+      assert.throws(() => parseResult(fromWire({ ...value, config: invalidConfig })), { name: 'TypeError' })
     }
   }
 })
@@ -1779,15 +1918,17 @@ test('a context without inject can look up the session Remote with get', async (
   await remote.dispose()
 })
 
-test('session snapshots cover all eleven fields and clear requires explicit confirmation', async (test) => {
+test('session snapshots cover all twelve fields and clear requires explicit confirmation', async (test) => {
   const initialEntry = { scenario: 'Global routing', provider: 'global', model: 'worker' }
   const defaults = {
     ...sessionDefaults(['delegate']), workerRoute: { provider: 'global', model: 'worker' },
     scenarioRoutingEnabled: true, scenarioRoutingEntries: [initialEntry], superviseIntervalSeconds: 1200,
+    delegateInheritContextEnabled: true,
   }
   const scopes = {
     worker: fakeScope({ initial: { workerProvider: 'global', workerModel: 'worker' } }),
     orch: fakeScope({ initial: { allowedTools: ['delegate'], superviseIntervalSeconds: 1200,
+      delegateInheritContextEnabled: true,
       scenarioRoutingEnabled: true, scenarioRoutingEntries: [initialEntry] } }),
   }
   Object.defineProperty(scopes, 'main', { get() { assert.fail('main model scope must not be read') } })
@@ -1841,10 +1982,15 @@ test('session snapshots cover all eleven fields and clear requires explicit conf
   panel.more().props.onClick()
   const more = mountPickerChild(picker.view, (node) => node.type === T.MoreSettingsPanel)
   test.after(more.unmount)
-  for (const [key, value] of [['worktreeIsolationEnabled', false], ['readOnlyEnabled', true], ['peerReadOnlyConsultEnabled', true]]) {
+  for (const [key, value] of [
+    ['worktreeIsolationEnabled', false], [HISTORY_FIELD, false],
+    ['readOnlyEnabled', true], ['peerReadOnlyConsultEnabled', true],
+  ]) {
     await nodes(more.tree).find((node) => node.props?.field === key).props.onChange(value)
     assert.equal(nodes(more.tree).find((node) => node.props?.field === key).props.checked, value)
+    assert.deepEqual(calls.at(-1)[2], { [key]: value })
   }
+  assert.equal(scopes.orch.getSnapshot().value.delegateInheritContextEnabled, true)
   nodes(picker.view.tree).find((node) => node.type === T.MoreSettingsPanel).props.onClose()
   await changeBox(panel.box('orchestrate'), true)
   const replacement = { ...initialEntry, scenario: 'Updated global routing' }
@@ -1894,9 +2040,75 @@ test('session snapshots cover all eleven fields and clear requires explicit conf
   assert.equal(worker().props.route.provider, 'global')
   assert.equal(routing().rows[0].scenario, 'Updated global routing')
   assert.equal(nodes(interval.tree).find((node) => node.type === 'input').props.value, '2400')
+  panel.more().props.onClick()
+  assert.equal(nodes(more.tree).find((node) => node.props?.field === HISTORY_FIELD).props.checked, true)
   assert.deepEqual(scopes.orch.calls, [])
   assert.deepEqual(scopes.worker.calls, [])
   assert.equal(calls.some(([method]) => method.endsWith('WorkspaceRouting')), false)
+})
+
+test('legacy session history displays off and session patches and reopen refresh stay isolated', async (test) => {
+  const scope = fakeScope({ initial: { [HISTORY_FIELD]: true } })
+  let state = sessionState('legacy', true, [], 4)
+  delete state.config[HISTORY_FIELD]
+  const calls = []
+  const sessionRemote = { async call(method, id, patch, revision) {
+    calls.push(plain([method, id, patch ?? null, revision ?? null]))
+    if (method === 'get') return state
+    assert.equal(method, 'setConfig')
+    assert.equal(revision, state.revision)
+    state = sessionState(id, true, [], revision + 1, true, { ...state.config, ...plain(patch) })
+    return state
+  } }
+  const field = mountDelegateHistory(scope, { sessionId: 'legacy', sessionRemote })
+  test.after(field.view.unmount)
+  await settleSessionPanel()
+  assert.equal(field.toggle().props.checked, false)
+  assert.equal(field.toggle().props.disabled, false)
+  assert.equal(calls.length, 1, 'viewing a legacy value does not persist a migration')
+  await field.toggle().props.onChange(true)
+  assert.deepEqual(calls.at(-1), ['setConfig', 'legacy', { [HISTORY_FIELD]: true }, 4])
+  await field.toggle().props.onChange(false)
+  assert.deepEqual(calls.at(-1), ['setConfig', 'legacy', { [HISTORY_FIELD]: false }, 5])
+  assert.equal(field.toggle().props.checked, false)
+  assert.equal(scope.getSnapshot().value.delegateInheritContextEnabled, true)
+  assert.deepEqual(scope.calls, [])
+
+  field.close()
+  field.panel.picker.tree.kids[0].props.onClick()
+  state = sessionState('legacy', true, [], 7, true, { [HISTORY_FIELD]: true })
+  field.panel.picker.tree.kids[0].props.onClick()
+  await settleSessionPanel()
+  field.panel.more().props.onClick()
+  assert.equal(field.toggle().props.checked, true)
+  assert.equal(calls.at(-1)[0], 'get')
+})
+
+test('failed session history saves remain visible and the enabled option can still be turned off', async (test) => {
+  const scope = fakeScope()
+  let state = sessionState('A', true, [], 3, true, { [HISTORY_FIELD]: true })
+  let reject = true
+  const calls = []
+  const sessionRemote = { async call(method, id, patch, revision) {
+    if (method === 'get') return state
+    calls.push(plain([method, id, patch, revision]))
+    if (reject) throw new Error('Session history save rejected')
+    state = sessionState(id, true, [], revision + 1, true, { ...state.config, ...plain(patch) })
+    return state
+  } }
+  const field = mountDelegateHistory(scope, { sessionId: 'A', sessionRemote })
+  test.after(field.view.unmount)
+  await settleSessionPanel()
+  await field.toggle().props.onChange(false)
+  assert.equal(field.toggle().props.checked, true)
+  assert.equal(field.alert().kids[0], 'Session history save rejected')
+  assert.equal(field.toggle().props.disabled, false)
+  reject = false
+  await field.toggle().props.onChange(false)
+  assert.equal(field.toggle().props.checked, false)
+  assert.equal(field.alert(), undefined)
+  assert.deepEqual(calls, Array(2).fill(['setConfig', 'A', { [HISTORY_FIELD]: false }, 3]))
+  assert.deepEqual(scope.calls, [])
 })
 
 test('the Dispatch switch displays the last confirmed session value while writes are pending', async (t) => {
@@ -2073,7 +2285,7 @@ test('more settings has a centered body portal and dismisses independently by Es
   assert.equal(dialog.props.style.width, 'min(100%, 400px)')
   assert.equal(nodes(dialog).some((node) => node.type === T.ScenarioRoutingSection), false)
   assert.deepEqual(nodes(dialog).flatMap((node) => node.props?.field ?? []), [
-    'worktreeIsolationEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
+    'worktreeIsolationEnabled', 'delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
   ])
   const backdrop = {}
   overlay.props.onClick({ target: {}, currentTarget: backdrop })

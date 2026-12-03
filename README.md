@@ -21,6 +21,7 @@
 [![license](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/SShiRkiT/dsh-orchestrator?style=flat-square&logo=github)](https://github.com/SShiRkiT/dsh-orchestrator/stargazers)
 [![npm](https://img.shields.io/npm/v/@sshirkit/dsh-orchestrator?color=cb3837)](https://www.npmjs.com/package/@sshirkit/dsh-orchestrator)
+[![npm downloads](https://img.shields.io/npm/d18m/@sshirkit/dsh-orchestrator?style=flat-square&label=downloads)](https://www.npmjs.com/package/@sshirkit/dsh-orchestrator)
 
  [What It Adds](#what-it-adds) · [Core Advantages](#seven-core-advantages) · [Tool Reference](#tool-reference) · [Installation & Compatibility](#installation--requirements) · [Panel & Configuration](#dispatch-panel--configuration) · [Contributing](#contributing--community)
 
@@ -247,13 +248,14 @@ The bilingual panel follows DSH's locale, uses an `834px`-wide layout with three
 - **Subagent check interval (seconds)**, **Subagent check count**, and **Unlimited checks** sit at the bottom left in an adaptive side-by-side layout and can be adjusted while workers run.
 - The **right-hand `Allowed Tools` checklist** lets you search, select tools for the main agent, and reset the list.
 
-**Only for this session** and **More** sit above a divider at the top of the right column. The switch applies to the entire panel. Turning it on saves a snapshot of the current settings, and subsequent edits stay in this session. Since `v1.1.0`, the snapshot covers **11** settings: `enabled`, `worktreeIsolationEnabled`, `readOnlyEnabled`, `peerReadOnlyConsultEnabled`, `workerRoute`, `scenarioRoutingEnabled`, `scenarioRoutingEntries`, `superviseIntervalSeconds`, `superviseMaxNoticesPerChild`, `superviseUnlimited`, and `allowedTools` (no longer `mainRoute`; that field is automatically ignored in older records).
+**Only for this session** and **More** sit above a divider at the top of the right column. The switch applies to the entire panel. Turning it on saves a snapshot of the current settings, and subsequent edits stay in this session. The snapshot covers **12** settings: `enabled`, `worktreeIsolationEnabled`, `delegateInheritContextEnabled`, `readOnlyEnabled`, `peerReadOnlyConsultEnabled`, `workerRoute`, `scenarioRoutingEnabled`, `scenarioRoutingEntries`, `superviseIntervalSeconds`, `superviseMaxNoticesPerChild`, `superviseUnlimited`, and `allowedTools` (no longer `mainRoute`; that field is automatically ignored in older records). Older explicit session snapshots without `delegateInheritContextEnabled` keep it off; legacy records containing only a tool whitelist still inherit global defaults.
 
 Session mode leaves global settings intact, and custom scenario routes inherit the global table when there is no session override. Turning **Only for this session** off opens a confirmation dialog: only confirmation discards and clears all independent settings for this session and restores inheritance from global defaults. **Cancel** or `Esc` leaves session settings unchanged. If session storage is unavailable, the switch is disabled and explicit global editing is still available.
 
-**More** opens a separate dialog centered in the conversation, retaining only the following 3 advanced switches. Dismiss it with the close button, `Esc`, or a click on the backdrop.
+**More** opens a separate dialog centered in the conversation, with the following 4 advanced switches. Dismiss it with the close button, `Esc`, or a click on the backdrop.
 
 - **Enable Git Worktree isolation by default** (`worktreeIsolationEnabled`, defaults to `true`) controls isolation for Git write tasks using `isolation: "auto"`.
+- **Inherit main-session history for new delegate subagents** (`delegateInheritContextEnabled`, defaults to `false`) applies when the next `delegate` creates a new subagent. With **Only for this session** off, edits change global defaults across workspaces; with it on, edits stay in the current session snapshot. Reusing a subagent through `send_message` and running `orchestrate` are unaffected. Only completed parent turns are copied; the task prompt must carry the current turn's requirements and facts. On the first turn there are no completed turns to copy. Even when a subagent forks the context, a changed tool table still loses KV-cache reuse, so use this sparingly with large contexts; history is sent to the selected subagent model or provider and adds input token cost. If the host cannot safely create a subagent with inherited history, the delegation is rejected visibly; turn the switch off to retry. Native tool visibility and authorization rules remain in force.
 - **Enable the read-only parameter** (`readOnlyEnabled`, defaults to `false`) controls whether `delegate` and `orchestrate` expose and accept `readOnly`. With it off, the model is directed to use `isolation: "shared"` for read-only research that needs no isolation. If you enable it, we recommend also enabling **Allow peer consultation**.
 - **Allow peer consultation** (`peerReadOnlyConsultEnabled`, defaults to `false`) lets subagents with the same parent in one session share an index of the files they have read and ask each other about that context via `send_message`. The index contains only paths and locations. The main agent silently filters recognized peer consultation relays.
 
@@ -261,12 +263,13 @@ When the composer is centered on the new-session screen (the Hero layout), the D
 
 ## Configuration Reference
 
-All 17 user-configurable fields below are `volatile` (dynamic hot config, no restart required: execution gates reread per call, tool surfaces update on the next request, and worker routes apply on the next dispatch):
+All 18 user-configurable fields below are `volatile` (dynamic hot config, no restart required: execution gates reread per call, tool surfaces update on the next request, and worker routes apply on the next dispatch):
 
 | Field | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Master switch for dispatch mode. Turning it off restores the native host tool surface; `delegate` / `orchestrate` stay disabled and bound supervision-turn hard locks still take priority. |
 | `worktreeIsolationEnabled` | `true` | Controls whether `isolation: "auto"` creates isolated Worktrees for Git write tasks. Non-Git workspaces use shared mode with write leases. |
+| `delegateInheritContextEnabled` | `false` | New `delegate` subagents inherit completed parent turns. Applies at creation; session snapshots can override the global default. The task prompt carries the current turn. Unsupported inheritance rejects creation; turn it off to retry. |
 | `readOnlyEnabled` | `false` | Enables `readOnly` for `delegate` and `orchestrate`. When off, both tools hide and reject the argument, and the model is prompted to use the shared workspace for read-only research. |
 | `peerReadOnlyConsultEnabled` | `false` | Lets sibling subagents in one session share a read-file index and consult each other via `send_message`. |
 | `allowedTools` | Unset (9 base tools; plus 4 registered native Team tools when `allowAgentTeam: true`) | Explicit main-agent tool whitelist. An explicit array (including `[]`) **replaces** the defaults rather than appending. The panel's `Allowed Tools` checklist updates this field when **Only for this session** is off. |
