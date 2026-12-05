@@ -294,3 +294,55 @@ test('the spawn builder and orchestrate remain on spawn when delegate inheritanc
   assert.equal(specs[0].provider, 'spawn')
   assert.equal(specs[0].delivery, 'caller')
 })
+
+test('delegate automatically downgrades fork to spawn when default workerAgentPreset is set', async () => {
+  const h = fixture({
+    noGetProvider: true,
+    config: { delegateInheritContextEnabled: true, workerAgentPreset: 'worker-ptc' },
+  })
+  const result = await h.tool.execute({ ...claim, isolation: 'worktree' }, exec())
+  assert.equal(h.specs[0].provider, 'spawn')
+  assert.equal(h.specs[0].agentPreset, 'worker-ptc')
+  assert.doesNotMatch(h.specs[0].prompt[0].text, /你继承的父会话历史/)
+  assert.equal(h.events.some((event) => event.startsWith('provider:')), false)
+  assert.equal(result.worktree.id, h.worktree.id)
+  assert.deepEqual(result.details, {
+    worktree: result.worktree,
+    agentPreset: 'worker-ptc',
+    forkDowngradedToSpawn: true,
+  })
+})
+
+test('delegate automatically downgrades fork to spawn when per-call agent_preset is given, and keeps fork on inherit', async () => {
+  const h = fixture({
+    resolveSessionConfig: () => ({
+      enabled: true,
+      delegateInheritContextEnabled: true,
+      workerAgentPreset: 'default-ptc',
+    }),
+  })
+
+  // Per-call concrete preset downgrades to spawn without querying fork provider
+  const r1 = await h.tool.execute({ ...claim, writeScope: ['src/a.js'], isolation: 'shared', agent_preset: 'ptc' }, exec())
+  assert.equal(h.specs[0].provider, 'spawn')
+  assert.equal(h.specs[0].agentPreset, 'ptc')
+  assert.doesNotMatch(h.specs[0].prompt[0].text, /你继承的父会话历史/)
+  assert.deepEqual(r1.details, { agentPreset: 'ptc', forkDowngradedToSpawn: true })
+  assert.equal(h.events.filter((e) => e === 'provider:fork').length, 0)
+
+  // Per-call "inherit" overrides default workerAgentPreset so fork stays active
+  const r2 = await h.tool.execute({ ...claim, writeScope: ['src/b.js'], isolation: 'shared', agent_preset: 'inherit' }, exec())
+  assert.equal(h.specs[1].provider, 'fork')
+  assert.equal('agentPreset' in h.specs[1], false)
+  assert.match(h.specs[1].prompt[0].text, /你继承的父会话历史/)
+  assert.equal('details' in r2, false)
+  assert.equal(h.events.filter((e) => e === 'provider:fork').length, 1)
+
+  // buildActivation also enforces spawn when both inheritContext and agentPreset are passed
+  const direct = buildActivation({
+    args: claim, parent: {}, route: { provider: 'p', model: 'm' }, inheritContext: true, agentPreset: 'ptc',
+  })
+  assert.equal(direct.provider, 'spawn')
+  assert.equal(direct.agentPreset, 'ptc')
+  assert.doesNotMatch(direct.prompt[0].text, /你继承的父会话历史/)
+})

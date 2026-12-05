@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DELEGATE_TOOL, buildActivation, createDelegateTool, languageNote, readRoute } from '../lib/delegate.js'
+import {
+  DELEGATE_TOOL, buildActivation, createDelegateTool, languageNote, readAgentPresetOverride,
+  readRoute, resolveEffectiveAgentPreset,
+} from '../lib/delegate.js'
+import {
+  INHERIT_AGENT_PRESET_SENTINEL, buildForkActivation, buildSpawnActivation,
+  workerAgentPresetFromConfig,
+} from '../lib/worker.js'
 import { mainAgentRule } from '../lib/rules.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 
@@ -78,6 +85,7 @@ test('the tool is concurrency-safe, named delegate, and takes optional route ove
   assert.equal(tool.name, DELEGATE_TOOL)
   assert.equal(tool.isConcurrencySafe(), true)
   assert.deepEqual(Object.keys(tool.parameters).sort(), [
+    'agent_preset',
     'allowNewReason',
     'cwd',
     'description',
@@ -102,7 +110,7 @@ test('the tool is concurrency-safe, named delegate, and takes optional route ove
   assert.equal(tool.parameters.readOnly.default, false)
   assert.match(tool.parameters.writeScope.description, /^写任务必填/)
   assert.match(tool.parameters.writeScope.description, /write-scope-conflict/)
-  for (const key of ['provider', 'model', 'reasoning_effort']) {
+  for (const key of ['provider', 'model', 'reasoning_effort', 'agent_preset']) {
     assert.equal('required' in tool.parameters[key], false)
   }
   assert.match(tool.parameters.provider.description, /仅当用户显式点名.*与 model 同传/)
@@ -475,4 +483,115 @@ test('when dispatch mode is off, delegate drops the main-agent rule and refuses 
 
   enabled = true
   assert.match(tool.description, /^主代理仅规划/)
+})
+
+test('agentPreset helpers resolve priority, inherit sentinels, and spawn vs fork specs', () => {
+  assert.equal(INHERIT_AGENT_PRESET_SENTINEL, '__inherit__')
+  assert.equal(workerAgentPresetFromConfig({}), '')
+  assert.equal(workerAgentPresetFromConfig({ workerAgentPreset: '  worker-ptc  ' }), 'worker-ptc')
+  assert.equal(workerAgentPresetFromConfig({ workerAgentPreset: { get: () => ' ptc ' } }), 'ptc')
+  assert.equal(workerAgentPresetFromConfig({ workerAgentPreset: 123 }), '')
+
+  assert.equal(readAgentPresetOverride({}, DELEGATE_TOOL), undefined)
+  assert.equal(readAgentPresetOverride({ agent_preset: '   ' }, DELEGATE_TOOL), undefined)
+  assert.equal(readAgentPresetOverride({ agent_preset: ' worker-ptc ' }, DELEGATE_TOOL), 'worker-ptc')
+  assert.equal(readAgentPresetOverride({ agent_preset: 'inherit' }, DELEGATE_TOOL), 'inherit')
+  assert.throws(() => readAgentPresetOverride({ agent_preset: 123 }, DELEGATE_TOOL), /"agent_preset" must be a string/)
+  assert.throws(() => readAgentPresetOverride({ agent_preset: null }, DELEGATE_TOOL), /"agent_preset" must be a string/)
+
+  assert.equal(resolveEffectiveAgentPreset({ override: 'worker-ptc', defaultPreset: 'ptc' }), 'worker-ptc')
+  assert.equal(resolveEffectiveAgentPreset({ override: 'inherit', defaultPreset: 'ptc' }), undefined)
+  assert.equal(resolveEffectiveAgentPreset({ override: '__inherit__', defaultPreset: 'ptc' }), undefined)
+  assert.equal(resolveEffectiveAgentPreset({ override: undefined, defaultPreset: 'ptc' }), 'ptc')
+  assert.equal(resolveEffectiveAgentPreset({ override: '', defaultPreset: 'ptc' }), 'ptc')
+  assert.equal(resolveEffectiveAgentPreset({ override: undefined, defaultPreset: '__inherit__' }), undefined)
+  assert.equal(resolveEffectiveAgentPreset({ override: undefined, defaultPreset: 'inherit' }), undefined)
+  assert.equal(resolveEffectiveAgentPreset({ override: undefined, defaultPreset: '' }), undefined)
+
+  const withPreset = buildSpawnActivation({
+    prompt: 'p', label: 'l', parent: {}, route: { provider: 'p', model: 'm' }, agentPreset: ' worker-ptc ',
+  })
+  assert.equal(withPreset.provider, 'spawn')
+  assert.equal(withPreset.agentPreset, 'worker-ptc')
+
+  const withoutPreset = buildSpawnActivation({
+    prompt: 'p', label: 'l', parent: {}, route: { provider: 'p', model: 'm' }, agentPreset: '',
+  })
+  assert.equal('agentPreset' in withoutPreset, false)
+
+  const forkSpec = buildForkActivation({
+    prompt: 'p', label: 'l', parent: {}, route: { provider: 'p', model: 'm' }, agentPreset: 'worker-ptc',
+  })
+  assert.equal(forkSpec.provider, 'fork')
+  assert.equal('agentPreset' in forkSpec, false)
+})
+
+test('delegate resolves agent_preset > session workerAgentPreset > global config and supports inherit sentinel', async () => {
+  const specs = []
+  let globalPreset = 'global-ptc'
+  let sessionConfig
+  const leaseTable = leases()
+  const subagents = {
+    resolveMaxDepth: () => 2,
+    startActivation: async (spec) => {
+      specs.push(spec)
+      return { childId: `child-${specs.length}` }
+    },
+  }
+  const tool = createDelegateTool({
+    defineTool: (d) => d,
+    subagents,
+    config: { ...cfg('p', 'm'), workerAgentPreset: { get: () => globalPreset } },
+    resolveSessionConfig: () => sessionConfig,
+    leases: leaseTable,
+  })
+
+  // 1. Falls back to global volatile config
+  const r1 = await tool.execute({ description: 'd1', prompt: 'p1', writeScope: ['C:/repo/src/1.js'] }, exec())
+  assert.equal(specs[0].agentPreset, 'global-ptc')
+  assert.deepEqual(r1.details, { agentPreset: 'global-ptc' })
+
+  // 2. Session override takes precedence over global (including empty string to inherit)
+  sessionConfig = { enabled: true, workerAgentPreset: 'session-ptc' }
+  const r2 = await tool.execute({ description: 'd2', prompt: 'p2', writeScope: ['C:/repo/src/2.js'] }, exec())
+  assert.equal(specs[1].agentPreset, 'session-ptc')
+  assert.deepEqual(r2.details, { agentPreset: 'session-ptc' })
+
+  // 3. Explicit per-call agent_preset overrides session
+  const r3 = await tool.execute(
+    { description: 'd3', prompt: 'p3', writeScope: ['C:/repo/src/3.js'], agent_preset: 'call-ptc' },
+    exec(),
+  )
+  assert.equal(specs[2].agentPreset, 'call-ptc')
+  assert.deepEqual(r3.details, { agentPreset: 'call-ptc' })
+
+  // 4. Explicit 'inherit' and '__inherit__' override session/global preset back to inheriting main agent
+  const r4 = await tool.execute(
+    { description: 'd4', prompt: 'p4', writeScope: ['C:/repo/src/4.js'], agent_preset: 'inherit' },
+    exec(),
+  )
+  assert.equal('agentPreset' in specs[3], false)
+  assert.equal('details' in r4, false)
+
+  const r5 = await tool.execute(
+    { description: 'd5', prompt: 'p5', writeScope: ['C:/repo/src/5.js'], agent_preset: '__inherit__' },
+    exec(),
+  )
+  assert.equal('agentPreset' in specs[4], false)
+  assert.equal('details' in r5, false)
+
+  // 5. Session empty string overrides non-empty global preset back to inheriting main agent
+  sessionConfig = { enabled: true, workerAgentPreset: '' }
+  const r6 = await tool.execute({ description: 'd6', prompt: 'p6', writeScope: ['C:/repo/src/6.js'] }, exec())
+  assert.equal('agentPreset' in specs[5], false)
+  assert.equal('details' in r6, false)
+
+  // 6. Non-string agent_preset is rejected before acquiring a lease
+  const beforeLeases = leaseTable.size
+  await assert.rejects(
+    () => tool.execute({ description: 'd7', prompt: 'p7', writeScope: ['C:/repo/src/7.js'], agent_preset: 42 }, exec()),
+    /"agent_preset" must be a string/,
+  )
+  assert.equal(leaseTable.size, beforeLeases)
+  assert.equal(specs.length, 6)
 })

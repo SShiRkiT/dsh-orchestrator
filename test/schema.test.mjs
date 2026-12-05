@@ -91,7 +91,7 @@ function parameterShapes(properties) {
 test('both dispatch parameter schemas match the baseline apart from description text', () => {
   const string = { type: 'string' }
   const requiredString = { type: 'string', required: true }
-  const routes = { provider: string, model: string, reasoning_effort: string }
+  const routes = { provider: string, model: string, reasoning_effort: string, agent_preset: string }
   const common = {
     cwd: string, writeScope: { type: 'array', items: string }, readOnly: { type: 'boolean', default: false },
     isolation: { type: 'string', enum: ['auto', 'worktree', 'shared'] }, team_task_id: string, ...routes,
@@ -138,6 +138,7 @@ test('orchestrate schemas stay inside the host author dialect and expose the sta
   const tool = createOrchestrateTool({ defineTool: (d) => d, subagents: {}, config })
   assert.deepEqual(authorProblems(tool), [])
   assert.deepEqual(Object.keys(tool.parameters).sort(), [
+    'agent_preset',
     'cwd',
     'isolation',
     'items',
@@ -163,14 +164,14 @@ test('orchestrate schemas stay inside the host author dialect and expose the sta
   const stage = tool.parameters.stages.items
   assert.equal(stage.type, 'object')
   assert.deepEqual(Object.keys(stage.properties).sort(), [
-    'model', 'name', 'prompt', 'provider', 'reasoning_effort', 'schema',
+    'agent_preset', 'model', 'name', 'prompt', 'provider', 'reasoning_effort', 'schema',
   ])
   assert.equal(stage.properties.name.required, true)
   assert.equal(stage.properties.prompt.required, true)
   assert.equal('required' in stage.properties.schema, false)
   // Issue #8 accepts the same optional route fields at the batch and stage levels.
   for (const properties of [tool.parameters, stage.properties]) {
-    for (const key of ['provider', 'model', 'reasoning_effort']) {
+    for (const key of ['provider', 'model', 'reasoning_effort', 'agent_preset']) {
       assert.equal(properties[key].type, 'string')
       assert.equal('required' in properties[key], false)
     }

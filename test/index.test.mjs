@@ -18,23 +18,23 @@ const dataUrl = (source) => 'data:text/javascript,' + encodeURIComponent(source)
 
 const STUBS = {
   '@deepseek-ai/schemastery': `
-    function chain() {
-      const node = {}
-      node.default = (value) => Object.assign(chain(), { defaultValue: value })
+    function chain(extra = {}) {
+      const node = { ...extra }
+      node.default = (value) => chain({ ...extra, defaultValue: value })
       node.volatile = () => node
-      node.min = () => chain()
-      node.max = () => chain()
-      node.step = () => chain()
+      node.min = () => chain(extra)
+      node.max = () => chain(extra)
+      node.step = () => chain(extra)
       node.description = () => node
-      node.describe = () => chain()
+      node.describe = () => chain(extra)
       return node
     }
     const z = {
       boolean: () => chain(),
       string: () => chain(),
       number: () => chain(),
-      array: () => chain(),
-      object: (fields) => Object.assign(chain(), { fields }),
+      array: (inner) => chain({ inner }),
+      object: (fields) => chain({ fields }),
     }
     export default z
   `,
@@ -122,7 +122,8 @@ function fakeCtx({
 } = {}) {
   const state = {
     enabled, allowed, worktreeIsolationEnabled: undefined, readOnlyEnabled: false,
-    delegateInheritContextEnabled: false,
+    delegateInheritContextEnabled: false, workerAgentPreset: '',
+    scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
   }
   const tools = []
   const handlers = new Map()
@@ -182,6 +183,9 @@ function fakeCtx({
     workerProvider: { get: () => '' },
     workerModel: { get: () => '' },
     workerReasoningEffort: { get: () => '' },
+    workerAgentPreset: { get: () => state.workerAgentPreset },
+    scenarioRoutingEnabled: { get: () => state.scenarioRoutingEnabled },
+    scenarioRoutingEntries: { get: () => state.scenarioRoutingEntries },
     superviseEnabled: { get: () => true },
     superviseIntervalSeconds: { get: () => 600 },
     superviseMaxNoticesPerChild: { get: () => 3 },
@@ -2971,4 +2975,318 @@ test('todo tracker exposes explicit invalidate and forget without resurrecting e
   assert.equal(tracker.canRestore(session), false)
   tracker.forget(session)
   assert.equal(tracker.canRestore(session), false)
+})
+
+test('workerAgentPreset config, session Remote, delegate description downgrade, and scenario prompt column integrate cleanly', async (t) => {
+  assert.equal(mod.Config.fields.workerAgentPreset.defaultValue, '')
+  assert.equal(mod.Config.fields.scenarioRoutingEntries.inner.fields.agentPreset.defaultValue, '')
+
+  const a = fakeAgent({ id: 'A' }).agent
+  a.session.id = a.id
+  const contexts = new Map()
+  const harness = fakeCtx({
+    allowed: ['delegate', 'orchestrate'],
+    agents: new Map([[a.id, a]]),
+    sessions: new Map([[a.id, a.session]]),
+  })
+  harness.ctx.systemPrompt = {
+    context(entry) {
+      contexts.set(entry.name, entry)
+      return () => contexts.delete(entry.name)
+    },
+    getContextOrder: () => 50,
+  }
+  const services = new Map()
+  const facility = {
+    async open(spec) {
+      const tables = new Map(Object.keys(spec.tables).map((name) => [name, new Map()]))
+      let global = structuredClone(spec.global?.initial)
+      return {
+        table(name) {
+          const rows = tables.get(name)
+          return {
+            entries: () => rows.entries(),
+            async put(key, value) { rows.set(key, spec.tables[name].valueSchema.parse(structuredClone(value))) },
+            async delete(key) { return rows.delete(key) },
+          }
+        },
+        global: { get: () => global, async set(value) { global = value } },
+        async close() {},
+      }
+    },
+  }
+  harness.ctx.get = (name) => name === 'storageDomain' ? facility : name === 'systemPrompt' ? harness.ctx.systemPrompt : services.get(name)
+  harness.ctx.provide = (name, service) => {
+    services.set(name, service)
+    return () => services.delete(name)
+  }
+  services.set('typert', { register: () => () => {} })
+  mod.apply(harness.ctx, harness.config)
+  t.after(async () => {
+    for (const { dispose } of harness.effects.toReversed()) await dispose?.()
+  })
+
+  const remote = services.get('orchestratorSession')
+  const delegate = toolNamed(harness, 'delegate')
+  const scoped = (scope, name) => harness.ctx.tools.definitions(scope).find((tool) => tool.name === name)
+  const describe = (value) => delegate.describeFor(['delegate', 'orchestrate'], {
+    enabled: true, readOnlyEnabled: false, delegateInheritContextEnabled: value,
+  })
+
+  // Fork description active when delegateInheritContextEnabled=true and workerAgentPreset=''
+  harness.state.delegateInheritContextEnabled = true
+  harness.state.workerAgentPreset = ''
+  assert.equal(scoped(a, 'delegate').description, describe(true))
+
+  // Setting global workerAgentPreset switches delegate description away from fork history notice
+  harness.state.workerAgentPreset = 'worker-ptc'
+  assert.equal((await remote.get(a.id)).config.workerAgentPreset, 'worker-ptc')
+  assert.equal(scoped(a, 'delegate').description, describe(false))
+
+  // Session override can restore '' (inherit main agent) so fork description returns
+  const initial = await remote.get(a.id)
+  const overridden = await remote.setConfig(a.id, {
+    workerAgentPreset: '',
+    scenarioRoutingEnabled: true,
+    scenarioRoutingEntries: [
+      { scenario: '批量处理', provider: 'p', model: 'm', reasoningEffort: 'max', agentPreset: 'worker-ptc' },
+      { scenario: '验收', provider: 'p', model: 'm2', agentPreset: '__inherit__' },
+    ],
+  }, initial.revision)
+  assert.equal(overridden.config.workerAgentPreset, '')
+  assert.equal(scoped(a, 'delegate').description, describe(true))
+
+  const promptText = contexts.get('orchestrator:scenario-model-routing').text({ agent: a })
+  assert.match(promptText, /\| 使用场景 \| provider \| model \| reasoning_effort \| agent_preset \|/)
+  assert.match(promptText, /\| 批量处理 \| `p` \| `m` \| `max` \| `worker-ptc` \|/)
+  assert.match(promptText, /\| 验收 \| `p` \| `m2` \| - \| `inherit` \|/)
+  assert.match(promptText, /表中列出 agent_preset 时一并填入 delegate 或 orchestrate 的 agent_preset 参数/)
+})
+
+test('agent/created synchronously reconciles forked child model selection against agent.options', async () => {
+  const { created } = start()
+
+  // Scenario 1a: forked child seeded with parent neon route, options requests minimax-m4 + xhigh
+  const selectedA = []
+  let activeA = { provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }
+  const { agent: childA } = fakeAgent({ id: 'child-fork-a', depth: 1 })
+  childA.options = {
+    provider: 'workbuddy',
+    model: 'minimax-m4',
+    reasoningEffort: 'xhigh',
+    subagentDepth: 1,
+  }
+  childA.model = {
+    current: () => activeA,
+    select: (next) => {
+      selectedA.push(next)
+      activeA = next
+    },
+  }
+  const pendingA = created({ agent: childA, source: 'create' })
+  // Must run synchronously before any await so the child's first turn sees the selected route.
+  assert.deepEqual(selectedA, [
+    { provider: 'workbuddy', model: 'minimax-m4', reasoningEffort: 'xhigh' },
+  ])
+  assert.deepEqual(childA.model.current(), {
+    provider: 'workbuddy',
+    model: 'minimax-m4',
+    reasoningEffort: 'xhigh',
+  })
+  await pendingA
+
+  // Scenario 1b: forked child seeded with parent neon route, options requests hydrogen without effort
+  const selectedB = []
+  const { agent: childB } = fakeAgent({ id: 'child-fork-b', header: { delegationDepth: 1 } })
+  childB.options = {
+    provider: 'magpie-anthropic',
+    model: 'agy-cli/gemini-4-hydrogen',
+  }
+  childB.model = {
+    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }),
+    select: (next) => selectedB.push(next),
+  }
+  const pendingB = created({ agent: childB, source: 'create' })
+  assert.deepEqual(selectedB, [
+    { provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-hydrogen' },
+  ])
+  assert.equal(Object.hasOwn(selectedB[0], 'reasoningEffort'), false)
+  await pendingB
+})
+
+test('agent/created skips model.select for matching fork route, spawn child, and cold resume', async () => {
+  const { created } = start()
+
+  // Scenario 2: forked child options match parent seed model and reasoningEffort exactly
+  const sameCalls = []
+  const { agent: sameChild } = fakeAgent({ id: 'child-same', depth: 1 })
+  sameChild.options = {
+    provider: 'magpie-anthropic',
+    model: 'agy-cli/gemini-4-neon',
+    reasoningEffort: 'high',
+    subagentDepth: 1,
+  }
+  sameChild.model = {
+    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }),
+    select: (next) => sameCalls.push(next),
+  }
+  await created({ agent: sameChild, source: 'create' })
+  assert.deepEqual(sameCalls, [])
+
+  // Scenario 4: spawn child (no seed, current() falls back to agent.options)
+  const spawnCalls = []
+  const { agent: spawnChild } = fakeAgent({ id: 'child-spawn', depth: 1 })
+  spawnChild.options = {
+    provider: 'commandcode',
+    model: 'deepseek/deepseek-v4.1-flash',
+    reasoningEffort: 'max',
+    subagentDepth: 1,
+  }
+  spawnChild.model = {
+    current: () => ({
+      provider: spawnChild.options.provider,
+      model: spawnChild.options.model,
+      reasoningEffort: spawnChild.options.reasoningEffort,
+    }),
+    select: (next) => spawnCalls.push(next),
+  }
+  await created({ agent: spawnChild, source: 'create' })
+  assert.deepEqual(spawnCalls, [])
+
+  // Scenario 5: cold resume (source === 'resume') must never overwrite persisted selection
+  const resumeCalls = []
+  const { agent: resumedChild } = fakeAgent({ id: 'child-resume', header: { delegationDepth: 1 } })
+  resumedChild.options = {
+    provider: 'workbuddy',
+    model: 'minimax-m4',
+    reasoningEffort: 'xhigh',
+  }
+  resumedChild.model = {
+    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }),
+    select: (next) => resumeCalls.push(next),
+  }
+  await created({ agent: resumedChild, source: 'resume' })
+  assert.deepEqual(resumeCalls, [])
+})
+
+test('agent/created reconciles forked child when only reasoningEffort differs', async () => {
+  const { created } = start()
+
+  // Scenario 3a: same provider/model, different target reasoningEffort
+  const callsA = []
+  const { agent: childA } = fakeAgent({ id: 'child-effort-change', depth: 1 })
+  childA.options = {
+    provider: 'magpie-responses',
+    model: 'chu-codex/gpt-6.1-sol',
+    reasoningEffort: 'xhigh',
+    subagentDepth: 1,
+  }
+  childA.model = {
+    current: () => ({ provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol', reasoningEffort: 'high' }),
+    select: (next) => callsA.push(next),
+  }
+  await created({ agent: childA, source: 'create' })
+  assert.deepEqual(callsA, [
+    { provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol', reasoningEffort: 'xhigh' },
+  ])
+
+  // Scenario 3b: same provider/model, target omits reasoningEffort -> key must be omitted
+  const callsB = []
+  const { agent: childB } = fakeAgent({ id: 'child-effort-omit', depth: 1 })
+  childB.options = {
+    provider: 'magpie-responses',
+    model: 'chu-codex/gpt-6.1-sol',
+    subagentDepth: 1,
+  }
+  childB.model = {
+    current: () => ({ provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol', reasoningEffort: 'high' }),
+    select: (next) => callsB.push(next),
+  }
+  await created({ agent: childB, source: 'create' })
+  assert.deepEqual(callsB, [
+    { provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol' },
+  ])
+  assert.equal(Object.hasOwn(callsB[0], 'reasoningEffort'), false)
+
+  // Scenario 3c: current omits reasoningEffort, target sets one
+  const callsC = []
+  const { agent: childC } = fakeAgent({ id: 'child-effort-add', depth: 1 })
+  childC.options = {
+    provider: 'magpie-responses',
+    model: 'chu-codex/gpt-6.1-sol',
+    reasoningEffort: 'max',
+    subagentDepth: 1,
+  }
+  childC.model = {
+    current: () => ({ provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol' }),
+    select: (next) => callsC.push(next),
+  }
+  await created({ agent: childC, source: 'create' })
+  assert.deepEqual(callsC, [
+    { provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol', reasoningEffort: 'max' },
+  ])
+})
+
+test('agent/created and syncDelegatedChildModel safely skip root agents, incomplete options, and warn on errors', async () => {
+  const { created, logs } = start()
+
+  // Scenario 6a: root agent (not a delegated child) is never touched
+  const rootCalls = []
+  const { agent: root } = fakeAgent({ id: 'root-main' })
+  root.options = { provider: 'workbuddy', model: 'minimax-m4', reasoningEffort: 'xhigh' }
+  root.model = {
+    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }),
+    select: (next) => rootCalls.push(next),
+  }
+  await created({ agent: root, source: 'create' })
+  assert.deepEqual(rootCalls, [])
+
+  // Scenario 6b: delegated child missing provider or model is skipped
+  const missingCalls = []
+  for (const options of [
+    { provider: '', model: 'minimax-m4', subagentDepth: 1 },
+    { provider: 'workbuddy', model: '   ', subagentDepth: 1 },
+    { subagentDepth: 1 },
+  ]) {
+    const { agent: child } = fakeAgent({ id: 'child-missing', depth: 1 })
+    child.options = options
+    child.model = {
+      current: () => ({ provider: 'p', model: 'm' }),
+      select: (next) => missingCalls.push(next),
+    }
+    await created({ agent: child, source: 'create' })
+  }
+  assert.deepEqual(missingCalls, [])
+
+  // Scenario 6c: undefined current() or missing model API skips without error
+  const emptyCurrentCalls = []
+  const { agent: noCurrent } = fakeAgent({ id: 'child-no-current', depth: 1 })
+  noCurrent.options = { provider: 'workbuddy', model: 'minimax-m4', subagentDepth: 1 }
+  noCurrent.model = {
+    current: () => undefined,
+    select: (next) => emptyCurrentCalls.push(next),
+  }
+  await created({ agent: noCurrent, source: 'create' })
+  assert.deepEqual(emptyCurrentCalls, [])
+  assert.equal(mod.syncDelegatedChildModel({ id: 'child-no-model', options: { provider: 'p', model: 'm', subagentDepth: 1 } }), false)
+
+  // Scenario 6d: model.select() throwing logs a warning and does not break agent/created
+  const { agent: throwingSelect } = fakeAgent({ id: 'child-throw-select', depth: 1 })
+  throwingSelect.options = { provider: 'workbuddy', model: 'minimax-m4', subagentDepth: 1 }
+  throwingSelect.model = {
+    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon' }),
+    select: () => { throw new Error('session closed') },
+  }
+  await assert.doesNotReject(() => created({ agent: throwingSelect, source: 'create' }))
+  assert.equal(logs.warn.some((line) => line.includes('child-throw-select') && line.includes('session closed')), true)
+
+  // Scenario 6e: model.current() throwing logs a warning and does not break agent/created
+  const { agent: throwingCurrent } = fakeAgent({ id: 'child-throw-current', depth: 1 })
+  throwingCurrent.options = { provider: 'workbuddy', model: 'minimax-m4', subagentDepth: 1 }
+  throwingCurrent.model = {
+    current: () => { throw new Error('projection unavailable') },
+    select: () => { throw new Error('must not be called') },
+  }
+  await assert.doesNotReject(() => created({ agent: throwingCurrent, source: 'create' }))
+  assert.equal(logs.warn.some((line) => line.includes('child-throw-current') && line.includes('projection unavailable')), true)
 })

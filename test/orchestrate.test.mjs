@@ -90,6 +90,7 @@ test('the tool is named orchestrate, takes optional route overrides and defaults
   assert.equal(definition.name, ORCHESTRATE_TOOL)
   assert.equal(definition.isConcurrencySafe(), true)
   assert.deepEqual(Object.keys(definition.parameters).sort(), [
+    'agent_preset',
     'cwd',
     'isolation',
     'items',
@@ -941,6 +942,7 @@ test('the description has no worker variant and does not follow the live whiteli
   assert.match(bare.description, /每个 item 独立顺序执行 stages/)
   assert.equal(bare.parameters.items.required, true)
   assert.deepEqual(Object.keys(bare.parameters).sort(), [
+    'agent_preset',
     'cwd',
     'isolation',
     'items',
@@ -1201,4 +1203,104 @@ test('when dispatch mode is off, orchestrate drops the main-agent rule lead and 
 
   enabled = true
   assert.match(definition.description, /^主代理规则同 delegate/)
+})
+
+test('orchestrate resolves agent_preset priority: stage > batch > session > global, including inherit sentinel', async () => {
+  const leases = createWriteLeases()
+  const { subagents, calls } = trackedSubagents(async () => textResult('ok'))
+  let sessionConfig = { enabled: true, workerAgentPreset: 'session-ptc' }
+  const definition = createOrchestrateTool({
+    defineTool: (d) => d,
+    subagents,
+    config: { ...cfg(), workerAgentPreset: { get: () => 'global-ptc' } },
+    resolveSessionConfig: () => sessionConfig,
+    leases,
+  })
+
+  // Case 1: stage override > batch override > session default
+  await definition.execute(
+    {
+      cwd: 'C:/repo',
+      writeScope: ['src/a.js'],
+      items: ['x'],
+      agent_preset: 'batch-ptc',
+      stages: [
+        { name: 's1', prompt: 'p1' },
+        { name: 's2', prompt: 'p2', agent_preset: 'stage-ptc' },
+        { name: 's3', prompt: 'p3', agent_preset: 'inherit' },
+      ],
+    },
+    exec(),
+  )
+  assert.equal(calls[0].agentPreset, 'batch-ptc')
+  assert.equal(calls[1].agentPreset, 'stage-ptc')
+  assert.equal('agentPreset' in calls[2], false)
+
+  // Case 2: batch "inherit" overrides session default, while an explicit stage preset still applies
+  calls.length = 0
+  await definition.execute(
+    {
+      cwd: 'C:/repo',
+      writeScope: ['src/b.js'],
+      items: ['y'],
+      agent_preset: 'inherit',
+      stages: [
+        { name: 's1', prompt: 'p1' },
+        { name: 's2', prompt: 'p2', agent_preset: 'stage-only-ptc' },
+      ],
+    },
+    exec(),
+  )
+  assert.equal('agentPreset' in calls[0], false)
+  assert.equal(calls[1].agentPreset, 'stage-only-ptc')
+
+  // Case 3: no batch override falls back to session default, stage "__inherit__" clears it
+  calls.length = 0
+  await definition.execute(
+    {
+      cwd: 'C:/repo',
+      writeScope: ['src/c.js'],
+      items: ['z'],
+      stages: [
+        { name: 's1', prompt: 'p1' },
+        { name: 's2', prompt: 'p2', agent_preset: '__inherit__' },
+      ],
+    },
+    exec(),
+  )
+  assert.equal(calls[0].agentPreset, 'session-ptc')
+  assert.equal('agentPreset' in calls[1], false)
+
+  // Case 4: without resolveSessionConfig falls back to global config
+  calls.length = 0
+  sessionConfig = undefined
+  await definition.execute(
+    {
+      cwd: 'C:/repo',
+      writeScope: ['src/d.js'],
+      items: ['w'],
+      stages: [{ name: 's1', prompt: 'p1' }],
+    },
+    exec(),
+  )
+  assert.equal(calls[0].agentPreset, 'global-ptc')
+
+  // Case 5: non-string agent_preset at batch or stage level fails before starting workers
+  calls.length = 0
+  await assert.rejects(
+    () => definition.execute(
+      { cwd: 'C:/repo', writeScope: ['src/e.js'], items: ['k'], agent_preset: 123, stages: [{ name: 's', prompt: 'p' }] },
+      exec(),
+    ),
+    /"agent_preset" must be a string/,
+  )
+  await assert.rejects(
+    () => definition.execute(
+      { cwd: 'C:/repo', writeScope: ['src/e.js'], items: ['k'], stages: [{ name: 's', prompt: 'p', agent_preset: false }] },
+      exec(),
+    ),
+    /"agent_preset" must be a string/,
+  )
+  assert.equal(calls.length, 0)
+  assert.equal(leases.size, 0)
 })

@@ -16,6 +16,7 @@ function defaultConfig(allowedTools = []) {
   return {
     enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false,
     peerReadOnlyConsultEnabled: false, delegateInheritContextEnabled: false, workerRoute: null,
+    workerAgentPreset: '',
     scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
     superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
     superviseUnlimited: false, allowedTools,
@@ -144,6 +145,7 @@ for (const preScenarioRouting of [false, true]) {
   test(`old full ${preScenarioRouting ? 'pre-scenario' : 'eleven-field'} snapshots keep context inheritance disabled`, async (t) => {
     const config = defaultConfig(['delegate'])
     delete config.delegateInheritContextEnabled
+    delete config.workerAgentPreset
     if (preScenarioRouting) {
       delete config.scenarioRoutingEnabled
       delete config.scenarioRoutingEntries
@@ -643,4 +645,122 @@ test('Typert binding exposes strict, top-level session resources and releases bo
   assert.match(absent.error, /unavailable/)
   await absent.dispose()
   await controller.close()
+})
+
+test('old 12-field persisted snapshots hydrate with workerAgentPreset="" without dropping session config', async (t) => {
+  const legacy12 = defaultConfig(['delegate', 'orchestrate'])
+  delete legacy12.workerAgentPreset
+  assert.equal(Object.keys(legacy12).length, 12)
+  const row = { sessionId: 'legacy-12', config: legacy12, revision: 9, updatedAt: 200 }
+  const facility = memoryFacility({ rows: new Map([[encodeRecordKey('legacy-12'), row]]) })
+  const create = () => createSessionTools({
+    facility,
+    globalConfigFor: () => ({ workerAgentPreset: 'global-ptc' }),
+  })
+  const controller = create()
+  t.after(() => controller.close())
+
+  const hydrated = await controller.get('legacy-12')
+  assert.equal(hydrated.storageReady, true)
+  assert.equal(hydrated.enabled, true)
+  assert.equal(hydrated.revision, 9)
+  assert.equal(hydrated.config.workerAgentPreset, '')
+  assert.equal(Object.keys(hydrated.config).length, 13)
+  assert.equal(controller.resolveSessionConfig('fresh').workerAgentPreset, 'global-ptc')
+  assert.deepEqual(facility.rows.get(encodeRecordKey('legacy-12')), row, 'hydration must not rewrite disk')
+
+  const saved = await controller.setConfig('legacy-12', { superviseUnlimited: true }, hydrated.revision)
+  assert.equal(saved.config.workerAgentPreset, '')
+  assert.equal(facility.rows.get(encodeRecordKey('legacy-12')).config.workerAgentPreset, '')
+  await controller.close()
+
+  const reopened = create()
+  t.after(() => reopened.close())
+  assert.deepEqual(await reopened.get('legacy-12'), saved)
+})
+
+test('workerAgentPreset and scenarioRoutingEntries[].agentPreset validate, trim, isolate, and persist', async (t) => {
+  const facility = memoryFacility()
+  let global = { workerAgentPreset: '  global-ptc  ' }
+  const create = () => createSessionTools({ facility, globalConfigFor: () => global })
+  const controller = create()
+  t.after(() => controller.close())
+
+  const before = await controller.get('A')
+  assert.equal(before.config.workerAgentPreset, 'global-ptc')
+
+  const descriptor = createSessionToolsDescriptors().find(({ method }) => method === 'setConfig')
+  const patch = descriptor.parameters.find(({ name }) => name === 'config').codec.create().parse
+  const result = descriptor.result.create().parse
+
+  assert.deepEqual(patch({ workerAgentPreset: '  worker-ptc  ' }), { workerAgentPreset: 'worker-ptc' })
+  assert.deepEqual(patch({ workerAgentPreset: '' }), { workerAgentPreset: '' })
+  assert.deepEqual(
+    patch({
+      scenarioRoutingEntries: [
+        { scenario: '批量', provider: 'p', model: 'm', agentPreset: '  ptc  ' },
+        { scenario: '继承', provider: 'p', model: 'm2', agentPreset: '__inherit__' },
+        { scenario: '跟随', provider: 'p', model: 'm3', agentPreset: '   ' },
+      ],
+    }),
+    {
+      scenarioRoutingEntries: [
+        { scenario: '批量', provider: 'p', model: 'm', agentPreset: 'ptc' },
+        { scenario: '继承', provider: 'p', model: 'm2', agentPreset: '__inherit__' },
+        { scenario: '跟随', provider: 'p', model: 'm3' },
+      ],
+    },
+  )
+
+  for (const invalid of [null, undefined, 123, false, [], {}]) {
+    assert.throws(() => patch({ workerAgentPreset: invalid }), /workerAgentPreset must be a string/)
+    assert.equal(
+      (await controller.setConfig('A', { workerAgentPreset: invalid }, before.revision)).error.code,
+      'INVALID_ARGUMENT',
+    )
+  }
+
+  const missingField = { ...before.config }
+  delete missingField.workerAgentPreset
+  assert.throws(() => result({ ...before, config: missingField }), TypeError)
+
+  const saved = await controller.setConfig(
+    'A',
+    {
+      workerAgentPreset: ' session-ptc ',
+      scenarioRoutingEnabled: true,
+      scenarioRoutingEntries: [
+        { scenario: '批量', provider: 'p', model: 'm', agentPreset: ' worker-ptc ' },
+        { scenario: '强继承', provider: 'p', model: 'm2', agentPreset: '__inherit__' },
+      ],
+    },
+    before.revision,
+  )
+  assert.equal(saved.config.workerAgentPreset, 'session-ptc')
+  assert.deepEqual(saved.config.scenarioRoutingEntries, [
+    { scenario: '批量', provider: 'p', model: 'm', agentPreset: 'worker-ptc' },
+    { scenario: '强继承', provider: 'p', model: 'm2', agentPreset: '__inherit__' },
+  ])
+  assert.equal(controller.resolveSessionConfig('B').workerAgentPreset, 'global-ptc')
+  assert.deepEqual(result(saved), saved)
+
+  const cleared = await controller.clear('A', saved.revision)
+  assert.equal(cleared.config.workerAgentPreset, 'global-ptc')
+
+  // Corrupt stored workerAgentPreset fails hydration safely
+  const badRow = {
+    sessionId: 'bad',
+    revision: 3,
+    updatedAt: 300,
+    config: { ...defaultConfig(), workerAgentPreset: 99 },
+  }
+  const badFacility = memoryFacility({ rows: new Map([[encodeRecordKey('bad'), badRow]]) })
+  const badController = createSessionTools({ facility: badFacility })
+  t.after(() => badController.close())
+  const badState = await badController.get('bad')
+  assert.equal(badState.storageReady, false)
+  assert.equal(
+    (await badController.setConfig('bad', { workerAgentPreset: '' }, badState.revision)).error.code,
+    'STORAGE_UNAVAILABLE',
+  )
 })

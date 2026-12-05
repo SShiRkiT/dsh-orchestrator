@@ -475,3 +475,79 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
   enabled = false
   assert.equal(routing.text({ agent: root }), '')
 })
+
+test('scenario routing parses optional agentPreset and conditionally renders the 5th column', () => {
+  assert.deepEqual(
+    parseWorkspaceRoutingEntry({ ...entry, agentPreset: ' worker-ptc ' }),
+    { ...entry, agentPreset: 'worker-ptc' },
+  )
+  assert.deepEqual(
+    parseWorkspaceRoutingEntry({ ...entry, agentPreset: '  __inherit__  ' }),
+    { ...entry, agentPreset: '__inherit__' },
+  )
+  assert.deepEqual(
+    parseWorkspaceRoutingEntry({ ...entry, agentPreset: '   ' }),
+    entry,
+  )
+  assert.throws(() => parseWorkspaceRoutingEntry({ ...entry, agentPreset: 123 }), TypeError)
+  assert.throws(() => parseWorkspaceRoutingEntry({ ...entry, agentPreset: null }), TypeError)
+
+  // All entries without agentPreset keep the exact 4-column table and guidance
+  const withoutPreset = formatScenarioRoutingPrompt({
+    enabled: true,
+    entries: [
+      { scenario: '审查', provider: 'p1', model: 'm1', reasoningEffort: 'high' },
+      { scenario: '默认', provider: 'p2', model: 'm2' },
+    ],
+  })
+  assert.equal(withoutPreset.includes('agent_preset'), false)
+  assert.ok(withoutPreset.includes('| 使用场景 | provider | model | reasoning_effort |'))
+
+  // Any entry with non-empty agentPreset adds the agent_preset column and guidance
+  const withPreset = formatScenarioRoutingPrompt({
+    enabled: true,
+    entries: [
+      { scenario: '便宜批量', provider: 'p1', model: 'm1', reasoningEffort: 'max', agentPreset: 'worker-ptc' },
+      { scenario: '测试验收', provider: 'p2', model: 'm2', reasoningEffort: 'xhigh', agentPreset: '__inherit__' },
+      { scenario: '常规开发', provider: 'p3', model: 'm3' },
+    ],
+  })
+  assert.equal(withPreset, [
+    '子代理自定义情形模型指定（dsh-orchestrator）',
+    '',
+    '调用 delegate 或 orchestrate 前，根据当前任务判断适用场景，显式填入对应的 provider 和 model。表中列出 reasoning_effort 时一并填入。表中列出 agent_preset 时一并填入 delegate 或 orchestrate 的 agent_preset 参数。',
+    '当前用户消息显式指定的模型优先于本表。无匹配场景时，省略路由参数，使用默认子代理配置。',
+    '',
+    '| 使用场景 | provider | model | reasoning_effort | agent_preset |',
+    '| --- | --- | --- | --- | --- |',
+    '| 便宜批量 | `p1` | `m1` | `max` | `worker-ptc` |',
+    '| 测试验收 | `p2` | `m2` | `xhigh` | `inherit` |',
+    '| 常规开发 | `p3` | `m3` | - | - |',
+  ].join('\n'))
+
+  // 5-column Markdown file round-trip preserves concrete presets, __inherit__, and omitted cells
+  const fileConfig = {
+    enabled: true,
+    entries: [
+      { scenario: '便宜批量', provider: 'p1', model: 'm1', reasoningEffort: 'max', agentPreset: 'worker-ptc' },
+      { scenario: '强继承', provider: 'p2', model: 'm2', agentPreset: '__inherit__' },
+      { scenario: '默认跟随', provider: 'p3', model: 'm3' },
+    ],
+  }
+  const md = formatWorkspaceModelFile(fileConfig)
+  assert.ok(md.includes('| 使用场景 | provider | model | reasoning_effort | agent_preset |'))
+  assert.deepEqual(parseWorkspaceModelFile(md), fileConfig)
+
+  // sanitizeScenarioRoutingEntries preserves valid agentPreset and skips invalid ones
+  assert.deepEqual(
+    sanitizeScenarioRoutingEntries([
+      { ...entry, agentPreset: ' ptc ' },
+      { ...entry, agentPreset: 123 },
+      { ...entry, agentPreset: '__inherit__' },
+    ]),
+    [
+      { ...entry, agentPreset: 'ptc' },
+      { ...entry, agentPreset: '__inherit__' },
+    ],
+  )
+})

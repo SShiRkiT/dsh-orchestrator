@@ -106,7 +106,7 @@
 
 > 可在提示词或 `AGENTS.md` 中指定本轮或本工作区的子代理模型，由主代理派发时成对传入 `provider` 和 `model`，并按需添加 `reasoning_effort`。工作区的主代理模型仍可在 DSH 原生模型选择器中独立切换。
 
-自 `v1.1.0` 起，左栏中部内置「**启用自定义情形模型路由**」表格，提供 6 项内置预设与自定义情形（最多 64 条），并支持截断文本的横向悬浮详情提示。默认作为插件全局配置跨所有工作区生效；开启「**仅当前会话**」后切换为当前会话独立配置。启用后，插件在每次委派前自动将路由表注入主代理系统提示词：仅在主代理判断任务属于该情形时选用对应子代理，否则一律走默认子代理模型；用户当前消息显式指定仍优先。
+自 `v1.1.2` 起，左栏顶部以模型 / 思考强度 / Agent Preset 三联配置默认子代理；中部「**启用自定义情形模型路由**」采用开关行与可点击摘要条，点击后打开主从分栏工作台弹窗。弹窗提供 6 项内置预设与自定义情形（最多 64 条），支持逐条覆盖模型、思考强度和 Agent Preset。默认作为插件全局配置跨所有工作区生效；开启「**仅当前会话**」后切换为当前会话独立配置。启用后，插件在每次委派前自动将路由表注入主代理系统提示词：仅在主代理判断任务属于该情形时选用对应子代理，否则走默认子代理配置；用户当前消息显式指定仍优先。
 
 **在 `AGENTS.md` 或提示词中配置分级模型路由表**
 
@@ -239,22 +239,22 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 
 ## 输入栏右侧「调度模式」面板
 
-面板自动跟随 DSH 语言切换中 / 英文，采用 `834px` 宽三段式左栏布局，提供免重启的实时控制项：
+面板自动跟随 DSH 语言切换中 / 英文，总宽 `734px`、左栏 `500px`，左栏分为三段，提供免重启的实时控制项：
 
 - **启用调度模式**可切换主代理工具白名单闸门，已打开的会话立即跟随生效。
-- **默认子代理模型与推理强度**位于左栏顶部，单行紧凑排布并支持关键词搜索，从下一次派发生效，任务或阶段仍可显式覆盖；主代理模型由 DSH 原生选择器管理。
-- **自定义情形模型路由**位于左栏中部，支持 6 项内置预设与自定义情形（最多 64 条，底部带圈 `+` 虚拟行新增），预设与「自定义情形…」之间有分隔线，长文本截断时提供横向悬浮详情提示。全局模式跨工作区通用，会话模式按会话隔离；启用后每次委派前注入主代理系统提示词，由主代理判断是否适用，未匹配时使用默认子代理模型，用户当前消息显式指定仍优先。
-- **子代理巡检间隔 / 巡检次数 / 无限次数巡检**位于左栏底部，采用自适应左右并排布局，可在运行中动态调整。
+- **默认子代理模型 / 思考强度 / Agent Preset**位于左栏顶部，按 `3:2:3` 三联紧凑排布，模型支持关键词搜索，Agent Preset 名单来自宿主 `agentPresets.list`；留空继承主代理 Preset，可组合主代理普通模式与子代理 PTC 模式。从下一次派发生效，任务或阶段仍可显式覆盖；主代理模型由 DSH 原生选择器管理。
+- **自定义情形模型路由**位于左栏中部，以标准开关行和嵌入式可点击摘要条呈现。点击摘要条打开主从分栏工作台弹窗：左侧逐行列出情形，右侧通过预设 / 自定义分段切换、宽幅多行输入及提示词行预览编辑单条路由，支持模型 / 思考强度 / Agent Preset 覆盖，提供 6 项内置预设与自定义情形（最多 64 条）。弹窗左栏占 `28%`，亮色模型名附强度 / Preset 与 PTC 徽标，灰色情形说明单行省略。全局模式跨工作区通用，会话模式按会话隔离；启用后每次委派前注入主代理系统提示词，由主代理判断是否适用，未匹配时使用默认子代理配置，用户当前消息显式指定仍优先。
+- **子代理巡检间隔 / 巡检次数 / 无限次数巡检**位于左栏底部，采用双栏同行对齐布局，可在运行中动态调整。
 - **右侧 `Allowed Tools` 列表**支持按关键字搜索、勾选主代理可用工具和重置白名单。
 
-右栏顶部的「**仅当前会话**」开关和「**更多**」按钮位于分隔线上方，作用范围覆盖整个面板。开启后会保存当前设置的会话快照，之后的修改也只保存到当前会话。快照涵盖以下 **12** 项：`enabled`、`worktreeIsolationEnabled`、`delegateInheritContextEnabled`、`readOnlyEnabled`、`peerReadOnlyConsultEnabled`、`workerRoute`、`scenarioRoutingEnabled`、`scenarioRoutingEntries`、`superviseIntervalSeconds`、`superviseMaxNoticesPerChild`、`superviseUnlimited`、`allowedTools`（不再包含 `mainRoute`，旧记录中的该字段会自动忽略）。旧会话的完整独立快照缺少 `delegateInheritContextEnabled` 时保持关闭；仅保存工具白名单的旧记录仍继承全局默认。
+右栏顶部的「**仅当前会话**」开关和「**更多**」按钮位于分隔线上方，作用范围覆盖整个面板。开启后会保存当前设置的会话快照，之后的修改也只保存到当前会话。快照涵盖以下 **13** 项：`enabled`、`worktreeIsolationEnabled`、`delegateInheritContextEnabled`、`readOnlyEnabled`、`peerReadOnlyConsultEnabled`、`workerRoute`、`workerAgentPreset`、`scenarioRoutingEnabled`、`scenarioRoutingEntries`、`superviseIntervalSeconds`、`superviseMaxNoticesPerChild`、`superviseUnlimited`、`allowedTools`（不再包含 `mainRoute`，旧记录中的该字段会自动忽略）。旧 12 项完整独立快照读取时自动补齐 `workerAgentPreset: ""`，保持兼容且不改写磁盘；更早的完整独立快照缺少 `delegateInheritContextEnabled` 时保持关闭；仅保存工具白名单的旧记录仍继承全局默认。
 
 会话模式保留全局配置不动；自定义情形路由在没有会话覆盖时继承全局路由表。关闭「仅当前会话」时会弹出二次确认对话框，确认后才弃用并清空当前会话的所有独立设置，恢复继承全局默认；取消或按 `Esc` 保持不变。若会话存储不可用，开关会禁用，仍可明确选择编辑全局设置。
 
 点击「**更多**」会在会话中央打开独立浮窗，包含以下 4 项进阶开关，可用关闭按钮、`Esc` 或点击遮罩关闭：
 
 - **默认启用 Git Worktree 隔离**（`worktreeIsolationEnabled`，默认 `true`）控制 `isolation: "auto"` 下 Git 写任务的隔离行为。
-- **新建 delegate 子代理时继承主会话历史**（`delegateInheritContextEnabled`，默认 `false`）从下一次 `delegate` 新建子代理起生效。「仅当前会话」关闭时修改跨工作区的全局默认，开启时只修改当前会话快照；复用已有子代理的 `send_message` 和 `orchestrate` 不受影响。仅复制主会话已完成轮次，本轮需求和信息必须由任务提示携带；首轮没有可复制的已完成历史。即使子代理 fork 了上下文，工具表变动仍会导致 KV cache 复用丢失，因此大上下文慎用；历史会发给所选子模型或服务商并增加输入 Token 成本。宿主无法安全继承历史时，会明确拒绝本次新建，可关闭开关后重试；原生工具的可见性及授权规则继续生效。
+- **新建 delegate 子代理时继承主会话历史**（`delegateInheritContextEnabled`）：默认关闭，从下一次新建 delegate 子代理起生效，仅复制已完成轮次（本轮信息由任务提示携带）。因官方原生 subagent_fork 不支持在调整子代理模型或 Agent Preset 后同源 fork 主代理上下文（本插件在创建时补齐了跨模型切换，但指定独立 Agent Preset 时仍会自动改走 spawn 不继承历史），加上主/子代理工具表变动以及切换非主代理模型，主代理 KV cache 必定不命中，大上下文请慎用。宿主不支持 fork 时会拒绝新建，可关闭后重试。「仅当前会话」关闭时修改跨工作区的全局默认，开启时只修改当前会话快照；复用已有子代理的 `send_message` 和 `orchestrate` 不受影响。首轮没有可复制的已完成历史。继承的历史会发给所选子模型或服务商并增加输入 Token 成本；原生工具的可见性及授权规则继续生效。
 - **启用只读参数**（`readOnlyEnabled`，默认 `false`）控制 `delegate` 和 `orchestrate` 是否显示、接受 `readOnly`。关闭时，模型会被引导使用 `isolation: "shared"` 做无需隔离的只读调研。开启时建议同时打开「允许平级询问」。
 - **允许平级询问**（`peerReadOnlyConsultEnabled`，默认 `false`）让同一会话中同属一个父代理的子代理共享已读文件索引，并用 `send_message` 互相咨询已读上下文。索引仅包含路径和位置信息。主代理会静默过滤已识别的平级咨询转发。
 
@@ -262,13 +262,13 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 
 ## 配置项速查表
 
-以下 18 项用户可配参数均为 `volatile` 动态热配置，修改后无需重启 DSH（执行门禁每次调用重读、工具面下一次请求生效、子代理路由下一次派发生效）：
+以下 19 项用户可配参数均为 `volatile` 动态热配置，修改后无需重启 DSH（执行门禁每次调用重读、工具面下一次请求生效、子代理路由下一次派发生效）：
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 调度模式总开关。关闭后一键恢复宿主原生工具面；`delegate` / `orchestrate` 仍禁用，已绑定巡检回合的硬禁仍优先。 |
 | `worktreeIsolationEnabled` | `true` | 控制 `isolation: "auto"` 下是否为 Git 写任务创建独立 Worktree。非 Git 工作区使用共享模式，由写租约协调声明范围。 |
-| `delegateInheritContextEnabled` | `false` | 新建 `delegate` 子代理时继承主会话已完成轮次，新建时读取，可用会话快照覆盖全局默认。本轮信息由任务提示携带；不支持继承时拒绝新建，可关闭后重试。 |
+| `delegateInheritContextEnabled` | `false` | 默认关闭，从下一次新建 delegate 子代理起生效，仅复制已完成轮次（本轮信息由任务提示携带）。因官方原生 subagent_fork 不支持在调整子代理模型或 Agent Preset 后同源 fork 主代理上下文（本插件在创建时补齐了跨模型切换，但指定独立 Agent Preset 时仍会自动改走 spawn 不继承历史），加上主/子代理工具表变动以及切换非主代理模型，主代理 KV cache 必定不命中，大上下文请慎用。宿主不支持 fork 时会拒绝新建，可关闭后重试。可用会话快照覆盖全局默认。 |
 | `readOnlyEnabled` | `false` | 开启后 `delegate` / `orchestrate` 可使用 `readOnly`。关闭时隐藏并拒绝该参数，模型会获得使用共享工作区做只读调研的提示。 |
 | `peerReadOnlyConsultEnabled` | `false` | 开启后同一会话的平级子代理可共享已读文件索引，并通过 `send_message` 咨询。 |
 | `allowedTools` | 未配置（默认 9 项基础工具；`allowAgentTeam: true` 时自动追加已注册的 4 项原生 Team 工具） | 主代理显式工具白名单。显式数组（包括 `[]`）会**替换**默认名单。关闭「仅当前会话」开关时，右侧 `Allowed Tools` 列表的改动实时写入此项。 |
@@ -276,8 +276,9 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 | `workerProvider` | `""` | 子代理默认路由 Provider。未命中任何显式路由覆盖时，必须同时配置此项和 `workerModel`；不会回退到主模型。 |
 | `workerModel` | `""` | 子代理默认路由 Model；约束同上。 |
 | `workerReasoningEffort` | `""` | 子代理默认推理强度；留空则由所选子代理模型自行决定默认值。 |
+| `workerAgentPreset` | `""` | 子代理默认 Agent Preset ID；留空继承主代理 Preset，情形路由及单次 `delegate` / `orchestrate` 的 `agent_preset` 可覆盖，`"inherit"` / `"__inherit__"` 可强制继承。指定独立 Preset 时 `delegate` 自动走 `spawn`，不继承历史。 |
 | `scenarioRoutingEnabled` | `false` | 是否全局启用子代理自定义情形模型路由（跨所有工作区通用；开启「仅当前会话」时由会话独立设置覆盖）。 |
-| `scenarioRoutingEntries` | `[]` | 全局自定义情形模型路由表（条目含 `scenario`、`provider`、`model`、`reasoningEffort`，最多 64 条）。 |
+| `scenarioRoutingEntries` | `[]` | 全局自定义情形模型路由表（条目含 `scenario`、`provider`、`model`、`reasoningEffort` 及可选 `agentPreset`，最多 64 条）；`agentPreset` 留空跟随默认子代理，`"__inherit__"` 强制继承主代理 Preset。 |
 | `superviseEnabled` | `true` | 子代理后台旁路巡检总开关（位于宿主插件设置卡片）。 |
 | `superviseIntervalSeconds` | `600` | 旁路巡检间隔（秒），范围 `10–86400`，运行中修改立即生效。 |
 | `superviseMaxNoticesPerChild` | `3` | 每个子代理最多触发的巡检通知次数（`0–20`）。未开启无限巡检时，`0` 表示关闭巡检。 |
