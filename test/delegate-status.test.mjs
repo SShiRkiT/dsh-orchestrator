@@ -27,6 +27,14 @@ function makeFixture() {
   return { timeline, dispatch }
 }
 
+function createUntouchableTimeline() {
+  return new Proxy({}, {
+    get() {
+      assert.fail('参数拒绝前不能触碰状态库')
+    },
+  })
+}
+
 test('工具定义可通过宿主构建函数，schema 不暴露 parentId', () => {
   const { timeline } = makeFixture()
   const registered = []
@@ -42,7 +50,19 @@ test('工具定义可通过宿主构建函数，schema 不暴露 parentId', () =
   assert.equal(tool.name, 'delegate_status')
   assert.match(tool.description, /查询.*写租约.*edit/)
   assert.equal(tool.isConcurrencySafe(), false)
-  assert.deepEqual(Object.keys(tool.parameters), ['action', 'childId', 'writeScope', 'readOnly', 'includeCompleted', 'limit'])
+  assert.deepEqual(Object.keys(tool.parameters), ['action', 'childId', 'includeCompleted', 'limit', 'writeScope', 'readOnly'])
+  assert.match(tool.description, /query\/summary 为只读查询，请勿传 writeScope 或 readOnly/)
+  assert.match(tool.description, /edit 必填 childId.*send_message/)
+  assert.match(tool.parameters.action.description, /query 查状态.*summary.*edit.*闲置子代理下一轮配置/)
+  assert.match(tool.parameters.childId.description, /query\/summary 可选.*edit 必填/)
+  for (const name of ['includeCompleted', 'limit']) {
+    assert.match(tool.parameters[name].description, /仅 query\/summary/)
+  }
+  for (const name of ['writeScope', 'readOnly']) {
+    assert.match(tool.parameters[name].description, /仅 edit/)
+    assert.match(tool.parameters[name].description, /query\/summary 必须省略/)
+  }
+  assert.match(tool.parameters.readOnly.description, /不支持按此筛选/)
   assert.equal(tool.parameters.childId.type, 'string')
   assert.equal(tool.parameters.includeCompleted.type, 'boolean')
   assert.equal(tool.parameters.includeCompleted.default, true)
@@ -119,6 +139,156 @@ test('查询支持精确子代理、筛选未结束和限制输出条数', async
   assert.equal(running.details.counts.running, 1)
   assert.deepEqual(running.details.items.map(({ childId }) => childId), ['running'])
 })
+
+for (const action of [undefined, 'query', 'summary']) {
+  test(`正常 ${action ?? '默认 query'} 不附加提示或 ignoredParams，保留 details 对象`, async () => {
+    const { timeline } = makeFixture()
+    const details = Object.freeze(action === 'summary'
+      ? timeline.queryDelivery(ROOT.id, { includeCompleted: true, limit: 20 })
+      : timeline.queryParent(ROOT.id))
+    const tool = createDelegateStatusTool({ timeline: {
+      queryParent: () => details,
+      queryDelivery: () => details,
+    } })
+    const result = await tool.execute({ action }, { agent: ROOT })
+    assert.deepEqual(Object.keys(result), ['content', 'details'])
+    assert.equal(result.details, details)
+    assert.equal(Object.hasOwn(result.details, 'ignoredParams'), false)
+    assert.doesNotMatch(result.content[0].text, /^提示：/)
+    assert.match(result.content[0].text, action === 'summary' ? /^交付摘要/ : /^委派状态/)
+  })
+}
+
+for (const action of ['query', 'summary']) {
+  const harmlessCases = [
+    { extras: { readOnly: true }, ignoredParams: ['readOnly'] },
+    { extras: { readOnly: false }, ignoredParams: ['readOnly'] },
+    { extras: { writeScope: [] }, ignoredParams: ['writeScope'] },
+    { extras: { readOnly: false, writeScope: [] }, ignoredParams: ['readOnly', 'writeScope'] },
+    { extras: { readOnly: true, writeScope: [] }, ignoredParams: ['readOnly', 'writeScope'] },
+  ]
+  for (const { extras, ignoredParams } of harmlessCases) {
+    test(`Issue #11：显式 ${action} 忽略无害误传 ${JSON.stringify(extras)} 并提示`, async () => {
+      const { timeline } = makeFixture()
+      const tool = createDelegateStatusTool({
+        timeline,
+        editNextTurn: () => assert.fail('只读查询不能修改下一轮配置'),
+      })
+      const queryArgs = action === 'summary' && extras.readOnly === true && extras.writeScope
+        ? { action, limit: 1 }
+        : { action }
+      const baseline = await tool.execute(queryArgs, { agent: ROOT })
+      const result = await tool.execute({ ...queryArgs, ...extras }, { agent: ROOT })
+      const notice = `提示：action="${action}" 为只读查询，已忽略仅用于 edit 的参数（${ignoredParams.join('、')}）；未修改子代理配置，也未按 readOnly 筛选。下次查询请省略这些字段；如需修改下一轮配置，请改用 action: "edit"。`
+      assert.equal(result.content[0].text, `${notice}\n${baseline.content[0].text}`)
+      assert.deepEqual(result.details.ignoredParams, ignoredParams)
+      assert.deepEqual(result.details, { ...baseline.details, ignoredParams })
+      assert.equal(result.details.total, 4)
+      assert.equal(result.details.items.length, queryArgs.limit ?? 4)
+      assert.equal(Object.hasOwn(baseline.details, 'ignoredParams'), false)
+      assert.deepEqual(tool.output.render({}, result), result.content)
+    })
+  }
+
+  test(`显式 ${action} 的 ignoredParams 不写入 timeline 返回的 details`, async () => {
+    const { timeline } = makeFixture()
+    const details = Object.freeze(action === 'summary'
+      ? timeline.queryDelivery(ROOT.id, { includeCompleted: true, limit: 20 })
+      : timeline.queryParent(ROOT.id))
+    const tool = createDelegateStatusTool({ timeline: {
+      queryParent: () => details,
+      queryDelivery: () => details,
+    } })
+    const result = await tool.execute({ action, readOnly: false }, { agent: ROOT })
+    assert.notEqual(result.details, details)
+    assert.deepEqual(result.details, { ...details, ignoredParams: ['readOnly'] })
+    assert.equal(Object.hasOwn(details, 'ignoredParams'), false)
+  })
+
+  const invalidCases = [
+    { writeScope: ['src/a.js'] },
+    { readOnly: 'true' },
+    { readOnly: null },
+    { writeScope: 'src/a.js' },
+    { writeScope: null },
+    { readOnly: false, writeScope: ['src/a.js'] },
+    { readOnly: 'true', writeScope: [] },
+  ]
+  for (const extras of invalidCases) {
+    test(`显式 ${action} 在触碰 timeline 前拒绝 ${JSON.stringify(extras)} 并给出自愈指引`, async () => {
+      const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline() })
+      const fields = ['readOnly', 'writeScope'].filter(name => Object.hasOwn(extras, name)).join('、')
+      await assert.rejects(() => tool.execute({ action, ...extras }, { agent: ROOT }), (error) => {
+        assert.equal(error.message, `action="${action}" 为只读查询，不接受仅用于 edit 的参数：${fields}。若要查询，请移除 ${fields} 后重试；若要修改子代理下一轮配置，请改为 action: "edit" 并传入 childId。`)
+        return true
+      })
+    })
+  }
+
+  for (const invalid of [{ limit: 0 }, { includeCompleted: 'false' }]) {
+    test(`显式 ${action} 忽略无害参数后仍在触碰 timeline 前校验 ${JSON.stringify(invalid)}`, async () => {
+      const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline() })
+      await assert.rejects(
+        () => tool.execute({ action, readOnly: false, ...invalid }, { agent: ROOT }),
+        Object.hasOwn(invalid, 'limit') ? /limit 必须是 1\.\.64 之间的整数/ : /includeCompleted 必须是布尔值/,
+      )
+    })
+  }
+}
+
+for (const args of [
+  { readOnly: false },
+  { readOnly: true },
+  { writeScope: [] },
+  { writeScope: ['src/a.js'] },
+  { readOnly: true, writeScope: [] },
+  { action: undefined, readOnly: false },
+  { readOnly: 'true' },
+  { readOnly: null },
+  { writeScope: 'src/a.js' },
+  { writeScope: null },
+]) {
+  test(`默认 query${Object.hasOwn(args, 'action') ? '（action 为 undefined）' : ''} 在触碰 timeline 前拒绝编辑参数 ${JSON.stringify(args)}`, async () => {
+    const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline() })
+    const fields = ['readOnly', 'writeScope'].filter(name => Object.hasOwn(args, name)).join('、')
+    await assert.rejects(() => tool.execute(args, { agent: ROOT }), (error) => {
+      assert.equal(error.message, `未指定 action（默认只读 query），不接受仅用于 edit 的参数：${fields}。若要查询，请移除 ${fields}（不要传 false/true 或 []）后重试；若要修改子代理下一轮配置，请显式传入 action: "edit" 与 childId。`)
+      return true
+    })
+  })
+}
+
+test('非法 action 不会进入只读参数容错或触碰 timeline', async () => {
+  const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline() })
+  await assert.rejects(
+    () => tool.execute({ action: 'other', readOnly: true, writeScope: [] }, { agent: ROOT }),
+    /action 必须是 query、summary 或 edit/,
+  )
+})
+
+for (const changes of [
+  { writeScope: ['src/a.js'] },
+  { readOnly: true, writeScope: [] },
+  { readOnly: false },
+]) {
+  test(`edit 仍正常调用 editNextTurn：${JSON.stringify(changes)}`, async () => {
+    const calls = []
+    const signal = new AbortController().signal
+    const saved = { childId: 'reader', pendingNextTurn: changes }
+    const tool = createDelegateStatusTool({
+      timeline: createUntouchableTimeline(),
+      async editNextTurn(...args) {
+        calls.push(args)
+        return saved
+      },
+    })
+    const result = await tool.execute({ action: 'edit', childId: ' reader ', ...changes }, { agent: ROOT, signal })
+    assert.deepEqual(calls, [[ROOT, 'reader', { writeScope: changes.writeScope, readOnly: changes.readOnly }, signal]])
+    assert.deepEqual(result.details, { action: 'edit', ...saved })
+    assert.match(result.content[0].text, /^已保存.*下一轮配置.*send_message/)
+    assert.equal(Object.hasOwn(result.details, 'ignoredParams'), false)
+  })
+}
 
 test('执行端在触碰状态库前拒绝不符合 schema 的参数', async () => {
   const tool = createDelegateStatusTool({
