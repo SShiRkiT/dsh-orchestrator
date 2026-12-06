@@ -67,20 +67,38 @@ It works smoothly alongside DSH's built-in collaboration tools and fills four pr
 
 </div>
 
-### 1. Keep the Main Model Thinking, Not Doing Chores
+### 1. Dispatch Mode Panel: Keep the Main Model Thinking, Not Doing Chores
 
-This plugin puts a double lock on the main model — tools it shouldn't touch are both hidden and blocked, keeping it focused on planning, delegation, tracking, and review.
+![Dispatch Mode Panel](docs/images/dispatch-panel.png)
 
-Hands-on work is left to subagents. Flip the master switch off anytime to restore DSH to normal without restarting the session.
+- Configure the default subagent, scenario routes, and background check-ins on the left, toggle allowed main-agent tools on the right, and open **More** at the bottom for advanced switches such as session read-only mode, isolation, and context inheritance.
+- This plugin puts a double lock on the main model — tools it shouldn't touch are both hidden and blocked, keeping it focused on planning, delegation, tracking, and review.
 
-- Allows 9 management actions by default
-  > `delegate`, `orchestrate`, `delegate_status`, `worktree_manage`, `send_message`, `interrupt_agent`, `todo_write`, `ask_user_question`, `compress`
-- Automatically allows native Agent Teams task-board tools (`team_task_*`) when enabled;
-- All other file, search, and terminal tools are hidden by default and can be toggled live in the right-hand panel.
+  **Hands-on work is left to subagents. Flip the master switch off anytime to restore DSH to normal without restarting the session.**
+  - Allows 9 management actions by default
+    > `delegate`, `orchestrate`, `delegate_status`, `worktree_manage`, `send_message`, `interrupt_agent`, `todo_write`, `ask_user_question`, `compress`
+  - Automatically allows native Agent Teams task-board tools (`team_task_*`) when enabled;
+  - All other file, search, and terminal tools are hidden by default and can be toggled live in the right-hand panel.
 
 ---
 
-### 2. Dedicated Isolated Directory per Task — Merge Only When Satisfied
+### 2. Custom Scenario Model Routing Workbench
+
+**Custom scenario model routing workbench**: **Enable custom scenario model routing** in the middle-left pairs a toggle with a clickable summary bar that opens the master-detail workbench dialog:
+  - Offers **6 built-in presets** and custom scenarios (up to **64 routes**), with per-route overrides for model, reasoning effort, and Agent Preset;
+  - When enabled, the plugin automatically injects the routing table into the main agent's system prompt before each delegation:
+    - A scenario route is used only when the main agent judges that the task matches; otherwise the default subagent settings apply;
+    - Explicit instructions in the current user message still take precedence.
+
+> _Saved as global plugin settings shared across all workspaces by default; turn on **Only for this session** to switch to independent session settings_
+
+![Custom Scenario Model Routing Workbench](docs/images/scenario-routing-dialog.png)
+
+> You can also specify a subagent model for a turn or workspace in your prompt / `AGENTS.md`
+
+---
+
+### 3. Dedicated Isolated Directory per Task — Merge Only When Satisfied
 
 When multiple subagents edit code at once, the biggest risk is overwriting each other or messing up your active workspace.
 Inside a Git repo, the plugin spins up a separate temporary working directory for each write task by default.
@@ -91,34 +109,11 @@ Finished work is never merged into your main branch behind your back — you or 
 
 ---
 
-### 3. Coordinate Write Scopes Before Work Starts
+### 4. Coordinate Write Scopes Before Work Starts
 
 In non-Git workspaces and shared mode, the plugin coordinates declared write scopes before a task starts. Each writable subagent declares its `writeScope`. The plugin rejects overlapping claims on the same physical paths. A write lease coordinates declared scopes only. Review deliverables separately after the task ends.
 
 > Use `delegate_status` to see direct delegates' execution and lease states and any Worktrees awaiting review.
-
----
-
-### 4. Dispatch Mode Panel
-
-The **Dispatch** panel to the right of the composer focuses on subagent dispatch and routing settings. The main-agent model is managed directly by DSH's native model selector, not by the panel, and is no longer broadcast over existing sessions.
-
-> Specify a subagent model for a turn or workspace in your prompt or `AGENTS.md`. The main agent passes `provider` and `model` together and adds `reasoning_effort` only when requested.
-> The workspace’s main-agent model can still be switched independently in DSH’s native model selector.
-
-Starting with `v1.1.2`, the top-left default subagent controls combine model, reasoning effort, and Agent Preset in one row. **Enable custom scenario model routing** below uses a switch row and clickable summary bar that opens a master-detail workbench dialog. It offers 6 built-in presets and custom scenarios (up to 64 routes), with per-route model, reasoning-effort, and Agent Preset overrides. Routes are global plugin settings shared across all workspaces by default; turning on **Only for this session** switches to independent session settings. When enabled, the plugin injects the table into the main agent's system prompt before each delegation: a scenario route is used only when the main agent judges that the task matches; otherwise the default subagent settings apply. Explicit instructions in the current user message still take precedence.
-
-**Set up a tiered model routing table in `AGENTS.md` or your prompt**
-
-Copy the table below into your workspace’s `AGENTS.md` or your prompt. The main agent reads and applies these rules; the plugin does not parse the table. An explicit route in the current message takes precedence over workspace rules. Replace the placeholders with actual provider and model IDs available in DSH. If no rule matches, omit all three route parameters.
-
-| Task type | `provider` | `model` | `reasoning_effort` |
-| --- | --- | --- | --- |
-| Lightweight tasks (e.g. extraction or classification) | `<light-provider-id>` | `<light-model-id>` | Omit |
-| Heavyweight tasks (e.g. architecture analysis or complex review) | `<heavy-provider-id>` | `<heavy-model-id>` | `high` (if supported by the model) |
-| Other tasks | Omit | Omit | Omit |
-
-![Dispatch Mode Panel](docs/images/dispatch-panel.png)
 
 ---
 
