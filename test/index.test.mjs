@@ -16,16 +16,17 @@ import { allowGuard } from '../lib/gate.js'
  * production code; only the outer framework objects are fake.
  */
 const dataUrl = (source) => 'data:text/javascript,' + encodeURIComponent(source)
-// This entry uses the installed Schema peer so the catalog regression checks real defaults
-// and volatile references; the other assembly tests keep their framework stand-ins.
+// The catalog regression always checks the real entry through framework stand-ins.
+// An installed Schema peer additionally exercises real parsing and volatile references.
 const catalogSchemaEntry = new URL('../lib/index.js?catalog-schema', import.meta.url).href
+let catalogSchemaPeerAvailable = false
 
 const STUBS = {
   '@deepseek-ai/schemastery': `
     function chain(extra = {}) {
       const node = { ...extra }
       node.default = (value) => chain({ ...extra, defaultValue: value })
-      node.volatile = () => node
+      node.volatile = () => chain({ ...extra, isVolatile: true })
       node.min = () => chain(extra)
       node.max = () => chain(extra)
       node.step = () => chain(extra)
@@ -57,7 +58,14 @@ const STUBS = {
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@deepseek-ai/schemastery' && context.parentURL === catalogSchemaEntry) {
-      return nextResolve(specifier, context)
+      try {
+        const resolved = nextResolve(specifier, context)
+        catalogSchemaPeerAvailable = true
+        return resolved
+      } catch (error) {
+        if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+        return { url: dataUrl(STUBS[specifier]), shortCircuit: true }
+      }
     }
     const stub = STUBS[specifier]
     if (stub !== undefined) return { url: dataUrl(stub), shortCircuit: true }
@@ -1517,38 +1525,62 @@ test('the retry notice has its own source kind, so it cannot mask a supervision 
 
 // ---- Live tool catalog -----------------------------------------------------------------
 
-test('the real Config omits the unpublished catalog from settings base but exposes live value', async () => {
+test('the real Config omits the unpublished catalog from settings base but exposes live value', async (t) => {
+  // The actual entry must declare both modifiers even when the host peer is absent.
+  const field = mod.Config.fields.toolCatalog
+  assert.equal(Object.hasOwn(field, 'defaultValue'), true)
+  assert.equal(field.defaultValue, undefined)
+  assert.equal(field.isVolatile, true)
+
+  const volatileRef = (initial) => {
+    let current = initial
+    return {
+      get: () => current,
+      [Symbol.for('cosmokit.volatile.write')]: (next) => { current = next },
+    }
+  }
+  const verifyProjection = (makeConfig) => {
+    const config = makeConfig()
+    assert.equal(isVolatileRef(config.toolCatalog), true)
+    assert.equal(config.toolCatalog.get(), undefined)
+
+    // Model only the host's flat projection: defaults supply base, live refs supply value,
+    // and JSON omits undefined. Exercise the same publisher and broadcast in both cases.
+    const plainConfig = (value) => JSON.parse(JSON.stringify(value, (_key, current) =>
+      isVolatileRef(current) ? current.get() : current))
+    const projectForm = () => ({ base: plainConfig(makeConfig()), value: plainConfig(config) })
+    const before = projectForm()
+    assert.equal(Object.hasOwn(before.base, 'toolCatalog'), false)
+    assert.equal(Object.hasOwn(before.value, 'toolCatalog'), false)
+
+    const events = []
+    const publisher = createCatalogPublisher({
+      ctx: { emit: (...event) => events.push(event) },
+      config,
+      collect: () => ['delegate', 'mcp__demo__ping', 'read'],
+    })
+    assert.equal(publisher.writable, true)
+    assert.equal(publisher.publish().changed, true)
+    assert.deepEqual(config.toolCatalog.get(), ['delegate', 'mcp__demo__ping', 'read'])
+    const after = projectForm()
+    assert.deepEqual(after.base, before.base)
+    assert.equal(Object.hasOwn(after.base, 'toolCatalog'), false)
+    assert.deepEqual(after.value.toolCatalog, ['delegate', 'mcp__demo__ping', 'read'])
+    assert.deepEqual(events, [['settings/document-updated', 'orchestrator', 1]])
+  }
+
+  verifyProjection(() => ({ toolCatalog: volatileRef(undefined) }))
+  t.diagnostic('toolCatalog Config: zero-dependency assertions executed')
+
   const { Config } = await import(catalogSchemaEntry)
-  const config = Config({})
+  if (!catalogSchemaPeerAvailable) {
+    t.diagnostic('toolCatalog Config: optional Schemastery peer unavailable; test completed without skipping')
+    return
+  }
   assert.equal(Config.dict.toolCatalog.meta.default, undefined)
   assert.equal(Config.dict.toolCatalog.meta.volatile, true)
-  assert.equal(isVolatileRef(config.toolCatalog), true)
-  assert.equal(config.toolCatalog.get(), undefined)
-
-  // Model only the host's flat settings/describe projection contract, not the settings
-  // service: plainConfig unwraps references and JSON omits undefined; projectForm's base
-  // is parsed from defaults, while value reads the live config. Schema parsing is real.
-  const plainConfig = (value) => JSON.parse(JSON.stringify(value, (_key, current) =>
-    isVolatileRef(current) ? current.get() : current))
-  const projectForm = () => ({ base: plainConfig(Config({})), value: plainConfig(config) })
-  const before = projectForm()
-  assert.equal(Object.hasOwn(before.base, 'toolCatalog'), false)
-  assert.equal(Object.hasOwn(before.value, 'toolCatalog'), false)
-
-  const events = []
-  const publisher = createCatalogPublisher({
-    ctx: { emit: (...event) => events.push(event) },
-    config,
-    collect: () => ['delegate', 'mcp__demo__ping', 'read'],
-  })
-  assert.equal(publisher.writable, true)
-  assert.equal(publisher.publish().changed, true)
-  assert.deepEqual(config.toolCatalog.get(), ['delegate', 'mcp__demo__ping', 'read'])
-  const after = projectForm()
-  assert.deepEqual(after.base, before.base)
-  assert.equal(Object.hasOwn(after.base, 'toolCatalog'), false)
-  assert.deepEqual(after.value.toolCatalog, ['delegate', 'mcp__demo__ping', 'read'])
-  assert.deepEqual(events, [['settings/document-updated', 'orchestrator', 1]])
+  verifyProjection(() => Config({}))
+  t.diagnostic('toolCatalog Config: real Schemastery assertions executed')
 })
 
 test('the plugin publishes the tool catalog at start and refreshes it on tools/change', async () => {
