@@ -5,16 +5,20 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { createCatalogPublisher, isVolatileRef } from '../lib/catalog.js'
 import { allowGuard } from '../lib/gate.js'
 
 /**
  * `lib/index.js` is the DSH plugin entry, and it imports three packages the host
- * supplies at runtime (this repo installs none of them). They play no part in the
- * `agent/created` hook under test, so stand-ins let the real `apply` run and the
- * real hook fire. The hook itself, `installGate` and `isDelegatedChild` are the
+ * supplies at runtime. Most assembly tests do not need those packages: stand-ins
+ * let the real `apply` run and the real hook fire. The hook itself, `installGate`
+ * and `isDelegatedChild` are the
  * production code; only the outer framework objects are fake.
  */
 const dataUrl = (source) => 'data:text/javascript,' + encodeURIComponent(source)
+// This entry uses the installed Schema peer so the catalog regression checks real defaults
+// and volatile references; the other assembly tests keep their framework stand-ins.
+const catalogSchemaEntry = new URL('../lib/index.js?catalog-schema', import.meta.url).href
 
 const STUBS = {
   '@deepseek-ai/schemastery': `
@@ -52,6 +56,9 @@ const STUBS = {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === '@deepseek-ai/schemastery' && context.parentURL === catalogSchemaEntry) {
+      return nextResolve(specifier, context)
+    }
     const stub = STUBS[specifier]
     if (stub !== undefined) return { url: dataUrl(stub), shortCircuit: true }
     return nextResolve(specifier, context)
@@ -134,7 +141,7 @@ function fakeCtx({
   const logs = { info: [], warn: [] }
   const emitted = []
   // The live tool catalog the plugin publishes, as a writable volatile reference.
-  let catalog = []
+  let catalog
   const catalogRef = {
     get: () => catalog,
     [Symbol.for('cosmokit.volatile.write')]: (next) => {
@@ -206,9 +213,9 @@ function fakeCtx({
     catalogNames,
     catalog: () => catalog,
     // The Loader commits a volatile field from the profile's raw value on every settings
-    // write, which for an unset key means the empty array. Tests replay that.
+    // write, which for an unset key means undefined. Tests replay that.
     resetCatalog: () => {
-      catalog = []
+      catalog = undefined
     },
   }
 }
@@ -1510,6 +1517,40 @@ test('the retry notice has its own source kind, so it cannot mask a supervision 
 
 // ---- Live tool catalog -----------------------------------------------------------------
 
+test('the real Config omits the unpublished catalog from settings base but exposes live value', async () => {
+  const { Config } = await import(catalogSchemaEntry)
+  const config = Config({})
+  assert.equal(Config.dict.toolCatalog.meta.default, undefined)
+  assert.equal(Config.dict.toolCatalog.meta.volatile, true)
+  assert.equal(isVolatileRef(config.toolCatalog), true)
+  assert.equal(config.toolCatalog.get(), undefined)
+
+  // Model only the host's flat settings/describe projection contract, not the settings
+  // service: plainConfig unwraps references and JSON omits undefined; projectForm's base
+  // is parsed from defaults, while value reads the live config. Schema parsing is real.
+  const plainConfig = (value) => JSON.parse(JSON.stringify(value, (_key, current) =>
+    isVolatileRef(current) ? current.get() : current))
+  const projectForm = () => ({ base: plainConfig(Config({})), value: plainConfig(config) })
+  const before = projectForm()
+  assert.equal(Object.hasOwn(before.base, 'toolCatalog'), false)
+  assert.equal(Object.hasOwn(before.value, 'toolCatalog'), false)
+
+  const events = []
+  const publisher = createCatalogPublisher({
+    ctx: { emit: (...event) => events.push(event) },
+    config,
+    collect: () => ['delegate', 'mcp__demo__ping', 'read'],
+  })
+  assert.equal(publisher.writable, true)
+  assert.equal(publisher.publish().changed, true)
+  assert.deepEqual(config.toolCatalog.get(), ['delegate', 'mcp__demo__ping', 'read'])
+  const after = projectForm()
+  assert.deepEqual(after.base, before.base)
+  assert.equal(Object.hasOwn(after.base, 'toolCatalog'), false)
+  assert.deepEqual(after.value.toolCatalog, ['delegate', 'mcp__demo__ping', 'read'])
+  assert.deepEqual(events, [['settings/document-updated', 'orchestrator', 1]])
+})
+
 test('the plugin publishes the tool catalog at start and refreshes it on tools/change', async () => {
   const harness = start({ catalogNames: ['read', 'delegate'] })
   const change = harness.handlers.get('tools/change')
@@ -1534,15 +1575,15 @@ test('the plugin publishes the tool catalog at start and refreshes it on tools/c
   assert.deepEqual(harness.emitted[1], ['settings/document-updated', 'orchestrator', 2])
 })
 
-test('the write that empties the published catalog repairs it in the same event', () => {
+test('the write that resets the published catalog to undefined repairs it in the same event', () => {
   // A volatile field is re-committed from the profile's raw value on every settings write,
-  // so a panel write lands with toolCatalog already empty. The write has announced
+  // so a panel write lands with toolCatalog already undefined. The write has announced
   // loader/volatile-update by then, so the repair rides that event: no timer, no polling.
   const harness = start({ catalogNames: ['read', 'delegate'] })
   assert.deepEqual(harness.catalog(), ['delegate', 'read'])
 
   harness.resetCatalog()
-  assert.deepEqual(harness.catalog(), [], 'the loader wiped the field')
+  assert.equal(harness.catalog(), undefined, 'the loader reset the field')
   harness.handlers.get('loader/volatile-update')()
   assert.deepEqual(harness.catalog(), ['delegate', 'read'], 'the catalog is back before the write returns')
 

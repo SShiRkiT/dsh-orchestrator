@@ -384,9 +384,21 @@ test('apply registers only the picker in input.right and keeps model catalog acc
     slots: { inject: (_n, cb) => cb(), register: (opts, comp) => regs.push({ opts, comp }) },
   }
   mod.apply(ctx)
-  assert.deepEqual(regs.map((r) => [r.opts.name, r.opts.id, r.opts.order]), [
-    ['conversation.input.right', 'orchestrator-route-picker', 11],
+  assert.deepEqual(regs.map((r) => [r.opts.name, r.opts.id, r.opts.order, r.opts.key, r.opts.locale]), [
+    ['conversation.input.right', 'orchestrator-route-picker', 11, undefined, 'orchestrator'],
+    ['plugins.bundle.config', undefined, undefined, '@sshirkit/dsh-orchestrator', 'orchestrator'],
+    ['plugins.row.config', undefined, undefined, '@sshirkit/dsh-orchestrator#orchestrator', 'orchestrator'],
   ])
+  assert.equal(regs[1].comp, regs[2].comp)
+  // No unscoped alias: the row slot is keyed by `<bundle>#<rowId>` only.
+  assert.equal(regs.filter((r) => r.opts.name === 'plugins.row.config').length, 1)
+  for (const index of [1, 2]) {
+    const injected = regs[index].opts.inject()
+    assert.deepEqual(Object.keys(injected), ['scopes', 'orch', 'loadCatalog', 'loadAgentPresets'])
+    assert.equal(injected.orch, injected.scopes.orch)
+    assert.equal(injected.sessionId, undefined)
+    assert.deepEqual(await injected.loadCatalog(), { ok: true, value: { groups: [] } })
+  }
   const props = regs[0].opts.inject('S1')
   assert.deepEqual(Object.keys(props.scopes), ['worker', 'orch'])
   assert.deepEqual([props.scopes.worker.ns, props.scopes.orch.ns], ['orchestrator', 'orchestrator'])
@@ -1038,7 +1050,9 @@ test('an absent or empty catalog keeps the shipped rows', () => {
   assert.deepEqual(plain(T.toolListOf({ toolCatalog: [] })), shipped)
   assert.deepEqual(plain(T.toolListOf({ toolCatalog: 'not-a-list' })), shipped)
   assert.deepEqual(plain(T.toolListOf({})), shipped)
+  assert.deepEqual(plain(T.toolListOf({ toolCatalog: undefined })), shipped)
   assert.deepEqual(plain(T.catalogOf({})), [])
+  assert.deepEqual(plain(T.catalogOf({ toolCatalog: undefined })), [])
   // Junk entries are dropped instead of rendering as empty rows.
   assert.deepEqual(plain(T.catalogOf({ toolCatalog: ['b', '', 7, 'a'] })), ['b', 'a'])
   assert.equal(T.CATALOG_KEY, 'toolCatalog')
@@ -1410,13 +1424,14 @@ function deferredSessionResult() {
 test('the slot mounts the strict session Remote before any call and releases it exactly once', async () => {
   const mounted = deferredSessionResult()
   const effects = []
-  let register, unmounted = 0
+  const registers = []
+  let unmounted = 0
   const calls = []
   const ctx = {
     effect: (setup) => effects.push(setup()),
     configForms: { get: () => fakeScope() },
     locale: { register() {} },
-    slots: { inject: (_name, callback) => callback(), register: (spec) => { register = spec } },
+    slots: { inject: (_name, callback) => callback(), register: (spec) => { registers.push(spec) } },
     remote: {
       $mount: (contribution) => {
         assert.equal(contribution.package, '@sshirkit/dsh-orchestrator')
@@ -1452,6 +1467,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
     },
   }
   mod.apply(ctx)
+  const register = registers.find((spec) => spec.name === 'conversation.input.right')
   const { sessionRemote, sessionId } = register.inject('S1')
   assert.equal(sessionId, 'S1')
   const response = sessionRemote.call('get', sessionId)
@@ -1639,7 +1655,8 @@ function strictSessionCordis(service, { fiberDisposal = Promise.resolve(), scope
   const activation = deferredSessionResult()
   const events = []
   const effects = []
-  let entry, dictionaries, bind, disposeScope
+  const entries = []
+  let dictionaries, bind, disposeScope
   let registered = false
   const ctx = {
     effect: (setup) => effects.push(setup()),
@@ -1647,7 +1664,7 @@ function strictSessionCordis(service, { fiberDisposal = Promise.resolve(), scope
     locale: { register: (_ns, translations) => { dictionaries = translations } },
     slots: {
       inject: (_name, callback) => callback(),
-      register: (spec, component) => { entry = { spec, component } },
+      register: (spec, component) => { entries.push({ spec, component }) },
     },
     get(name) {
       assert.equal(name, 'modelDirectories')
@@ -1699,6 +1716,7 @@ function strictSessionCordis(service, { fiberDisposal = Promise.resolve(), scope
     },
   }
   mod.apply(ctx)
+  const entry = entries.find((candidate) => candidate.spec.name === 'conversation.input.right')
   assert.equal(entry.spec.name, 'conversation.input.right')
   const props = entry.spec.inject('S1')
   return {
@@ -1807,10 +1825,14 @@ test('the session capsule uses the same switch and accessible labels in both loc
     ['zh', '仅当前会话', '继承全局默认；编辑将修改全局设置。'],
     ['en', 'Only for this session', 'Inherits global defaults; edits change the global settings.'],
   ]) {
+    T.resetDetailModeForTest()
     const panel = host.open(locale)
     const container = panel.sessionRow()
     assert.equal(container.type, 'div')
-    const [row, hint] = container.kids
+    // Minimal mode keeps the controls and the live loading state, and drops the description.
+    const [row, loading, note] = container.kids
+    assert.equal(loading.props.role, 'status')
+    assert.equal(note, null, 'minimal mode shows no static description')
     assert.equal(row.type, 'div')
     assert.equal(row.props.style.display, 'flex')
     assert.equal(row.props.style.alignItems, 'center')
@@ -1819,6 +1841,7 @@ test('the session capsule uses the same switch and accessible labels in both loc
     const [title, control, more] = row.kids
     assert.equal(title.type, 'span')
     assert.equal(title.kids[0], label)
+    assert.equal(title.kids[1], null, 'minimal mode shows no ? trigger')
     assert.notEqual(row.props.style.flexWrap, 'wrap', 'the More button stays on the first line')
     assert.equal(title.props.style.overflowWrap, 'anywhere')
     assert.equal(more.type, 'button')
@@ -1831,12 +1854,38 @@ test('the session capsule uses the same switch and accessible labels in both loc
     const switchView = mountSwitch(control.props)
     const rendered = switchView.view.tree
     assert.equal(rendered.type, 'label')
-    const expanded = { ...container, kids: [{ ...row, kids: [title, rendered] }, hint] }
-    assert.deepEqual(nodes(expanded).filter((node) => node.type === 'label'), [rendered])
+    const inlined = { ...container, kids: [{ ...row, kids: [title, rendered] }, loading, note] }
+    assert.deepEqual(nodes(inlined).filter((node) => node.type === 'label'), [rendered])
     assert.equal(panel.session().props['aria-label'], label)
     assert.equal(switchView.track().props.style.borderRadius, '999px')
     await settleSessionPanel()
-    assert.equal(panel.sessionRow().kids[1].kids[0], status)
+    assert.equal(panel.sessionRow().kids[1], null)
+
+    // Expanded mode brings the description back, one sentence per line.
+    T.setDetailMode('expanded')
+    const expandedHint = nodes(panel.sessionRow()).find((node) => node.type === T.FormattedHint)
+    assert.ok(expandedHint, 'expanded mode shows the description')
+    const formatted = mount(T.FormattedHint, expandedHint.props).tree
+    assert.equal(formatted.props['data-hint'], 'formatted')
+    const lines = nodes(formatted).filter((node) => node.props?.['data-hint-sentence'] !== undefined)
+      .map((line) => line.kids[0])
+    assert.deepEqual(plain(lines), plain(T.splitHintSentences(status)))
+    assert.equal(lines.join('').replace(/\s+/g, ''), status.replace(/\s+/g, ''))
+    assert.deepEqual(nodes(formatted).filter((node) => node.props?.['data-hint-sentence'] !== undefined)
+      .map((line) => line.props['data-hint-sentence']), ['lead', 'detail'])
+
+    // Tooltip mode replaces the block with a single `?` beside the title.
+    T.setDetailMode('tooltip')
+    assert.equal(nodes(panel.sessionRow()).some((node) => node.type === T.FormattedHint), false)
+    const tooltipNode = nodes(panel.sessionRow()).find((node) => node.type === T.HintTooltip)
+    assert.ok(tooltipNode, 'tooltip mode renders the trigger component')
+    const tooltip = mount(T.HintTooltip, tooltipNode.props)
+    const trigger = nodes(tooltip.tree).find((node) => node.props?.['data-hint-trigger'] === 'true')
+    assert.equal(trigger.type, 'button')
+    assert.equal(trigger.kids[0], '?')
+    assert.equal(trigger.props['aria-label'], label)
+    tooltip.unmount()
+    T.resetDetailModeForTest()
     panel.close()
   }
 })
@@ -2232,6 +2281,7 @@ test('late reads and writes cannot overwrite the new session loading, state or e
 })
 
 test('the main body portal keeps dispatch fields left and orders the right column by scope, heading and list', (t) => {
+  T.resetDetailModeForTest()
   const panel = mountAllowed(fakeScope())
   t.after(panel.view.unmount)
   const portal = nodes(panel.picker.tree).find((node) => node.type === 'portal')
@@ -2252,8 +2302,12 @@ test('the main body portal keeps dispatch fields left and orders the right colum
   assert.ok(left.kids.indexOf(routes[0]) < left.kids.indexOf(section))
   assert.ok(left.kids.indexOf(section) < left.kids.indexOf(supervise))
   assert.equal(left.kids.filter((node) => node?.props?.role === 'separator').length, 3)
-  assert.equal(left.kids.at(-2)?.props?.role, 'separator')
-  assert.equal(left.kids.at(-1)?.kids?.[0], 'route.note')
+  // The bottom of the left column: separator, the mode-dependent note, then the shared toggle.
+  assert.equal(left.kids.at(-3)?.props?.role, 'separator')
+  assert.equal(left.kids.at(-2), null, 'minimal mode drops the routing note')
+  assert.equal(left.kids.at(-1).type, T.DetailModeToggle)
+  // The same note reaches the worker row, where tooltip mode floats it beside the title.
+  assert.equal(routes[0].props.hint, 'route.note')
   assert.equal(supervise.type, 'div')
   // Two fixed tracks, not `auto-fit`: at the 500px left column `auto-fit` wrapped the pair
   // onto two rows, and a wrapping field pair reads as two unrelated settings.
@@ -3216,9 +3270,11 @@ test('a shared list ref retains the latest model list when another row unmounts'
 test('catalogFor keeps the last non-empty catalog, because an empty read is a write in flight', () => {
   assert.deepEqual(plain(T.catalogFor({ toolCatalog: ['a', 'b'] }, ['stale'])), ['a', 'b'])
   // The Loader commits the profile's raw value on every settings write; for an unset key
-  // that is [], and a real catalog is never empty.
+  // that is undefined (or [] on an older host), and a real catalog is never empty.
   assert.deepEqual(plain(T.catalogFor({ toolCatalog: [] }, ['kept'])), ['kept'])
+  assert.deepEqual(plain(T.catalogFor({ toolCatalog: undefined }, ['kept'])), ['kept'])
   assert.deepEqual(plain(T.catalogFor({}, ['kept'])), ['kept'])
+  assert.deepEqual(plain(T.catalogFor({ toolCatalog: undefined }, undefined)), [])
   assert.deepEqual(plain(T.catalogFor({}, undefined)), [])
   // A remembered catalog never leaks into toolListOf on its own.
   assert.deepEqual(plain(T.toolListOf({ toolCatalog: [] }, ['mcp__demo__ping'])).slice(-1), ['mcp__demo__ping'])
@@ -3231,9 +3287,11 @@ test('a catalog that reads empty mid-write does not collapse the panel to the sh
   assert.ok(names().includes('mcp__demo__ping'))
 
   // The host's own settings write empties the field for an instant; the rows must survive it.
-  scope.externalSet({ toolCatalog: [] })
-  assert.ok(names().includes('mcp__demo__ping'))
-  assert.ok(names().includes('delegate'))
+  for (const toolCatalog of [[], undefined]) {
+    scope.externalSet({ toolCatalog })
+    assert.ok(names().includes('mcp__demo__ping'))
+    assert.ok(names().includes('delegate'))
+  }
 
   // A genuinely different catalog still replaces the remembered one.
   scope.externalSet({ toolCatalog: ['ops_new'] })
@@ -3652,7 +3710,7 @@ test('missing modelDirectories reloads on each open and ignores late responses w
 })
 
 function mountPickerFromCordis({ directory, loadCatalog }) {
-  let entry
+  const entries = []
   const config = fakeScope()
   mod.apply({
     effect: (fn) => fn(),
@@ -3661,7 +3719,7 @@ function mountPickerFromCordis({ directory, loadCatalog }) {
     remote: { session: { modelCatalog: loadCatalog } },
     slots: {
       inject: (_name, callback) => callback(),
-      register: (options, component) => { entry = { options, component } },
+      register: (options, component) => { entries.push({ options, component }) },
     },
     get(name) {
       assert.equal(name, 'modelDirectories')
@@ -3671,6 +3729,7 @@ function mountPickerFromCordis({ directory, loadCatalog }) {
       throw new Error('cannot get property "modelDirectories" without inject')
     },
   })
+  const entry = entries.find((candidate) => candidate.options.name === 'conversation.input.right')
   assert.equal(entry.options.name, 'conversation.input.right')
   const view = mount(entry.component, { t, ...entry.options.inject('S1') })
   const open = () => nodes(view.tree).find((node) => node.type === 'button').props.onClick()
@@ -4223,6 +4282,384 @@ test('an incomplete row without a model marks the model line in the error colour
   assert.equal(scenarioLine.props.style.color, 'var(--dsw-alias-label-tertiary, inherit)')
 })
 
+test('the plugin page mounts through the registered slot with global scopes and no session', () => {
+  const regs = []
+  mod.apply({
+    effect: (fn) => fn(),
+    locale: { register() {} },
+    configForms: { get: () => fakeScope() },
+    remote: { session: { modelCatalog: async () => ({ ok: true, value: { groups: modelGroups('rpc') } }) } },
+    slots: { inject: (_n, cb) => cb(), register: (opts, comp) => regs.push({ opts, comp }) },
+  })
+  for (const name of ['plugins.bundle.config', 'plugins.row.config']) {
+    const reg = regs.find((r) => r.opts.name === name)
+    const injected = reg.opts.inject()
+    const slot = reg.comp({ t, ...injected, view: 'page' })
+    assert.equal(slot.type, T.PluginSettingsPage)
+    const view = mount(slot.type, slot.props)
+    const root = nodes(view.tree).find((node) => node.props?.['data-panel'] === 'orchestrator-plugin-settings')
+    assert.ok(root, name)
+    assert.equal(root.props['data-scope'], 'global')
+    assert.equal(nodes(view.tree).some((node) => node.props?.sessionRemote !== undefined), false)
+    view.unmount()
+  }
+})
+
+// ---- Plugin detail page --------------------------------------------------------------------
+// The page mounts through the registered slot component exactly as the host does: inject()
+// supplies the two global scopes and the two loaders, and no session id ever reaches it.
+
+const flushPage = () => new Promise((resolve) => setImmediate(resolve))
+
+function mountPluginPage({
+  worker = fakeScope(),
+  orch = fakeScope(),
+  loadCatalog = async () => ({ ok: true, value: { groups: modelGroups('rpc') } }),
+  loadAgentPresets = async () => ({ ok: true, value: { presets: [{ id: 'reviewer', name: 'Reviewer' }] } }),
+} = {}) {
+  const scopes = { worker, orch }
+  const view = mount(T.PluginSettingsPage, { t, scopes, orch, loadCatalog, loadAgentPresets })
+  return {
+    view,
+    scopes,
+    worker,
+    orch,
+    all: () => nodes(view.tree),
+    root: () => nodes(view.tree).find((node) => node.props?.['data-panel'] === 'orchestrator-plugin-settings'),
+    row: () => nodes(view.tree).find((node) => node.type === T.RouteRow),
+    section: () => nodes(view.tree).find((node) => node.type === T.ScenarioRoutingSection),
+    tools: () => nodes(view.tree).find((node) => node.type === T.PluginAllowedToolsPanel),
+    switchFor: (field) => nodes(view.tree).find((node) => node.props?.field === field),
+    unmount: () => view.unmount(),
+  }
+}
+
+// The page hands its own components to the host as elements; rendering the ones that can hold a
+// control of their own shows every switch the user can actually reach on this surface.
+const PAGE_COMPONENTS = [
+  T.PluginPageCard, T.SettingSwitch, T.EnableSwitch, T.ScenarioRoutingSection,
+  T.PluginAllowedToolsPanel, T.SuperviseIntervalField, T.SuperviseCountField, T.RouteRow,
+]
+
+function expandedNodes(tree, out = [], seen = new Set()) {
+  for (const node of nodes(tree)) {
+    out.push(node)
+    if (typeof node.type !== 'function' || !PAGE_COMPONENTS.includes(node.type) || seen.has(node)) continue
+    seen.add(node)
+    let child
+    try {
+      child = mount(node.type, node.props)
+    } catch {
+      continue
+    }
+    expandedNodes(child.tree, out, seen)
+    child.unmount()
+  }
+  return out
+}
+
+const HIDDEN_GLOBAL_FIELDS = [
+  'allowAgentTeam', 'superviseEnabled', 'superviseNotifyOnNoProgress', 'restoreTodoOnSupervision',
+]
+
+const styleValues = (list) => {
+  const values = []
+  for (const node of list) {
+    const style = node.props?.style
+    if (style === null || typeof style !== 'object') continue
+    for (const value of Object.values(style)) if (typeof value === 'string') values.push(value)
+  }
+  return values
+}
+
+test('the slot answers the summary view with a localized one-liner and otherwise renders the page', () => {
+  const props = { t, scopes: { worker: fakeScope(), orch: fakeScope() }, orch: fakeScope() }
+  assert.equal(T.PluginSettingsSlot({ ...props, view: 'summary' }), 'pluginPage.summary')
+  const page = T.PluginSettingsSlot({ ...props })
+  assert.equal(page.type, T.PluginSettingsPage)
+  assert.equal(T.PluginSettingsSlot({ ...props, view: 'page' }).type, T.PluginSettingsPage)
+  for (const dictionary of [T.zh, T.en]) {
+    for (const key of Object.keys(dictionary).filter((name) => name.startsWith('pluginPage.'))) {
+      assert.ok(dictionary[key].trim(), key)
+    }
+  }
+  assert.notEqual(T.zh['pluginPage.summary'], T.en['pluginPage.summary'])
+  const zhKeys = Object.keys(T.zh).filter((key) => key.startsWith('pluginPage.')).sort()
+  assert.deepEqual(zhKeys, Object.keys(T.en).filter((key) => key.startsWith('pluginPage.')).sort())
+})
+
+test('the plugin page lays out six cards with the four advanced switches inline and no session control', () => {
+  const page = mountPluginPage()
+  const root = page.root()
+  assert.equal(root.props['data-scope'], 'global')
+  assert.equal(root.props.className, 'dsh-orch-page')
+  assert.deepEqual(page.all().filter((node) => node.type === T.PluginPageCard).map((node) => node.props.section),
+    ['master', 'worker', 'scenario', 'supervise', 'advanced', 'allowed-tools'])
+
+  const deep = expandedNodes(page.view.tree)
+  assert.deepEqual(deep.filter((node) => node.props?.['data-setting'] !== undefined)
+    .map((node) => node.props['data-setting']), [
+    'enabled', 'scenarioRoutingEnabled',
+    'worktreeIsolationEnabled', 'delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
+  ])
+  // The four backend-owned fields never get a control of their own anywhere on this surface.
+  for (const hidden of HIDDEN_GLOBAL_FIELDS) {
+    assert.equal(deep.some((node) => node.props?.['data-setting'] === hidden), false, hidden)
+    assert.equal(deep.some((node) => node.props?.field === hidden), false, hidden)
+    assert.equal(deep.some((node) => node.props?.section === hidden), false, hidden)
+    assert.equal(deep.some((node) => node.props?.key === hidden), false, hidden)
+  }
+  // No session switch, no secondary dialog, no conversation-only column.
+  assert.equal(deep.some((node) => node.props?.['data-scope'] === 'session-tools'), false)
+  assert.equal(deep.some((node) => node.props?.['data-action'] === 'more-settings'), false)
+  assert.equal(deep.some((node) => node.type === T.MoreSettingsPanel), false)
+  assert.equal(deep.some((node) => node.type === T.AllowedToolsPanel), false)
+  assert.equal(deep.some((node) => node.props?.sessionRemote !== undefined), false)
+  assert.equal(page.all().some((node) => node.type === T.PluginAllowedToolsPanel), true)
+  // The advanced switches sit inline on the page instead of behind the panel's "more" dialog.
+  const advanced = page.all().find((node) => node.props?.['data-section'] === 'advanced-switches')
+  assert.equal(advanced.props.className, 'dsh-orch-page-switches')
+  assert.deepEqual(nodes(advanced).filter((node) => node.type === T.SettingSwitch).map((node) => node.props.field),
+    plain(T.moreFields.map(([field]) => field)))
+  for (const [, prefix] of T.moreFields) {
+    assert.ok(T.zh[prefix + '.label'].trim())
+    assert.ok(T.zh[prefix + '.hint'].trim())
+    assert.ok(T.en[prefix + '.label'].trim())
+    assert.ok(T.en[prefix + '.hint'].trim())
+  }
+  page.unmount()
+})
+
+test('the plugin page loads the model catalog and the agent presets without a session id', async () => {
+  let catalogCalls = 0
+  let presetCalls = 0
+  const page = mountPluginPage({
+    loadCatalog: async () => { catalogCalls += 1; return { ok: true, value: { groups: modelGroups('rpc') } } },
+    loadAgentPresets: async () => {
+      presetCalls += 1
+      return { ok: true, value: { presets: [{ id: 'reviewer', name: 'Reviewer' }] } }
+    },
+  })
+  await flushPage()
+  await flushPage()
+  // Both loaders run exactly once, and only after the page committed its first effects.
+  assert.equal(catalogCalls, 1)
+  assert.equal(presetCalls, 1)
+  const row = page.row()
+  assert.deepEqual(plain(row.props.groups), plain(modelGroups('rpc')))
+  assert.deepEqual(plain(row.props.agentPresets), plain([{ id: 'reviewer', isDefault: false, name: 'Reviewer' }]))
+  assert.equal(row.props.disabled, false)
+  // A stored preset still renders before the roster lands, and stays after it does.
+  assert.equal(page.all().some((node) => node.props?.sessionId !== undefined), false)
+  page.unmount()
+})
+
+test('the plugin page degrades visibly when the catalog or the preset roster fails', async () => {
+  const page = mountPluginPage({
+    loadCatalog: async () => ({ ok: false }),
+    loadAgentPresets: async () => { throw new Error('preset service down') },
+  })
+  await flushPage()
+  await flushPage()
+  const all = page.all()
+  assert.ok(all.some((node) => node.props?.role === 'alert' && node.kids?.includes('route.catalogFailed')))
+  assert.ok(all.some((node) => node.props?.role === 'status' && node.kids?.includes('pluginPage.presetsFailed')))
+  // The page still renders its row and its tools block on a degraded catalog.
+  assert.ok(page.row())
+  assert.ok(page.tools())
+  assert.deepEqual(plain(page.row().props.agentPresets), [])
+  page.unmount()
+})
+
+test('the fifteen global fields write through the global scopes only', async () => {
+  const worker = fakeScope()
+  const orch = fakeScope()
+  const page = mountPluginPage({ worker, orch })
+  await flushPage()
+
+  // 1. master switch
+  await page.switchFor('enabled').props.onChange(true)
+  assert.equal(orch.getSnapshot().value.enabled, true)
+
+  // 2-4. worker provider, model and reasoning effort
+  await page.row().props.onChange({ provider: 'provider', model: 'rpc', effort: 'high' })
+  assert.deepEqual(plain(T.routeOf(T.WORKER.fields, worker.getSnapshot().value)),
+    { provider: 'provider', model: 'rpc', effort: 'high' })
+
+  // 5. worker agent preset
+  await page.row().props.onAgentPresetChange('reviewer')
+  assert.equal(orch.getSnapshot().value.workerAgentPreset, 'reviewer')
+
+  // 6-7. scenario routing switch and its entries, seeded from the worker route
+  await page.section().props.routing.toggle(true)
+  assert.equal(orch.getSnapshot().value.scenarioRoutingEnabled, true)
+  assert.deepEqual(plain(orch.getSnapshot().value.scenarioRoutingEntries), [
+    { scenario: 'scenarioRouting.preset.batch', provider: 'provider', model: 'rpc', reasoningEffort: 'high' },
+  ])
+
+  // 8. supervision interval
+  const interval = mountPickerChild(page.view, (node) => node.type === T.SuperviseIntervalField)
+  const intervalInput = () => nodes(interval.tree).find((node) => node.type === 'input')
+  intervalInput().props.onChange({ target: { value: '900' } })
+  await nodes(interval.tree).find((node) => node.type === 'input').props.onBlur()
+  assert.equal(orch.getSnapshot().value.superviseIntervalSeconds, 900)
+
+  // 9-10. patrol notice count and the unlimited switch
+  const count = mountPickerChild(page.view, (node) => node.type === T.SuperviseCountField)
+  const countInput = () => nodes(count.tree).find((node) => node.type === 'input')
+  countInput().props.onChange({ target: { value: '7' } })
+  await nodes(count.tree).find((node) => node.type === 'input').props.onBlur()
+  assert.equal(orch.getSnapshot().value.superviseMaxNoticesPerChild, 7)
+  await nodes(count.tree).find((node) => node.type === T.EnableSwitch).props.onChange(true)
+  assert.equal(orch.getSnapshot().value.superviseUnlimited, true)
+  assert.equal(nodes(count.tree).find((node) => node.type === 'input').props.disabled, true)
+  interval.unmount()
+  count.unmount()
+
+  // 11-14. the four advanced switches, inline
+  for (const [field] of T.moreFields) {
+    await page.switchFor(field).props.onChange(true)
+    assert.equal(orch.getSnapshot().value[field], true, field)
+  }
+
+  // 15. allowed tools, then back to the shipped list
+  await page.tools().props.saveTools(['delegate'])
+  assert.deepEqual(plain(orch.calls.at(-1).ops), [{ op: 'set', path: ['allowedTools'], value: ['delegate'] }])
+  await page.tools().props.resetTools()
+  assert.deepEqual(plain(orch.calls.at(-1).ops), [{ op: 'unset', path: ['allowedTools'] }])
+
+  // Every write landed on the two global scopes; no session Remote exists on this surface.
+  assert.ok(worker.calls.length > 0)
+  assert.ok(orch.calls.length > 0)
+  assert.equal(page.all().some((node) => node.props?.sessionRemote !== undefined), false)
+  page.unmount()
+})
+
+test('the plugin page reads the same global state the conversation panel reads', async () => {
+  const worker = fakeScope({ initial: { workerProvider: 'provider', workerModel: 'rpc', workerReasoningEffort: 'high' } })
+  const orch = fakeScope({
+    initial: {
+      enabled: true, readOnlyEnabled: true, worktreeIsolationEnabled: false, allowedTools: ['delegate'],
+    },
+  })
+  const page = mountPluginPage({ worker, orch })
+  await flushPage()
+  const route = plain(page.row().props.route)
+  assert.deepEqual(route, { provider: 'provider', model: 'rpc', effort: 'high' })
+  assert.equal(page.switchFor('enabled').props.checked, true)
+  assert.equal(page.switchFor('readOnlyEnabled').props.checked, true)
+  assert.equal(page.switchFor('worktreeIsolationEnabled').props.checked, false)
+  assert.equal(page.switchFor('delegateInheritContextEnabled').props.checked, false)
+
+  const picker = mountPicker({ scopes: { worker, orch }, sessionId: undefined })
+  picker.open()
+  const pickerRow = nodes(picker.view.tree).find((node) => node.type === T.RouteRow)
+  assert.deepEqual(plain(pickerRow.props.route), route)
+  // The panel keeps the advanced switches behind its dialog; the page shows them inline.
+  const panelFields = nodes(picker.view.tree).map((node) => node.props?.field)
+  for (const [field] of T.moreFields) assert.equal(panelFields.includes(field), false, field)
+  picker.view.unmount()
+  page.unmount()
+})
+
+test('the plugin allowed-tools block searches, counts and keeps the read-only Team rows greyed out', async () => {
+  // The host publishes its live tool catalog on the config; the Team tools only exist there.
+  const orch = fakeScope({
+    initial: { allowedTools: ['delegate'], allowAgentTeam: false, toolCatalog: [...T.NATIVE_TEAM_TOOLS] },
+  })
+  const page = mountPluginPage({ orch })
+  await flushPage()
+  const panel = mountPickerChild(page.view, (node) => node.type === T.PluginAllowedToolsPanel)
+  const countText = () => nodes(panel.tree).find((node) => node.props?.['data-tools-count'] === 'true').kids[0]
+  assert.equal(countText(), T.fillTemplate('pluginPage.toolsCount',
+    { allowed: 1, visible: 13, total: 13 }))
+  const search = nodes(panel.tree).find((node) => node.props?.['data-search'] === 'plugin-allowed-tools')
+  assert.equal(search.props.type, 'search')
+  search.props.onChange({ target: { value: 'deleg' } })
+  const rows = () => nodes(panel.tree).filter((node) => node.props?.['data-tool'] !== undefined)
+  assert.ok(rows().length >= 1)
+  assert.ok(rows().every((node) => node.props['data-tool'].includes('deleg')))
+  assert.equal(countText(), T.fillTemplate('pluginPage.toolsFiltered',
+    { allowed: 1, visible: rows().length, total: 13 }))
+  // Clearing the query brings the whole catalog back.
+  search.props.onChange({ target: { value: '' } })
+  assert.equal(rows().length, 13)
+  assert.equal(countText(), T.fillTemplate('pluginPage.toolsCount', { allowed: 1, visible: 13, total: 13 }))
+  // Team tools stay visible but unwritable while the backend switch is off.
+  const teamRow = nodes(panel.tree).find((node) => T.NATIVE_TEAM_TOOLS.includes(node.props?.['data-tool']))
+  assert.ok(teamRow)
+  assert.equal(nodes(teamRow).find((node) => node.type === 'input').props.disabled, true)
+  // The block carries no session switch and no secondary dialog trigger.
+  assert.equal(nodes(panel.tree).some((node) => node.props?.['data-action'] === 'more-settings'), false)
+  assert.equal(nodes(panel.tree).some((node) => node.props?.['data-scope'] === 'session-tools'), false)
+  panel.unmount()
+  page.unmount()
+})
+
+test('the plugin page stylesheet stays responsive, GPU-only and reduced-motion aware', () => {
+  assert.match(T.PLUGIN_PAGE_CSS, /max-width: 960px/)
+  assert.match(T.PLUGIN_PAGE_CSS, /margin: 0 auto/)
+  assert.match(T.PLUGIN_PAGE_CSS, /@media \(max-width: 720px\)/)
+  assert.match(T.PLUGIN_PAGE_CSS, /@media \(prefers-reduced-motion: reduce\)/)
+  assert.match(T.PLUGIN_PAGE_CSS, /minmax\(0, 1fr\)/)
+  assert.match(T.PLUGIN_PAGE_CSS, /repeat\(auto-fill, minmax\(min\(220px, 100%\), 1fr\)\)/)
+  const transitions = [...T.PLUGIN_PAGE_CSS.matchAll(/transition:\s*([^;]+);/g)].map((match) => match[1])
+  assert.ok(transitions.length > 0)
+  for (const declaration of transitions) {
+    if (declaration.includes('none')) continue
+    assert.doesNotMatch(declaration, /\b(width|height|top|left|right|bottom|margin|padding|border|background|all)\b/)
+    assert.match(declaration, /\b(transform|opacity)\b/)
+  }
+  assert.equal(T.PLUGIN_PAGE_STYLE_ID, 'dsh-orchestrator-plugin-page')
+  // A card holds live controls and anchors the row's fixed dropdown, so it must never move:
+  // no hover/active transform rule may come back.
+  assert.doesNotMatch(T.PLUGIN_PAGE_CSS, /:hover/)
+  assert.doesNotMatch(T.PLUGIN_PAGE_CSS, /:active/)
+  assert.doesNotMatch(T.PLUGIN_PAGE_CSS, /translateY|scale\(/)
+  assert.match(T.PLUGIN_PAGE_CSS, /\.dsh-orch-page-card \{ transition: opacity 160ms/)
+})
+
+test('the worker card titles the row once, and the row keeps its accessible labels', () => {
+  const page = mountPluginPage()
+  const row = page.row()
+  assert.equal(row.props.hideLabel, true)
+  assert.equal(row.props.label, 'route.worker')
+  // The card heading is the only visible title; the row's own heading is suppressed.
+  const card = page.all().find((node) => node.type === T.PluginPageCard && node.props.section === 'worker')
+  assert.equal(card.props.title, 'pluginPage.section.worker')
+  const rendered = mountPickerChild(page.view, (node) => node.type === T.RouteRow)
+  assert.equal(nodes(rendered.tree).some((node) => node.kids?.[0] === 'route.worker' &&
+    node.props?.style?.fontWeight === 600), false)
+  // Hiding the visible title must not strip the row's accessible names.
+  const labelled = nodes(rendered.tree).filter((node) => typeof node.props?.['aria-label'] === 'string')
+  assert.ok(labelled.some((node) => node.props['aria-label'] === 'route.worker'))
+  assert.ok(labelled.some((node) => node.props['aria-label'] === 'route.worker · route.effort'))
+  const preset = nodes(rendered.tree).find((node) => node.props?.dataField === 'worker-agent-preset')
+  assert.equal(preset.props.ariaLabel, 'route.worker · route.presetLabel')
+  // A fork conflict still shows its warning even though the title is suppressed.
+  const forked = mount(T.RouteRow, { ...row.props, forkConflict: true })
+  assert.ok(nodes(forked.tree).some((node) => node.props?.['data-notice'] === 'worker-preset-fork'))
+  assert.equal(nodes(forked.tree).some((node) => node.kids?.[0] === 'route.worker'), false)
+  forked.unmount()
+  rendered.unmount()
+  page.unmount()
+})
+
+test('the plugin page keeps every colour on host tokens and never sets its own width', async () => {
+  const page = mountPluginPage()
+  await flushPage()
+  assert.equal(page.root().props.style, undefined)
+  const tools = mountPickerChild(page.view, (node) => node.type === T.PluginAllowedToolsPanel)
+  const values = [...styleValues(page.all()), ...styleValues(nodes(tools.tree))]
+  assert.ok(values.some((value) => value.includes('--dsw-alias-')))
+  for (const value of values) {
+    if (!/#[0-9a-fA-F]{3,8}\b/.test(value)) continue
+    assert.match(value, /--dsw-alias-/, value)
+  }
+  tools.unmount()
+  page.unmount()
+})
+
 test('motion styles only animate GPU-friendly transform/opacity and respect prefers-reduced-motion', () => {
   assert.match(T.MOTION_CSS, /@media \(prefers-reduced-motion: reduce\)/)
   assert.match(T.MOTION_CSS, /animation: none !important/)
@@ -4234,4 +4671,233 @@ test('motion styles only animate GPU-friendly transform/opacity and respect pref
     assert.doesNotMatch(decl, /\b(width|height|top|left|right|bottom|margin|padding|border|background|all)\b/)
     assert.match(decl, /\b(transform|opacity)\b/)
   }
+})
+
+// ---- Detail description modes: minimal / tooltip / expanded ------------------------------
+
+test('splitHintSentences keeps abbreviations, quoted runs and numeric ranges inside one sentence', () => {
+  assert.deepEqual(plain(T.splitHintSentences('第一句。第二句；')), ['第一句。', '第二句；'])
+  assert.deepEqual(plain(T.splitHintSentences('Git 仓库中的写任务默认使用独立 Worktree。非 Git 工作区使用写租约。')), [
+    'Git 仓库中的写任务默认使用独立 Worktree。',
+    '非 Git 工作区使用写租约。',
+  ])
+  // An English abbreviation and a decimal number never end a sentence.
+  assert.deepEqual(plain(T.splitHintSentences('Use e.g. the default model. Then delegate.')), [
+    'Use e.g. the default model.',
+    'Then delegate.',
+  ])
+  assert.deepEqual(plain(T.splitHintSentences('Version 1.5 is fine. Next one.')), ['Version 1.5 is fine.', 'Next one.'])
+  assert.deepEqual(plain(T.splitHintSentences('Dr. Smith approves. Next.')), ['Dr. Smith approves.', 'Next.'])
+  // A semicolon inside quotes stays inside its sentence.
+  assert.deepEqual(plain(T.splitHintSentences('isolation: "shared; queued" 时排队；其余按条目隔离。')), [
+    'isolation: "shared; queued" 时排队；',
+    '其余按条目隔离。',
+  ])
+  // A numeric range keeps its own dash, and the sentence still splits on the full stop.
+  assert.deepEqual(plain(T.splitHintSentences('范围 10–86400 秒；巡检 0–20 次。')), ['范围 10–86400 秒；', '巡检 0–20 次。'])
+  assert.deepEqual(plain(T.splitHintSentences('no trailing punctuation')), ['no trailing punctuation'])
+  assert.deepEqual(plain(T.splitHintSentences('')), [])
+  assert.deepEqual(plain(T.splitHintSentences(null)), [])
+})
+
+test('the default minimal mode shows the control but no trigger and no standing description', (test) => {
+  T.resetDetailModeForTest()
+  test.after(() => T.resetDetailModeForTest())
+  assert.equal(T.DETAIL_MODE_DEFAULT, 'minimal')
+  const view = mount(T.SettingSwitch, {
+    field: 'worktreeIsolationEnabled', checked: false, disabled: false, onChange: () => {},
+    label: 'route.worktreeIsolation', hint: '第一句。第二句。',
+  })
+  const tree = nodes(view.tree)
+  assert.ok(tree.some((node) => node.type === T.EnableSwitch), 'the switch itself stays')
+  assert.equal(tree.some((node) => node.type === T.HintTooltip), false)
+  assert.equal(tree.some((node) => node.type === T.FormattedHint), false)
+  assert.equal(tree.some((node) => node.kids?.includes('?')), false)
+  assert.equal(tree.some((node) => node.kids?.includes('第一句。')), false)
+  // An unknown mode falls back to the default instead of rendering an empty mode.
+  T.resetDetailModeForTest('nonsense')
+  assert.equal(nodes(view.tree).some((node) => node.type === T.HintTooltip), false)
+  view.unmount()
+})
+
+test('the tooltip mode opens a portalled bubble on hover and focus and never closes its panel', (test) => {
+  T.resetDetailModeForTest('tooltip')
+  test.after(() => T.resetDetailModeForTest())
+  const view = mount(T.HintTooltip, { text: '第一句。第二句。', label: 'route.worker' })
+  const trigger = () => nodes(view.tree).find((node) => node.props?.['data-hint-trigger'] === 'true')
+  const bubble = () => nodes(view.tree).find((node) => node.props?.['data-tooltip'] === T.HINT_TOOLTIP_ATTR)
+  assert.equal(trigger().kids[0], '?')
+  assert.equal(trigger().props['aria-label'], 'route.worker')
+  assert.equal(bubble(), undefined)
+
+  trigger().props.onMouseEnter()
+  assert.equal(bubble().props.role, 'tooltip')
+  assert.equal(bubble().props.style.zIndex, 1140)
+  assert.equal(bubble().props.style.maxWidth, T.HINT_TOOLTIP_MAX_WIDTH + 'px')
+  assert.ok(nodes(view.tree).some((node) => node.type === T.FormattedHint), 'the bubble reuses the formatter')
+  const portal = nodes(view.tree).find((node) => node.type === 'portal')
+  assert.equal(portal.props.target, fakeDocument.body)
+  assert.equal(trigger().props['aria-describedby'], bubble().props.id)
+
+  // Escape closes the bubble itself.
+  fakeDocument.listeners.filter(({ type }) => type === 'keydown').at(-1).fn({
+    key: 'Escape', preventDefault() {}, stopPropagation() {},
+  })
+  assert.equal(bubble(), undefined)
+
+  // Focus opens it again, and moving into the bubble cancels the close grace period.
+  trigger().props.onFocus()
+  assert.ok(bubble())
+  trigger().props.onMouseLeave({ relatedTarget: null })
+  const pending = timers[timers.length - 1]
+  assert.equal(pending.ms, T.HINT_CLOSE_GRACE_MS)
+  assert.ok(bubble(), 'the bubble stays open during the grace period')
+  bubble().props.onMouseEnter()
+  assert.equal(pending.cancelled, true)
+  assert.ok(bubble())
+  view.unmount()
+
+  // A pointer press inside the portalled bubble is not an outside press for the panel.
+  const picker = mountPicker({ sessionId: undefined })
+  test.after(picker.view.unmount)
+  picker.open()
+  const panel = () => nodes(picker.view.tree).find((node) => node.props?.['data-panel'] === 'orchestrator-settings')
+  assert.ok(panel())
+  pointerDown({ closest: (selector) => (selector === '[data-tooltip="detail-hint"]' ? {} : null) })
+  assert.ok(panel(), 'a press on the hint bubble keeps the panel open')
+  pointerDown({})
+  assert.equal(panel(), undefined)
+})
+
+test('the expanded mode drops the trigger and prints one sentence per line', (test) => {
+  T.resetDetailModeForTest('expanded')
+  test.after(() => T.resetDetailModeForTest())
+  const view = mount(T.SettingSwitch, {
+    field: 'worktreeIsolationEnabled', checked: false, disabled: false, onChange: () => {},
+    label: 'route.worktreeIsolation', hint: '第一句。第二句。',
+  })
+  const tree = nodes(view.tree)
+  assert.equal(tree.some((node) => node.type === T.HintTooltip), false)
+  assert.equal(tree.some((node) => node.kids?.includes('?')), false)
+  const hint = tree.find((node) => node.type === T.FormattedHint)
+  assert.ok(hint, 'the description stays on the page')
+  const box = mount(T.FormattedHint, hint.props).tree
+  assert.equal(box.props['data-hint'], 'formatted')
+  assert.equal(box.props.style.lineHeight, 1.48)
+  assert.equal(box.props.style.gap, '4px')
+  const lines = box.kids[0]
+  assert.deepEqual(plain(lines.map((line) => line.kids[0])), ['第一句。', '第二句。'])
+  assert.deepEqual(plain(lines.map((line) => line.props['data-hint-sentence'])), ['lead', 'detail'])
+  assert.match(lines[0].props.style.color, /--dsw-alias-label-secondary/)
+  assert.match(lines[1].props.style.color, /--dsw-alias-label-tertiary/)
+  view.unmount()
+})
+
+test('one detail switch moves the conversation panel and the plugin page together and persists the choice', (test) => {
+  const stored = new Map()
+  const saved = clientRuntime.localStorage
+  clientRuntime.localStorage = {
+    getItem: (key) => (stored.has(key) ? stored.get(key) : null),
+    setItem: (key, value) => { stored.set(key, String(value)) },
+    removeItem: (key) => { stored.delete(key) },
+  }
+  test.after(() => {
+    if (saved === undefined) delete clientRuntime.localStorage
+    else clientRuntime.localStorage = saved
+    T.resetDetailModeForTest()
+  })
+  T.resetDetailModeForTest()
+
+  const conversation = mount(T.SettingSwitch, {
+    field: 'worktreeIsolationEnabled', checked: false, disabled: false, onChange: () => {},
+    label: 'route.worktreeIsolation', hint: '第一句。第二句。',
+  })
+  const page = mount(T.PluginPageCard, {
+    section: 'advanced', title: 'pluginPage.section.advanced', note: '第一句。第二句。', children: null,
+  })
+  const toggle = mount(T.DetailModeToggle, { t })
+  test.after(() => { conversation.unmount(); page.unmount(); toggle.unmount() })
+
+  const root = () => nodes(toggle.tree).find((node) => node.props?.['data-detail-mode'] !== undefined)
+  const options = () => nodes(toggle.tree).filter((node) => node.props?.role === 'radio')
+  const group = () => nodes(toggle.tree).find((node) => node.props?.role === 'radiogroup')
+  assert.equal(group().props['aria-label'], 'detail.group')
+  assert.deepEqual(plain(options().map((node) => node.props['data-detail-mode-option'])), [...T.DETAIL_MODES])
+  assert.equal(root().props['data-detail-mode'], 'minimal')
+
+  const click = (mode) => options().find((node) => node.props['data-detail-mode-option'] === mode).props.onClick()
+  const has = (view, component) => nodes(view.tree).some((node) => node.type === component)
+
+  click('tooltip')
+  assert.equal(root().props['data-detail-mode'], 'tooltip')
+  assert.equal(options().find((node) => node.props['data-detail-mode-option'] === 'tooltip').props['aria-checked'], true)
+  assert.ok(has(conversation, T.HintTooltip) && has(page, T.HintTooltip), 'both surfaces grow a trigger')
+  assert.equal(stored.get(T.DETAIL_MODE_STORAGE_KEY), 'tooltip')
+
+  click('expanded')
+  assert.equal(has(conversation, T.HintTooltip) || has(page, T.HintTooltip), false)
+  assert.ok(has(conversation, T.FormattedHint) && has(page, T.FormattedHint), 'both surfaces print the description')
+  assert.equal(stored.get(T.DETAIL_MODE_STORAGE_KEY), 'expanded')
+
+  // An unknown mode is ignored rather than half-applied.
+  T.setDetailMode('nonsense')
+  assert.equal(root().props['data-detail-mode'], 'expanded')
+})
+
+test('switching the detail mode re-measures the panel placement', (test) => {
+  T.resetDetailModeForTest()
+  test.after(() => T.resetDetailModeForTest())
+  const rect = { top: 700, bottom: 734, right: 900 }
+  const picker = mountPicker({ sessionId: undefined })
+  test.after(picker.view.unmount)
+  picker.view.tree.kids[0].props.ref.current = { getBoundingClientRect: () => ({ ...rect }) }
+  picker.open()
+  const panel = () => nodes(picker.view.tree).find((node) => node.props?.['data-panel'] === 'orchestrator-settings')
+  const first = panel().props.style.top
+  assert.equal(typeof first, 'number')
+
+  // Moving the trigger alone does not re-measure; only a mode change does.
+  rect.top = 300
+  rect.bottom = 334
+  assert.equal(panel().props.style.top, first)
+  T.setDetailMode('expanded')
+  assert.notEqual(panel().props.style.top, first)
+})
+test('the plugin page header keeps one trigger and the worker card carries the route note', (test) => {
+  T.resetDetailModeForTest('tooltip')
+  const page = mountPluginPage()
+  test.after(() => { page.unmount(); T.resetDetailModeForTest() })
+
+  // One `?` for the whole header, carrying both notes as one bubble.
+  const triggers = page.all().filter((node) => node.type === T.HintTooltip)
+  assert.equal(triggers.length, 1)
+  // The page's own translator returns the keys; the real copy is asserted through the dictionary.
+  assert.equal(triggers[0].props.text, `${t('pluginPage.subtitle')} ${t('pluginPage.scopeNote')}`)
+  assert.equal(triggers[0].props.label, 'pluginPage.title')
+  const merged = `${T.zh['pluginPage.subtitle']} ${T.zh['pluginPage.scopeNote']}`
+  // Both notes reach the bubble, each still broken at its own sentence boundaries.
+  assert.deepEqual(plain(T.splitHintSentences(merged)), plain([
+    ...T.splitHintSentences(T.zh['pluginPage.subtitle']),
+    ...T.splitHintSentences(T.zh['pluginPage.scopeNote']),
+  ]))
+  assert.ok(T.splitHintSentences(merged).length >= 2, 'the bubble keeps the notes on separate lines')
+
+  // The worker row hides its label, so the card supplies the note entry point.
+  const card = page.all().find((node) => node.type === T.PluginPageCard && node.props.section === 'worker')
+  assert.equal(card.props.note, 'route.note')
+  const rendered = mount(T.PluginPageCard, card.props)
+  assert.ok(nodes(rendered.tree).some((node) => node.type === T.HintTooltip))
+  rendered.unmount()
+
+  T.setDetailMode('expanded')
+  const expandedCard = mount(T.PluginPageCard, card.props)
+  assert.equal(nodes(expandedCard.tree).some((node) => node.type === T.HintTooltip), false)
+  assert.ok(nodes(expandedCard.tree).some((node) => node.type === T.FormattedHint))
+  expandedCard.unmount()
+
+  T.setDetailMode('minimal')
+  const minimalCard = mount(T.PluginPageCard, card.props)
+  assert.equal(nodes(minimalCard.tree).some((node) => node.type === T.HintTooltip), false)
+  assert.equal(nodes(minimalCard.tree).some((node) => node.type === T.FormattedHint), false)
+  minimalCard.unmount()
 })

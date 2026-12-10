@@ -79,10 +79,12 @@
     >`delegate`、`orchestrate`、`delegate_status`、`worktree_manage`、`send_message`、`interrupt_agent`、`todo_write`、`ask_user_question`、`compress`
   - 按开关自动放行原生团队任务板
   （`team_task_*`）；
-  - 其余读写、检索和终端工具默认收起，随时可在面板右侧勾选增减。
+  - 其余读写、检索和终端工具默认收起，随时可在面板右侧勾选增减。  
+
+ ## <div align="center"> <p style="color: #C6FFD5"> 禁用工具会顺便禁用tool的schema注入 <br>因此主代理压根看不见被禁用的tools<br> _~~还能省点token~~_</div>
 
 
----
+
 
 ### 2. 自定义情形模型路由工作台
 
@@ -258,6 +260,20 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 - **允许平级询问**（`peerReadOnlyConsultEnabled`，默认 `false`）让同一会话中同属一个父代理的子代理共享已读文件索引，并用 `send_message` 互相咨询已读上下文。索引仅包含路径和位置信息。主代理会静默过滤已识别的平级咨询转发。
 
 在新会话输入栏居中（Hero 布局）时，调度面板会避开顶部导航栏，按视口内可用空间自动向上或向下展开，减少截断。
+
+## 插件详情页内联设置
+
+在 DSH「插件页面 → 已安装插件」中点击 `@sshirkit/dsh-orchestrator` 插件卡片，或点击下方 `orchestrator` 行，即可直接内联编辑调度模式面板的全部 15 项全局配置。在此处的修改与对话栏调度浮层实时同步。
+
+## 三档「详细说明」切换
+
+对话栏「调度模式」浮层、更多调度设置弹窗与插件详情页统一提供「极简 / 气泡 / 展开」三档说明显示模式，默认为极简：
+
+- **极简**：隐藏静态描述与 `?` 按钮，保留全部控件、计数与实时提醒；
+- **气泡**：在标题旁提供悬浮或聚焦的 `?` 提示，按 `Esc` 仅关闭气泡，不关闭面板；
+- **展开**：在标题与选项下方常驻分段展开说明，并按中英文句号、分号拆分为一句一行，便于扫读长说明。
+
+三档偏好保存在浏览器 `localStorage`，刷新后仍然保留，并在同时打开的面板之间实时同步。
 
 ## 配置项速查表
 

@@ -80,7 +80,10 @@ It works smoothly alongside DSH's built-in collaboration tools and fills four pr
   - Automatically allows native Agent Teams task-board tools (`team_task_*`) when enabled;
   - All other file, search, and terminal tools are hidden by default and can be toggled live in the right-hand panel.
 
----
+ ## <div align="center"> <p style="color: #C6FFD5"> Disabling a tool also disables its schema injection <br>so the main agent never even sees the disabled tools<br> _~~and saves a few tokens~~_</div>
+
+
+
 
 ### 2. Custom Scenario Model Routing Workbench
 
@@ -257,6 +260,20 @@ Session mode leaves global settings intact, and custom scenario routes inherit t
 - **Allow peer consultation** (`peerReadOnlyConsultEnabled`, defaults to `false`) lets subagents with the same parent in one session share an index of the files they have read and ask each other about that context via `send_message`. The index contains only paths and locations. The main agent silently filters recognized peer consultation relays.
 
 When the composer is centered on the new-session screen (the Hero layout), the Dispatch panel respects the viewport's safe edges and can open above or below the button to avoid being clipped by the top navigation bar.
+
+## Inline Plugin Settings Page
+
+In DSH's **Plugins → Installed plugins**, click the `@sshirkit/dsh-orchestrator` card or the `orchestrator` row below it to edit all 15 global dispatch settings inline. Edits here sync with the composer's Dispatch panel in real time.
+
+## Three-Tier Description Mode
+
+The composer Dispatch panel, the **More** settings dialog, and the inline plugin page share one **Minimal / Tooltip / Expanded** description mode, with Minimal as the default:
+
+- **Minimal** hides static descriptions and `?` buttons while keeping every control, count, and live alert;
+- **Tooltip** shows a `?` beside titles on hover or focus, and `Esc` closes only the tooltip, not the panel;
+- **Expanded** keeps descriptions visible below titles and options, split into one sentence per line at Chinese and English periods and semicolons so long hints are easy to scan.
+
+The choice is stored in the browser's `localStorage`, survives reloads, and updates other open surfaces live.
 
 ## Configuration Reference
 

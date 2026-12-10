@@ -148,6 +148,32 @@ test('publishing commits the catalog and announces the settings document once', 
   assert.deepEqual(host.config[CATALOG_KEY].get(), ['mcp__demo__ping', 'read'])
 })
 
+test('an undefined catalog publishes once and republishes after every undefined reset', () => {
+  const host = fakeHost()
+  host.config[CATALOG_KEY] = volatileRef(undefined)
+  const ref = host.config[CATALOG_KEY]
+  const names = ['delegate', 'read']
+  const publisher = createCatalogPublisher({ ctx: host.ctx, config: host.config, collect: () => [...names] })
+  assert.equal(publisher.writable, true)
+  assert.equal(ref.get(), undefined)
+  assert.deepEqual(publisher.publish(), { changed: true, names })
+  assert.deepEqual(ref.get(), names)
+  assert.deepEqual(host.events, [['settings/document-updated', 'orchestrator', 1]])
+
+  for (const revision of [2, 3]) {
+    assert.deepEqual(publisher.publish(), { changed: false, names })
+    assert.equal(host.events.length, revision - 1, 'an unchanged reference is not announced')
+    ref[VOLATILE_WRITE](undefined)
+    assert.equal(ref.get(), undefined)
+    assert.deepEqual(publisher.publish(), { changed: false, names })
+    assert.deepEqual(ref.get(), names)
+    assert.deepEqual(host.events.at(-1), ['settings/document-updated', 'orchestrator', revision])
+    assert.equal(host.events.length, revision)
+  }
+  assert.deepEqual(publisher.publish(), { changed: false, names })
+  assert.equal(host.events.length, 3)
+})
+
 test('the announced namespace is the plugin entry id, with a safe fallback', () => {
   const host = fakeHost({ entry: 'orchestrator-video' })
   const publisher = createCatalogPublisher({ ctx: host.ctx, config: host.config, collect: () => ['read'] })
