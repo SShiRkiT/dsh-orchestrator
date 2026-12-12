@@ -188,7 +188,7 @@ When native Agent Teams is on for the host's root session and dispatch mode perm
 | Item | Requirement |
 | --- | --- |
 | **Host environment** | DeepSeek Harness Desktop / Web GUI |
-| **Host version** | `>= 0.2.2-rc.2 < 0.2.3-0` (verified through **`0.2.2-rc.5`**) |
+| **Host version** | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` (starting at `alpha.1`), or `0.3.0-alpha.1` |
 | **Node.js** | `>= 22` (bundled with the DSH Desktop runtime) |
 | **Plugin architecture** | Cordis backend service patch (`cordis.patch.yml`) + Web GUI client extension (`lib/client.js`) |
 | **UI language** | Bilingual auto-switching (`zh-CN` / `en-US`) |
@@ -201,8 +201,13 @@ When native Agent Teams is on for the host's root session and dispatch mode perm
 
 | npm Package | Plugin Version | Supported DSH Host | Notes |
 | --- | --- | --- | --- |
-| `@sshirkit/dsh-orchestrator` | `v1.0.0` onward | **DSH `>= 0.2.2-rc.2 < 0.2.3-0`** | Actively maintained; verified through `0.2.2-rc.5`. Incompatible with `0.2.2-rc.1` and earlier. `wait_agent` is intentionally excluded from the default whitelist (event-driven delivery + sidecar supervision replace blocking polling); check it manually in the panel if needed. |
+| `@sshirkit/dsh-orchestrator` | `v1.1.5` | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` (starting at `alpha.1`), `0.3.0-alpha.1` | One package detects the tool registry and model catalog APIs independently. No manual switch is required. |
+| `@sshirkit/dsh-orchestrator` | `v1.0.0` through `v1.1.4` | `>=0.2.2-rc.2 <0.2.3-0` | Verified through `0.2.2-rc.5`. Upgrade the plugin when moving to the newer DSH prereleases listed above. |
 | `dsh-orchestrator` (earlier unscoped package) | `v0.8.0` – `v0.8.2` | **DSH `<= 0.2.2-rc.1`** | Stay on `v0.8.2` if you cannot upgrade the host yet. |
+
+Tool registration and filtering in `v1.1.5` were tested against the npm modules for DSH `0.2.2-rc.5`, `0.2.3-alpha.1` through `alpha.4`, and `0.3.0-alpha.1`. The tool registry changed in `0.2.3-alpha.3`, one release before the model catalog moved in `alpha.4`. Tests covered native tools and PTC bindings on all three versions of the new registry. These were module tests, not full desktop sessions.
+
+`wait_agent` remains off by default. Completion events and background supervision replace blocking polls. Enable it in the panel only if needed.
 
 <div align="center">
 

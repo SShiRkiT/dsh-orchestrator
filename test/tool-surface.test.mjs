@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DELEGATE_STATUS_TOOL_NAME, DELEGATE_TOOL, ORCHESTRATE_TOOL } from '../lib/api.js'
 import { DEFAULT_ALLOWED_TOOLS, OFFICIAL_SHADOW, installToolSurface } from '../lib/tool-surface.js'
+import { collectCatalog } from '../lib/catalog.js'
 
 /**
  * The names a host would hand `definitions()`: a mixture of inherited globals and the
@@ -537,4 +538,97 @@ test('definitions without a name survive the filter instead of crashing it', () 
   }
   installToolSurface({ tools: service, allowed: ALLOWED })
   assert.deepEqual(namesOf(service.definitions(mainAgent)), [undefined, 'todo_write'])
+})
+
+// From alpha.3, a root includes the same live source for both native entries and
+// PTC bindings. A step admits a call only when the resolved object is identical.
+function registryTools() {
+  const entries = new Map(HOST_SURFACE.map((name) => [name, { name }]))
+  entries.set('delegate', { name: 'delegate', parameters: { properties: { readOnly: {} } } })
+  const tools = {
+    registered: (name) => entries.get(name),
+    names: () => ({ known: new Set(['restricted']) }),
+    registrations: {
+      get: (name, agent) => tools.registered(name, agent),
+      getAll: () => [...entries.values()],
+    },
+    getAll: (agent) => tools.registrations.getAll(agent),
+    get: (name, agent) => tools.registrations.get(name, agent),
+  }
+  return { tools, entries }
+}
+
+test('registry lookup preserves step identity, not stale registrations or another session’s schema', () => {
+  const { tools, entries } = registryTools()
+  let readOnly = false
+  const other = { id: 'other', options: {} }
+  const original = tools.registered
+  const list = tools.registrations.getAll
+  const dispose = installToolSurface({
+    tools: cordisTools(tools), allowed: ALLOWED,
+    describeDelegate: () => 'scoped', readOnlyEnabled: (agent) => agent === other || readOnly,
+  })
+  assert.equal(installToolSurface({ tools }), dispose)
+  const step = tools.getAll(mainAgent)
+  const declared = step.find(({ name }) => name === 'delegate')
+  for (const tool of step) assert.equal(tools.get(tool.name, mainAgent), tool)
+  assert.equal(tools.get('edit', mainAgent), undefined)
+  assert.equal(tools.registered('subagent', mainAgent), undefined)
+  assert.equal(tools.get('delegate', resumedChild), undefined)
+  assert.equal(tools.get('edit', childAgent), entries.get('edit'))
+  assert.equal(declared.parameters.properties.readOnly, undefined)
+  assert.ok(tools.get('delegate', other).parameters.properties.readOnly)
+  assert.equal(tools.get('delegate', mainAgent), declared)
+  readOnly = true
+  const next = tools.get('delegate', mainAgent)
+  assert.notEqual(next, declared)
+  assert.ok(next.parameters.properties.readOnly)
+  entries.set('delegate', { ...entries.get('delegate') })
+  assert.notEqual(tools.get('delegate', mainAgent), next)
+  entries.delete('delegate')
+  assert.equal(tools.get('delegate', mainAgent), undefined)
+  dispose()
+  dispose()
+  assert.equal(tools.registered, original)
+  assert.equal(tools.registrations.getAll, list)
+  assert.equal(tools.get('edit', mainAgent), entries.get('edit'))
+})
+
+test('PTC exposes only run_code while bindings follow live policy and the panel stays complete', () => {
+  const { tools, entries } = registryTools()
+  const sdk = tools.registrations
+  tools.getAll = () => [{ name: 'run_code' }]
+  let enabled = true
+  const dispose = installToolSurface({ tools, allowed: ['delegate', 'read', 'ops_inspect_local_file'], enabled: () => enabled })
+  const ctx = { tools, agents: { list: () => [mainAgent, childAgent] } }
+  assert.deepEqual(namesOf(tools.getAll(mainAgent)), ['run_code'])
+  assert.deepEqual(namesOf(sdk.getAll(mainAgent)), ['read', 'delegate'])
+  entries.set('ops_inspect_local_file', { name: 'ops_inspect_local_file' })
+  assert.deepEqual(namesOf(sdk.getAll(mainAgent)), ['delegate', 'ops_inspect_local_file'])
+  assert.equal(sdk.get('read', mainAgent), undefined)
+  assert.equal(sdk.get('worktree_manage', childAgent), undefined)
+  assert.deepEqual(collectCatalog(ctx), [...entries.keys(), 'restricted'].sort())
+  enabled = false
+  assert.equal(sdk.get('delegate', mainAgent), undefined)
+  assert.equal(sdk.get('edit', mainAgent), entries.get('edit'))
+  dispose()
+  assert.deepEqual(namesOf(sdk.getAll(mainAgent)), [...entries.keys()])
+})
+
+test('a plain registry restores both methods on failed installation or third-party wrapping', () => {
+  const { tools } = registryTools()
+  const registry = tools.registrations
+  const original = registry.getAll
+  const locked = { getAll: original }
+  Object.defineProperty(locked, 'get', { value: registry.get })
+  assert.throws(() => installToolSurface({ tools: locked }), TypeError)
+  assert.equal(locked.getAll, original)
+  const dispose = installToolSurface({ tools: registry, allowed: ['delegate'] })
+  const masked = registry.getAll
+  assert.deepEqual(namesOf(masked(mainAgent)), ['delegate'])
+  const outer = (scope) => masked(scope)
+  registry.getAll = outer
+  dispose()
+  assert.equal(registry.getAll, outer)
+  assert.deepEqual(namesOf(outer(mainAgent)), HOST_SURFACE)
 })

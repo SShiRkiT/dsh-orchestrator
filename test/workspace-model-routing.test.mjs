@@ -436,12 +436,20 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
   assert.equal(routing.order, 12)
   assert.equal(routing.interpolate, false)
   assert.equal(base.text({ agent: root }), '', '派发工具已声明')
+  const ptc = { agent: root, declarations: [{ name: 'run_code' }] }
+  assert.match(base.text({ agent: root, toolStep: ptc }), /面板子代理情形路由表/)
+  assert.equal(base.text({ agent: root, toolStep: { ...ptc, agent: other } }), '', '不借用其他代理的步骤')
   assert.equal(routing.text({ agent: root }), '', '关闭情形开关时不读取旧工作区文件')
   options.scenarioRoutingEnabled = true
   assert.match(routing.text({ agent: root }), /代码审查 \| `provider-a` \| `model-a`/)
   assert.equal(routing.text({ agent: root }), routing.text({ agent: other }))
   toolNames = []
   assert.match(base.text({ agent: root }), /面板子代理情形路由表/)
+  const native = { agent: root, declarations: [{ name: 'delegate' }] }
+  assert.equal(base.text({ agent: root, toolStep: native }), '', '优先使用步骤快照而非变更后的注册表')
+  delete ctx.tools.definitions
+  ctx.tools.getAll = (scope) => scope === root ? native.declarations : []
+  assert.equal(base.text({ agent: root }), '', '没有步骤快照时读取新版根工具')
   assert.equal(routing.text({ agent: child }), '')
   assert.equal(routing.text({}), '')
 

@@ -53,6 +53,8 @@ function repository(t) {
   git(cwd, 'config', 'user.email', 'phase3@example.invalid')
   git(cwd, 'config', 'core.hooksPath', '.git/hooks')
   git(cwd, 'config', 'commit.gpgsign', 'false')
+  // Keep the merged fixture byte-for-byte stable on Windows checkouts.
+  git(cwd, 'config', 'core.autocrlf', 'false')
   fs.writeFileSync(path.join(cwd, target), '初始内容\n')
   git(cwd, 'add', '--', target)
   git(cwd, 'commit', '-m', 'Initial')

@@ -12,7 +12,7 @@ Issues and pull requests are welcome in English or Simplified Chinese. 请遵守
 ## Requirements / 环境要求
 
 - **Node.js** `>=22`. The package uses ECMAScript modules (`"type": "module"`).
-- **DeepSeek Harness** `>=0.2.2-rc.2 <0.2.3-0` for integration and UI verification. The compatibility range is declared in [`engines.dsh`](../package.json).
+- **DeepSeek Harness** `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` (starting at `alpha.1`), or `0.3.0-alpha.1` for integration and UI verification. The compatibility range is declared in [`engines.dsh`](../package.json).
 
 ## Terminology / 领域术语
 

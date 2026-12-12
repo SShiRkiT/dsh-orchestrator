@@ -419,6 +419,33 @@ test('apply registers only the picker in input.right and keeps model catalog acc
   assert.deepEqual(plain(mod.inject), ['slots', 'locale', 'remote', 'remote.session', 'configForms'])
 })
 
+test('all slots follow the live models namespace without retrying a failed RPC on session', async () => {
+  const slots = []
+  let models
+  let legacyCalls = 0
+  const ctx = {
+    effect: (fn) => fn(),
+    locale: { register() {} },
+    configForms: { get: (ns) => ({ ns }) },
+    remote: { session: { modelCatalog: () => ++legacyCalls } },
+    get: (key) => key === 'remote.models' ? models : undefined,
+    slots: { inject: (_name, cb) => cb(), register: (opts) => slots.push(opts) },
+  }
+  mod.apply(ctx)
+  const loaders = slots.map(({ inject }) => inject('session').loadCatalog)
+  assert.equal(loaders.length, 3)
+  assert.equal(await loaders[0](), 1)
+  const result = { ok: true, value: { groups: [{ id: 'modern' }] } }
+  models = { catalog() { assert.equal(this, models); return result } }
+  for (const load of loaders) assert.equal(await load(), result)
+  models = { catalog() { throw new Error('catalog unavailable') } }
+  await assert.rejects(loaders[1](), /catalog unavailable/)
+  assert.equal(legacyCalls, 1)
+  delete ctx.get
+  ctx.remote.models = { catalog: () => result }
+  assert.equal(await loaders[2](), result)
+})
+
 test('filterGroups matches provider names wholesale and model ids or names otherwise', () => {
   const groups = [
     {
