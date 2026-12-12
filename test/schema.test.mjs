@@ -185,7 +185,7 @@ test('worktree_manage schemas stay inside the host author dialect and expose rev
   const tool = createWorktreeManageTool()
   assert.deepEqual(authorProblems(tool), [])
   assert.equal(tool.parameters.action.required, true)
-  assert.deepEqual(tool.parameters.action.enum, ['list', 'inspect', 'merge', 'discard', 'prune'])
+  assert.deepEqual(tool.parameters.action.enum, ['list', 'inspect', 'merge', 'discard', 'prune', 'recheckout'])
   assert.deepEqual(tool.parameters.strategy.enum, ['merge', 'squash', 'ff-only'])
   assert.equal(tool.parameters.force.default, false)
 })

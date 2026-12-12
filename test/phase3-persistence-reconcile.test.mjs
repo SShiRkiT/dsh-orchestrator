@@ -644,13 +644,15 @@ test('无 storageDomain 和 sessionQuery 时兼容纯内存启动、结算和卸
 test('复用门禁阻止闲置子代理被绕过，例外理由进入状态与持久化记录', async (t) => {
   const cwd = repository(t)
   const facility = persistentFacility()
-  const runtime = host(t, cwd, { storageDomain: facility })
+  const runtime = host(t, cwd, { storageDomain: facility, config: { childReusePolicy: 'strict' } })
   const current = runtime.mount()
   const active = await current.delegate({ isolation: 'worktree' })
   const row = runtime.start()
   await runtime.end(row)
   const worktrees = facility.rows('worktrees')
   const delegates = facility.rows('delegates')
+  assert.equal(only(delegates).dispatchProfile.isolation, 'worktree')
+  assert.equal('prompt' in only(delegates).dispatchProfile, false)
   const refs = git(cwd, 'worktree', 'list', '--porcelain')
   assert.deepEqual(facility.rows('leases'), [])
   await assert.rejects(current.delegate({ isolation: 'worktree' }), (error) => {

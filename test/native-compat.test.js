@@ -64,15 +64,17 @@ test('未传基础白名单时，独立工具面与守卫都只放行 Team 及 P
 
 test('入口提供基础白名单时，工具面与守卫放行基础工具及宿主已注册的 Team 工具', () => {
   const defaults = surface.DEFAULT_ALLOWED_TOOLS
-  assert.equal(defaults.length, 9)
+  assert.equal(defaults.length, 8)
+  assert.ok(!defaults.includes('compress'))
   assert.equal(defaults[defaults.indexOf('delegate_status') + 1], 'worktree_manage')
-  const availableTools = [...defaults, TEAM[0], ...BLOCKED, 'run_code']
+  const availableTools = [...defaults, TEAM[0], ...BLOCKED, 'compress', 'run_code']
   const allowed = () => resolveEffectiveAllowedTools(undefined, { defaults, availableTools })
   const { root, guard, namesOf } = setup({ allowed }, availableTools)
 
   const expected = [...defaults, TEAM[0]]
   assert.deepEqual(allowed(), expected)
   assert.deepEqual(namesOf(root), [...expected, 'run_code'])
+  assert.match(guard({ name: 'compress' }), /not available to the main agent/)
   for (const name of expected) assert.equal(guard({ name }), undefined, name)
   for (const name of TEAM.slice(1)) assert.match(guard({ name }), /not available to the main agent/, name)
 })
@@ -93,7 +95,10 @@ test('调度规则说明写租约、默认独立树和显式评审，并按白�
   const rule = mainAgentRule(surface.DEFAULT_ALLOWED_TOOLS)
   assert.match(rule, /写任务默认在独立 Git Worktree 中执行，Worktree 不自动合回/)
   assert.match(rule, /须用 worktree_manage 评审后显式合回或丢弃/)
-  assert.match(rule, /确需新建填 allowNewReason/)
+  assert.match(rule, /无关任务直接新建/)
+  assert.doesNotMatch(rule, /allowNewReason/)
+  const strict = mainAgentRule(surface.DEFAULT_ALLOWED_TOOLS, { childReusePolicy: 'strict' })
+  assert.match(strict, /确需新建时用 allowNewReason/)
   assert.match(rule, /写任务每轮重取租约，冲突或锁树时停止，结束后释放租约/)
   assert.match(mainAgentRule([]), /须评审后显式合回或丢弃/)
   assert.doesNotMatch(mainAgentRule([]), /worktree_manage/, '不要求调用白名单之外的工具')

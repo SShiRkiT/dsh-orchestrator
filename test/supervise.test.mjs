@@ -333,6 +333,60 @@ function harness({ config: configOverrides = {} } = {}) {
   }
 }
 
+test('correction suppresses an old loop without spending budget, but new failures still trigger', async () => {
+  const h = harness()
+  h.add('c1')
+  const log = [1, 2, 3].map(seq => call(seq, 'read', { path: 'a' }))
+  h.events.set('c1', log)
+  assert.equal(h.sup.noteCorrection('c1', 3), true)
+  for (let i = 0; i < 2; i++) {
+    h.advance(600_000)
+    await h.sup.tick()
+  }
+  assert.equal(h.deliveries.length, 0)
+  assert.equal(h.sup.exportCursor('c1').noticesSent, 0)
+  log.push(...[4, 5, 6].map(seq => E(seq, 'tool/error', { name: 'read' })))
+  h.advance(600_000)
+  await h.sup.tick()
+  assert.equal(h.deliveries[0].meta.rows[0].semantic.status, 'error_loop')
+  assert.equal(h.sup.noteCorrection('c1', 6), true)
+  log.push(E(7, 'tool/error', { name: 'read' }))
+  h.advance(600_000)
+  await h.sup.tick()
+  assert.equal(h.deliveries[1].meta.rows[0].semantic.status, 'error_loop')
+})
+
+test('a corrected worker gets a progress window but can still stall', async () => {
+  const h = harness({ config: { notifyOnNoProgress: true } })
+  h.add('c1')
+  h.sup.noteCorrection('c1', 1)
+  h.advance(600_000)
+  h.events.set('c1', [E(2, 'step/start', {}, h.at())])
+  await h.sup.tick()
+  assert.equal(h.deliveries.length, 0)
+  h.advance(600_000)
+  await h.sup.tick()
+  assert.equal(h.deliveries[0].meta.rows[0].semantic.status, 'stalled')
+})
+
+test('new violations bypass grace and a new run never inherits a correction', async () => {
+  const h = harness()
+  h.add('c1')
+  const track = runId => h.sup.track({ childId: 'c1', parentId: 'p1', runId, readOnly: true })
+  track('one')
+  assert.equal(h.sup.noteCorrection('c1', NaN), false)
+  h.sup.noteCorrection('c1', 1)
+  h.events.set('c1', [call(1, 'write', { path: 'a' }), call(2, 'write', { path: 'b' })])
+  h.advance(600_000)
+  await h.sup.tick()
+  assert.equal(h.deliveries[0].meta.rows[0].semantic.status, 'scope_drift')
+  h.sup.noteCorrection('c1', 2)
+  track('two')
+  h.advance(600_000)
+  await h.sup.tick()
+  assert.equal(h.deliveries[1].meta.rows[0].semantic.status, 'scope_drift')
+})
+
 test('SUPERVISE_SOURCE_KIND is the dedupe key the wiring will use', () => {
   assert.equal(SUPERVISE_SOURCE_KIND, 'orchestrator-supervision')
 })

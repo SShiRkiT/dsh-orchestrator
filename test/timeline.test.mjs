@@ -14,6 +14,18 @@ function makeTimeline(options = {}) {
   return createDispatchTimeline({ now: () => ++tick, ...options })
 }
 
+test('归档期限随时间线恢复，下一次尝试不继承旧期限', () => {
+  const timeline = makeTimeline()
+  dispatch(timeline, 'worker')
+  timeline.recordEnded({ childId: 'worker', at: 2, reuseExpiresAt: 100 })
+  const restored = makeTimeline()
+  restored.hydrateEntries([timeline.get('root', 'worker')])
+  assert.equal(restored.get('root', 'worker').reuseExpiresAt, 100)
+  restored.recordRetry({ childId: 'worker', parentId: 'root', startedAt: 3 })
+  restored.recordEnded({ childId: 'worker', at: 4 })
+  assert.equal(restored.get('root', 'worker').reuseExpiresAt, undefined)
+})
+
 test('登记派发并分别记录运行、销毁、结束和租约释放', () => {
   const timeline = makeTimeline()
   assert.equal(dispatch(timeline, 'worker', { startedAt: 10 }), true)

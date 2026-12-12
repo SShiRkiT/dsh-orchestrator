@@ -214,7 +214,7 @@ test('fork only requires depthLimit when a depth limit is present', async () => 
 test('reuse takes priority over fork capability refusal and produces no launch side effects', async () => {
   const candidates = [{ childId: 'idle-child', agentName: 'agent-idle' }]
   const h = fixture({
-    config: { delegateInheritContextEnabled: true }, provider: undefined,
+    config: { delegateInheritContextEnabled: true, childReusePolicy: 'strict' }, provider: undefined,
     listReusableChildren: async () => candidates,
   })
   await assert.rejects(() => h.tool.execute(claim, exec()), (error) => {

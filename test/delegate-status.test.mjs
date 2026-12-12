@@ -27,6 +27,64 @@ function makeFixture() {
   return { timeline, dispatch }
 }
 
+test('query 与 summary 按结算时间标记闲置归档，不改变历史、交付分类或计数', async () => {
+  const { timeline, dispatch } = makeFixture()
+  dispatch('locked', { leaseId: null, worktree: { id: 'wt', state: 'ready_for_review' } })
+  timeline.recordEnded({ childId: 'locked' })
+  timeline.recordWorktreeState('locked', { locked: true, state: 'merged' })
+  const ended = timeline.get(ROOT.id, 'settled').endedAt
+  const original = timeline.queryParent(ROOT.id)
+  const config = { childIdleTimeoutMinutes: 1 }
+  let time = ended + 60_000
+  const tool = createDelegateStatusTool({
+    timeline, now: () => time,
+    resolveSessionConfig(parent) { assert.equal(parent, ROOT); return config },
+  })
+  for (const action of ['query', 'summary']) {
+    const query = () => tool.execute({ action }, { agent: ROOT })
+    for (const policy of ['adaptive', 'strict']) {
+      config.childReusePolicy = policy
+      time = ended + 59_999
+      const initial = await query()
+      assert.doesNotMatch(initial.content[0].text, /超时归档/)
+      time++
+      const expired = await query()
+      assert.deepEqual(expired.details.counts, initial.details.counts)
+      assert.match(expired.content[0].text, /已闲置超时归档，不再复用，请新建子代理：settled/)
+      assert.equal(expired.details.items.find(row => row.childId === 'settled').reuseStatus, 'archived')
+      time += 1000
+      const later = await query()
+      for (const row of later.details.items) {
+        if (['running', 'waiting'].includes(row.childId)) assert.equal(row.reuseStatus, undefined)
+        if (row.childId === 'locked') {
+          assert.equal(row.reuseStatus, 'archived')
+          assert.equal(row.state ?? row.worktree.state, 'merged')
+        }
+      }
+      time += 1000
+      assert.deepEqual(await query(), later)
+    }
+    config.childReusePolicy = 'independent'
+    assert.doesNotMatch((await query()).content[0].text, /超时归档/)
+  }
+  assert.deepEqual(timeline.queryParent(ROOT.id), original)
+})
+
+test('配置归零后仍展示持久化归档，但不误标唤醒中的代理', async () => {
+  const timeline = createDispatchTimeline()
+  timeline.hydrateEntries(['old', 'pending'].map(childId => ({
+    parentId: ROOT.id, childId, dispatchState: 'ended', startedAt: 1, endedAt: 2, reuseExpiresAt: 3,
+  })))
+  const tool = createDelegateStatusTool({ timeline, now: () => 3,
+    resolveSessionConfig: () => ({ childIdleTimeoutMinutes: 0 }),
+    wakeActionFor: row => row.childId === 'pending' ? { phase: 'accepted' } : undefined,
+  })
+  for (const action of ['query', 'summary']) {
+    const { details } = await tool.execute({ action }, { agent: ROOT })
+    assert.deepEqual(details.items.filter(row => row.reuseStatus === 'archived').map(row => row.childId), ['old'])
+  }
+})
+
 function createUntouchableTimeline() {
   return new Proxy({}, {
     get() {

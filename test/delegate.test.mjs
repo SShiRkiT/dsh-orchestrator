@@ -9,6 +9,8 @@ import {
   workerAgentPresetFromConfig,
 } from '../lib/worker.js'
 import { mainAgentRule } from '../lib/rules.js'
+import { isReuseCompatible } from '../lib/reuse-policy.js'
+import { createStateStore } from '../lib/state-store.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 
 const cfg = (provider, model, effort = '') => ({
@@ -250,6 +252,99 @@ test('a successful start reports the child and its declared scope', async () => 
   assert.equal(seen[0].args.description, 'a')
 })
 
+test('strict auto probes non-Git isolation before matching; adaptive skips the probe', async () => {
+  const exec = { agent: { id: 'parent', cwd: '/repo' }, signal: new AbortController().signal }
+  const args = { description: 'new', prompt: 'task', writeScope: ['a.js'] }
+  const config = { ...cfg('p', 'm'), childReusePolicy: 'strict' }
+  const events = []
+  const tool = createDelegateTool({
+    defineTool: d => d, config, leases: leases(),
+    subagents: { resolveMaxDepth: () => 1, startActivation: async () => ({ childId: 'new' }) },
+    probeGitRepo(cwd) { events.push(cwd); return { isGit: false } },
+    worktrees: { create() { events.push('create'); return { ok: false, code: 'not-git-repo' } } },
+    listReusableChildren(parent, signal, profile) {
+      events.push(profile.isolation)
+      return [{ childId: 'old', agentName: 'agent-old' }]
+    },
+    onStarted(parent, child, started) { events.push(started.dispatchProfile.isolation) },
+  })
+  await assert.rejects(tool.execute(args, exec), { code: 'delegate-reuse-required' })
+  assert.deepEqual(events.splice(0), ['/repo', 'shared'])
+  config.childReusePolicy = 'adaptive'
+  await tool.execute(args, exec)
+  assert.deepEqual(events, ['create', 'shared'])
+})
+
+test('adaptive, independent and legacy defaults launch directly; strict checks the effective profile', async () => {
+  const exec = { agent: { id: 'parent', cwd: '/repo' }, signal: new AbortController().signal }
+  const args = {
+    description: 'new', prompt: 'private', readOnly: true, cwd: './src/../lib',
+    provider: 'other', model: 'other-model', agent_preset: 'ptc', team_task_id: ' task ',
+  }
+  const expected = {
+    provider: 'other', model: 'other-model', reasoningEffort: null, agentPreset: 'ptc',
+    contextMode: 'spawn', sourceCwd: '/repo/lib', isolation: 'shared', teamTaskId: 'task',
+  }
+  for (const policy of [undefined, 'adaptive', 'independent', 'strict']) {
+    const events = []
+    const tool = createDelegateTool({
+      defineTool: (d) => d, config: cfg('p', 'm', 'high'),
+      resolveSessionConfig: () => ({
+        readOnlyEnabled: true, delegateInheritContextEnabled: true,
+        ...(policy && { childReusePolicy: policy }),
+      }),
+      subagents: { resolveMaxDepth: () => 1, startActivation: async () => ({ childId: 'new' }) },
+      listReusableChildren(parent, signal, profile) {
+        assert.equal(parent, exec.agent)
+        assert.equal(signal, exec.signal)
+        assert.deepEqual(profile, expected)
+        events.push('checked')
+        return [{ childId: 'old', agentName: 'old-agent' }]
+      },
+      onStarted(_parent, _child, startedArgs) { events.push(startedArgs.dispatchProfile) },
+      onHandoff(actual, value) { events.push(actual, value) },
+    })
+    await assert.rejects(tool.execute({ ...args, allowNewReason: ' ' }, exec), { code: 'delegate-invalid-new-reason' })
+    if (policy === 'strict') {
+      await assert.rejects(tool.execute(args, exec), { code: 'delegate-reuse-required' })
+      assert.deepEqual(events.splice(0), ['checked'])
+    }
+    const value = await tool.execute(policy === 'strict' ? { ...args, allowNewReason: '独立任务' } : args, exec)
+    assert.deepEqual(events, [expected, exec, value])
+    assert.equal(events[1], exec)
+    assert.equal(events[2], value)
+  }
+})
+
+test('strict reuse requires durable matching evidence and uses the last end time, not updates', async () => {
+  const profile = {
+    provider: 'p', model: 'm', reasoningEffort: null, agentPreset: null,
+    contextMode: 'spawn', sourceCwd: '/repo', isolation: 'shared', teamTaskId: null,
+  }
+  const store = createStateStore()
+  await store.open()
+  const legacy = { childId: 'old', endedAt: 100, updatedAt: 60_099, writeScope: ['old'] }
+  await store.putDelegate(legacy)
+  assert.deepEqual(store.getDelegate('old'), legacy)
+  assert.equal(isReuseCompatible(store.getDelegate('old'), profile), false)
+  await store.putDelegate({ ...legacy, dispatchProfile: { ...profile, prompt: 'secret' } })
+  assert.deepEqual(store.getDelegate('old'), legacy)
+  await store.putDelegate({ ...legacy, dispatchProfile: profile })
+  const record = store.getDelegate('old')
+  assert.deepEqual(record.dispatchProfile, profile)
+  assert.equal(isReuseCompatible(record, profile, { now: 60_099, timeoutMinutes: 1 }), true)
+  assert.equal(isReuseCompatible(record, profile, { now: 60_100, timeoutMinutes: 1 }), false)
+  assert.equal(isReuseCompatible(record, profile, { now: 60_100, timeoutMinutes: 0 }), true)
+  assert.equal(isReuseCompatible({ ...record, endedAt: null }, profile), false)
+  for (const [key, value] of Object.entries({
+    provider: 'q', model: 'n', reasoningEffort: 'high', agentPreset: 'ptc', contextMode: 'fork',
+    sourceCwd: '/elsewhere', isolation: 'worktree', teamTaskId: 'other',
+  })) assert.equal(isReuseCompatible(record, { ...profile, [key]: value }), false, key)
+  await store.putWorktree({ id: 'wt', priorChildId: 'old' })
+  assert.equal(store.getWorktree('wt').priorChildId, 'old')
+  await store.close()
+})
+
 test('a broken onStarted cannot affect dispatch or its result', async () => {
   const subagents = { resolveMaxDepth: () => 1, startActivation: async () => ({ childId: 'child-1' }) }
   const exec = { agent: { id: 'main' }, signal: new AbortController().signal }
@@ -383,13 +478,16 @@ test('the description keeps the main-agent rule and the execute contract, withou
   assert.equal(tool.describeFor(longList).includes('主代理白名单'), false)
   // The planning-only rule, in one dense Chinese paragraph.
   assert.match(tool.description, /主代理仅规划/)
-  assert.match(tool.description, /读写、命令和检索均交给子代理/)
+  assert.match(tool.description, /执行工作默认交给子代理/)
   assert.match(tool.description, /勿试探隐藏工具/)
-  assert.match(tool.description, /优先 send_message 复用已有闲置子代理.*allowNewReason/)
+  assert.match(tool.description, /相关任务可用 send_message.*无关任务直接新建/)
+  assert.match(tool.describeFor(allowed, { childReusePolicy: 'strict' }), /优先 send_message.*allowNewReason/)
+  assert.match(tool.describeFor(allowed, { childReusePolicy: 'independent' }), /独立模式下新建/)
+  assert.match(tool.describeFor(allowed, { mainAgentCollaborationEnabled: true }), /主代理协同执行/)
   assert.match(tool.description, /写任务每轮重取租约，冲突或锁树时停止，结束后释放租约/)
   assert.match(tool.description, /已授权任务在新会话或压缩后直接继续/)
-  assert.match(tool.description, /独立任务同轮派发。delegate 派发或 send_message 告知后立即结束回合等待通知，勿轮询/)
-  assert.ok(tool.description.indexOf('优先 send_message') < tool.description.indexOf('独立任务同轮派发'))
+  assert.match(tool.description, /独立任务同轮派发。整批成功交接后立即结束本回合，等待完成通知。勿轮询/)
+  assert.ok(tool.description.indexOf('按任务相关性') < tool.description.indexOf('独立任务同轮派发'))
   // The retry contract.
   assert.match(tool.description, /子代理无收尾中断时插件会自动重试，期间勿重派/)
   assert.match(tool.description, /提示停止重试时按通知询问用户/)

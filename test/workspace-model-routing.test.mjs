@@ -499,6 +499,10 @@ test('scenario routing parses optional agentPreset and conditionally renders the
   )
   assert.throws(() => parseWorkspaceRoutingEntry({ ...entry, agentPreset: 123 }), TypeError)
   assert.throws(() => parseWorkspaceRoutingEntry({ ...entry, agentPreset: null }), TypeError)
+  const tagged = parseWorkspaceRoutingEntry({ ...entry, scenarioLabel: ' UI only ' })
+  assert.equal(tagged.scenarioLabel, 'UI only')
+  assert.equal(formatScenarioRoutingPrompt({ enabled: true, entries: [tagged] }),
+    formatScenarioRoutingPrompt({ enabled: true, entries: [entry] }))
 
   // All entries without agentPreset keep the exact 4-column table and guidance
   const withoutPreset = formatScenarioRoutingPrompt({

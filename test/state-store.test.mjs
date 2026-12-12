@@ -1,6 +1,34 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createStateStore, decodeRecordKey, encodeRecordKey } from '../lib/state-store.js'
+import { idleDeadline } from '../lib/idle-archive.js'
+
+test('idle archive refresh survives restart and preserves a newer run', async () => {
+  const facility = createMockFacility()
+  const store = createStateStore({ facility })
+  await store.open()
+  const row = { childId: 'c', dispatchState: 'ended', endedAt: 100, runId: 'first' }
+  await store.putDelegate(row)
+  const refresh = (target, minutes, now, policy = 'adaptive') => target.refreshDeadlines((record) =>
+    idleDeadline(record, { childIdleTimeoutMinutes: minutes, childReusePolicy: policy }, now))
+  await refresh(store, 3, 101)
+  assert.equal(store.getDelegate('c').reuseExpiresAt, 180100)
+  await refresh(store, 1, 102, 'independent')
+  assert.equal(store.getDelegate('c').reuseExpiresAt, 180100)
+  await refresh(store, 1, 103)
+  await refresh(store, 5, 60100)
+  assert.equal(store.getDelegate('c').reuseExpiresAt, 60100)
+  await store.close()
+  const restored = createStateStore({ facility })
+  await restored.open()
+  await refresh(restored, 0, 60101)
+  assert.equal(restored.getDelegate('c').reuseExpiresAt, 60100)
+  await Promise.all([restored.putDelegate({ ...row, runId: 'second', dispatchState: 'running', endedAt: null }),
+    refresh(restored, 2, 60102)])
+  assert.equal(restored.getDelegate('c').runId, 'second')
+  assert.equal(restored.getDelegate('c').reuseExpiresAt, undefined)
+  await restored.close()
+})
 
 const DOMAIN = 'dsh_orchestrator_state'
 const TABLES = ['worktrees', 'delegates', 'leases', 'actions']

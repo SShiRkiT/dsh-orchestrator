@@ -104,7 +104,7 @@ test('a main agent is offered only the live whitelist, own-scope tools included'
   dispose()
 })
 
-test('the nine shipped tools exclude session history and keep delegate status and worktree management root-only', () => {
+test('the eight shipped tools exclude compression and session history and keep status and worktree management root-only', () => {
   const expected = [
     'delegate',
     'orchestrate',
@@ -114,7 +114,6 @@ test('the nine shipped tools exclude session history and keep delegate status an
     'interrupt_agent',
     'todo_write',
     'ask_user_question',
-    'compress',
   ]
   const sessionHistory = [
     'session_search',

@@ -9,10 +9,17 @@ import {
   createSessionToolsDescriptors,
   mountSessionToolsRemote,
 } from '../lib/session-tools.js'
-import { NATIVE_TEAM_TOOLS } from '../lib/gate.js'
+import { COLLABORATION_TOOLS, NATIVE_TEAM_TOOLS } from '../lib/gate.js'
 import { encodeRecordKey } from '../lib/state-store.js'
 
 function defaultConfig(allowedTools = []) {
+  return {
+    ...legacyConfig(allowedTools),
+    mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 0,
+  }
+}
+
+function legacyConfig(allowedTools) {
   return {
     enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false,
     peerReadOnlyConsultEnabled: false, delegateInheritContextEnabled: false, workerRoute: null,
@@ -271,14 +278,14 @@ test('scenario settings are normalized, copied, bounded and validated before sto
   t.after(() => controller.close())
   const initial = await controller.get('A')
   const entries = [
-    { scenario: ' 调研\r\n文档 ', provider: ' p ', model: ' m ', reasoningEffort: ' high ' },
+    { scenario: ' 调研\r\n文档 ', provider: ' p ', model: ' m ', reasoningEffort: ' high ', scenarioLabel: ' 调研 ' },
     { scenario: '实现', provider: 'p', model: 'm2', reasoningEffort: '   ' },
   ]
   const saved = await controller.setConfig('A', {
     scenarioRoutingEnabled: true, scenarioRoutingEntries: entries, allowedTools: ['read', 'read'],
   }, initial.revision)
   const expected = [
-    { scenario: '调研文档', provider: 'p', model: 'm', reasoningEffort: 'high' },
+    { scenario: '调研文档', provider: 'p', model: 'm', reasoningEffort: 'high', scenarioLabel: '调研' },
     { scenario: '实现', provider: 'p', model: 'm2' },
   ]
   assert.equal(saved.config.scenarioRoutingEnabled, true)
@@ -647,8 +654,92 @@ test('Typert binding exposes strict, top-level session resources and releases bo
   await controller.close()
 })
 
+test('only setConfig accepts a null whitelist and removes the override across restart', async (t) => {
+  const facility = memoryFacility()
+  let globalAllowed
+  const create = () => {
+    const tools = createSessionTools({ facility, globalAllowedFor: (id) => tools.resolveAllowedTools(id, {
+      defaultAllowed: ['delegate'], globalAllowed, allowAgentTeam: false,
+    }) })
+    return tools
+  }
+  const first = create()
+  t.after(() => first.close())
+  const initial = await first.get('root')
+  const [get, set, setConfig] = createSessionToolsDescriptors()
+  const reset = { allowedTools: null }
+  assert.deepEqual(setConfig.parameters[1].codec.create().parse(reset), reset)
+  assert.throws(() => set.parameters[1].codec.create().parse(null), TypeError)
+  assert.throws(() => get.result.create().parse({ ...initial, config: { ...initial.config, ...reset } }), TypeError)
+  assert.equal((await first.set('root', null, initial.revision)).error.code, 'INVALID_ARGUMENT')
+  const empty = await first.set('root', [], initial.revision)
+  const active = await first.setConfig('root', { mainAgentCollaborationEnabled: true }, empty.revision)
+  assert.deepEqual(active.allowedTools, [])
+  assert.equal((await first.setConfig('root', reset, empty.revision)).error.code, 'REVISION_CONFLICT')
+  assert.deepEqual(await first.get('root'), active)
+  const inherited = await first.setConfig('root', reset, active.revision)
+  assert.deepEqual(inherited.allowedTools, ['delegate', ...COLLABORATION_TOOLS])
+  assert.equal(inherited.revision, active.revision + 1)
+  assert.deepEqual(facility.rows.get(encodeRecordKey('root')).config, { mainAgentCollaborationEnabled: true })
+  globalAllowed = ['read']
+  assert.deepEqual((await first.get('root')).allowedTools, globalAllowed)
+  await first.close()
+  const second = create()
+  t.after(() => second.close())
+  const reopened = await second.get('root')
+  assert.deepEqual(reopened.allowedTools, globalAllowed)
+  assert.equal(reopened.config.mainAgentCollaborationEnabled, true)
+  globalAllowed = []
+  assert.deepEqual((await second.get('root')).allowedTools, [])
+})
+
+test('old full snapshots retain policy defaults while partial overrides inherit live settings', async (t) => {
+  const rows = new Map()
+  for (const [sessionId, config] of [['full', legacyConfig([])], ['partial', { allowedTools: [] }]]) {
+    rows.set(encodeRecordKey(sessionId), { sessionId, config, revision: 1, updatedAt: 1 })
+  }
+  const policy = { mainAgentCollaborationEnabled: true, childReusePolicy: 'strict', childIdleTimeoutMinutes: 5 }
+  const tools = createSessionTools({ facility: memoryFacility({ rows }), globalConfigFor: () => policy })
+  t.after(() => tools.close())
+  assert.deepEqual((await tools.get('full')).config, defaultConfig())
+  assert.deepEqual((await tools.get('partial')).config, { ...defaultConfig(), ...policy })
+  policy.childReusePolicy = 'independent'
+  assert.equal((await tools.get('partial')).config.childReusePolicy, 'independent')
+  assert.equal((await tools.get('full')).config.childReusePolicy, 'adaptive')
+})
+
+test('unmodified lists follow collaboration across reopen, explicit empty and default-valued lists stay fixed', async (t) => {
+  const facility = memoryFacility()
+  const base = ['delegate']
+  const create = () => {
+    const tools = createSessionTools({ facility, globalAllowedFor: (id) => tools.resolveAllowedTools(id, {
+      defaultAllowed: base, allowAgentTeam: false,
+    }) })
+    return tools
+  }
+  const first = create()
+  t.after(() => first.close())
+  for (const [id, patch] of [['auto', {}], ['empty', { allowedTools: [] }], ['fixed', { allowedTools: base }]]) {
+    const { allowedTools, ...snapshot } = (await first.get(id)).config
+    assert.deepEqual(allowedTools, base)
+    await first.setConfig(id, { ...snapshot, ...patch }, (await first.get(id)).revision)
+  }
+  await first.close()
+  const second = create()
+  t.after(() => second.close())
+  for (const mainAgentCollaborationEnabled of [true, false, true]) {
+    for (const id of ['auto', 'empty', 'fixed']) {
+      const { revision } = await second.get(id)
+      const state = await second.setConfig(id, { mainAgentCollaborationEnabled }, revision)
+      const automatic = id === 'auto' && mainAgentCollaborationEnabled
+      assert.deepEqual(state.allowedTools, id === 'empty' ? [] : automatic ? [...base, ...COLLABORATION_TOOLS] : base)
+      assert.equal(Object.hasOwn(facility.rows.get(encodeRecordKey(id)).config, 'allowedTools'), id !== 'auto')
+    }
+  }
+})
+
 test('old 12-field persisted snapshots hydrate with workerAgentPreset="" without dropping session config', async (t) => {
-  const legacy12 = defaultConfig(['delegate', 'orchestrate'])
+  const legacy12 = legacyConfig(['delegate', 'orchestrate'])
   delete legacy12.workerAgentPreset
   assert.equal(Object.keys(legacy12).length, 12)
   const row = { sessionId: 'legacy-12', config: legacy12, revision: 9, updatedAt: 200 }
@@ -665,7 +756,7 @@ test('old 12-field persisted snapshots hydrate with workerAgentPreset="" without
   assert.equal(hydrated.enabled, true)
   assert.equal(hydrated.revision, 9)
   assert.equal(hydrated.config.workerAgentPreset, '')
-  assert.equal(Object.keys(hydrated.config).length, 13)
+  assert.equal(Object.keys(hydrated.config).length, 16)
   assert.equal(controller.resolveSessionConfig('fresh').workerAgentPreset, 'global-ptc')
   assert.deepEqual(facility.rows.get(encodeRecordKey('legacy-12')), row, 'hydration must not rewrite disk')
 

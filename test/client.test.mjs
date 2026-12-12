@@ -154,13 +154,19 @@ function nodes(tree, out = []) {
   return out
 }
 
+function openBehavior(picker) {
+  nodes(picker.tree).find((node) => node.props?.['data-section'] === 'subagent-behavior').props.onClick()
+}
+
 function mountField(scope, component = T.SuperviseIntervalField) {
   const picker = mountPicker({ scopes: { worker: fakeScope(), orch: scope } })
   picker.open()
-  const child = mountPickerChild(picker.view, (node) => node.type === component)
+  openBehavior(picker.view)
+  const behavior = mountPickerChild(picker.view, (node) => node.type === T.MoreSettingsPanel)
+  const child = mountPickerChild(behavior, (node) => node.type === component)
   const view = {
     get tree() { return child.tree },
-    unmount() { child.unmount(); picker.view.unmount() },
+    unmount() { child.unmount(); behavior.unmount(); picker.view.unmount() },
   }
   return {
     view,
@@ -740,6 +746,24 @@ test('the patrol count field follows a value changed elsewhere', () => {
   assert.equal(field.input().props.value, '12')
 })
 
+test('patrol count and switch together match the interval input column', (t) => {
+  const interval = mountField(fakeScope())
+  t.after(interval.view.unmount)
+  const column = interval.input().props.style
+  for (const superviseUnlimited of [false, true]) {
+    const field = mountCountField(fakeScope({ initial: { superviseUnlimited } }))
+    t.after(field.view.unmount)
+    const input = field.input()
+    const group = nodes(field.view.tree).find((node) => node.kids?.includes(input))
+    assert.equal(group.kids[1], field.toggle())
+    assert.equal(group.props.style.width, column.width)
+    assert.equal(group.props.style.maxWidth, column.maxWidth)
+    assert.equal(group.props.style.marginInlineStart, column.marginInlineStart)
+    assert.equal(input.props.style.flex, '1 1 0')
+    assert.equal(input.props.style.minWidth, 0)
+  }
+})
+
 test('the unlimited switch reuses EnableSwitch and is labelled for the patrol count', () => {
   const field = mountCountField(fakeScope())
   const toggle = field.toggle()
@@ -747,9 +771,9 @@ test('the unlimited switch reuses EnableSwitch and is labelled for the patrol co
   assert.equal(toggle.props.label, 'supervise.unlimitedLabel')
   assert.equal(toggle.props.checked, false)
   assert.equal(toggle.props.disabled, false)
-  // The label text sits beside the switch, not inside it.
+  // The switch keeps its accessible label without a duplicate caption.
   const labels = nodes(field.view.tree).filter((node) => node.type === 'span' && node.kids?.[0] === 'supervise.unlimitedLabel')
-  assert.equal(labels.length, 1)
+  assert.equal(labels.length, 0)
 })
 
 test('toggling unlimited writes superviseUnlimited and locks the count field', async () => {
@@ -766,6 +790,9 @@ test('toggling unlimited writes superviseUnlimited and locks the count field', a
   assert.equal(field.input().props.disabled, true)
   assert.equal(field.input().props.style.opacity, 0.5)
   assert.equal(field.input().props.style.cursor, 'not-allowed')
+  assert.equal(field.input().props.value, 'supervise.unlimitedValue')
+  await field.input().props.onBlur()
+  assert.equal(scope.calls.length, 1)
   assert.equal(field.alert(), undefined)
 
   await field.toggle().props.onChange(false)
@@ -782,7 +809,8 @@ test('a stored unlimited flag starts with the count field locked', () => {
   const field = mountCountField(scope)
   assert.equal(field.toggle().props.checked, true)
   assert.equal(field.input().props.disabled, true)
-  assert.equal(field.input().props.value, '7')
+  assert.equal(field.input().props.value, 'supervise.unlimitedValue')
+  assert.equal(scope.getSnapshot().value.superviseMaxNoticesPerChild, 7)
 })
 
 test('turning unlimited on discards an uncommitted count draft', async () => {
@@ -790,6 +818,8 @@ test('turning unlimited on discards an uncommitted count draft', async () => {
   const field = mountCountField(scope)
   field.input().props.onChange({ target: { value: '17' } })
   await field.toggle().props.onChange(true)
+  assert.equal(field.input().props.value, 'supervise.unlimitedValue')
+  await field.toggle().props.onChange(false)
   assert.equal(field.input().props.value, '6')
   assert.equal(scope.getSnapshot().value.superviseMaxNoticesPerChild, 6)
 })
@@ -829,7 +859,8 @@ test('the patrol count hint disappears when its timer fires', async () => {
 
 function mountMoreSetting(scope, field, props = {}) {
   const panel = mountAllowed(scope, props)
-  panel.more().props.onClick()
+  if (field === HISTORY_FIELD) openBehavior(panel.picker)
+  else panel.more().props.onClick()
   const more = mountPickerChild(panel.picker, (node) => node.type === T.MoreSettingsPanel)
   return {
     panel,
@@ -915,7 +946,7 @@ test('delegate history defaults off and saves global changes with revisions and 
   assert.equal(field.toggle().props.checked, false)
   field.close()
   scope.externalSet({ [HISTORY_FIELD]: true })
-  field.panel.more().props.onClick()
+  openBehavior(field.panel.picker)
   assert.equal(field.toggle().props.checked, true)
   scope.externalSet({ [HISTORY_FIELD]: false })
   assert.equal(field.toggle().props.checked, false)
@@ -994,7 +1025,7 @@ test('delegate history uses the shared accessible Switch with bilingual history 
 
 test('the bundled copy of the shipped whitelist matches the host constant', () => {
   assert.deepEqual(plain(T.DEFAULT_ALLOWED_TOOLS), HOST_DEFAULT_ALLOWED_TOOLS)
-  assert.equal(HOST_DEFAULT_ALLOWED_TOOLS.length, 9)
+  assert.equal(HOST_DEFAULT_ALLOWED_TOOLS.length, 8)
   // The whitelist keeps planning, delegation and worktree governance, not general repo or session history tools.
   for (const name of [
     'delegate',
@@ -1005,7 +1036,6 @@ test('the bundled copy of the shipped whitelist matches the host constant', () =
     'interrupt_agent',
     'todo_write',
     'ask_user_question',
-    'compress',
   ]) {
     assert.equal(HOST_DEFAULT_ALLOWED_TOOLS.includes(name), true, name)
   }
@@ -1017,6 +1047,7 @@ test('the bundled copy of the shipped whitelist matches the host constant', () =
     'subagent',
     'workflow',
     'ralph',
+    'compress',
     'decompress',
     'search_context',
     // `wait_agent` is deliberately not shipped: the main agent dispatches and is woken by
@@ -1086,7 +1117,7 @@ test('an absent or empty catalog keeps the shipped rows', () => {
   assert.equal(T.ALLOW_KEY, 'allowedTools')
 })
 
-test('the default whitelist is the nine shipped tools, and nothing else is checked', () => {
+test('the default whitelist is the eight shipped tools, and nothing else is checked', () => {
   const shipped = T.allowedSetOf({})
   assert.equal(shipped.size, HOST_DEFAULT_ALLOWED_TOOLS.length)
   for (const name of HOST_DEFAULT_ALLOWED_TOOLS) assert.equal(shipped.has(name), true, name)
@@ -1115,7 +1146,7 @@ test('an explicit whitelist replaces the default, the empty array included', () 
   assert.equal(T.allowedSetOf({ allowedTools: 'not-a-list' }).size, HOST_DEFAULT_ALLOWED_TOOLS.length)
 })
 
-test('checking exactly the nine shipped tools stores nothing, so the default applies again', () => {
+test('checking exactly the eight shipped tools stores nothing, so the default applies again', () => {
   // The stored value is only the difference from the shipped whitelist: a full default set
   // is written as `unset`, so a later default change still reaches an untouched profile.
   assert.deepEqual(plain(T.allowOps(HOST_DEFAULT_ALLOWED_TOOLS)), [{ op: 'unset', path: ['allowedTools'] }])
@@ -1129,7 +1160,7 @@ test('checking exactly the nine shipped tools stores nothing, so the default app
 })
 
 test('a narrowed or widened whitelist is stored as one explicit list, deduped', () => {
-  const narrowed = HOST_DEFAULT_ALLOWED_TOOLS.filter((name) => name !== 'compress')
+  const narrowed = HOST_DEFAULT_ALLOWED_TOOLS.filter((name) => name !== 'todo_write')
   assert.deepEqual(plain(T.allowOps(narrowed)), [{ op: 'set', path: ['allowedTools'], value: narrowed }])
 
   // An added name joins the same list: there is no second key any more.
@@ -1272,7 +1303,7 @@ test('the column is headed Allowed Tools and lists one checked row per shipped t
   assert.equal(first.kids[0].type, 'input')
   assert.equal(first.kids[1].type, 'span')
   assert.equal(first.kids[0].props.type, 'checkbox')
-  // A checked box means "allowed for the main agent": the nine shipped tools start checked.
+  // A checked box means "allowed for the main agent": the eight shipped tools start checked.
   assert.equal(first.kids[0].props.checked, true)
   assert.equal(first.kids[0].props.disabled, false)
   assert.deepEqual(rows.map((row) => row.props['data-tool']), HOST_DEFAULT_ALLOWED_TOOLS)
@@ -1347,7 +1378,7 @@ test('a tool published by another plugin is listed, searchable and unchecked', a
   assert.equal(rows[0].kids[0].props.type, 'checkbox')
   assert.equal(rows[0].kids[0].props.checked, false, 'a new tool starts disabled')
 
-  // Checking it writes the name into the whitelist, on top of the nine shipped tools.
+  // Checking it writes the name into the whitelist, on top of the eight shipped tools.
   await rows[0].kids[0].props.onChange({ target: { checked: true } })
   assert.deepEqual(plain(scope.calls[0].ops), [
     { op: 'set', path: ['allowedTools'], value: [...HOST_DEFAULT_ALLOWED_TOOLS, 'mcp__demo__ping'] },
@@ -1371,13 +1402,13 @@ test('unchecking a shipped name drops it from the stored whitelist', async () =>
 test('checking the last unchecked name restores the default instead of storing a list', async () => {
   // Re-checking everything must go back to `unset`, so the profile follows the shipped
   // whitelist again rather than pinning today's copy of it.
-  const scope = fakeScope({ initial: { allowedTools: HOST_DEFAULT_ALLOWED_TOOLS.filter((name) => name !== 'compress') } })
+  const scope = fakeScope({ initial: { allowedTools: HOST_DEFAULT_ALLOWED_TOOLS.filter((name) => name !== 'todo_write') } })
   const panel = mountAllowed(scope)
-  const row = panel.rows().find((entry) => entry.props['data-tool'] === 'compress')
+  const row = panel.rows().find((entry) => entry.props['data-tool'] === 'todo_write')
   assert.equal(row.kids[0].props.checked, false)
   await row.kids[0].props.onChange({ target: { checked: true } })
   assert.deepEqual(plain(scope.calls[0].ops), [{ op: 'unset', path: ['allowedTools'] }])
-  assert.equal(panel.rows().find((entry) => entry.props['data-tool'] === 'compress').kids[0].props.checked, true)
+  assert.equal(panel.rows().find((entry) => entry.props['data-tool'] === 'todo_write').kids[0].props.checked, true)
 })
 
 test('a name a profile checked but the catalog does not list is still a row', async () => {
@@ -1390,16 +1421,15 @@ test('a name a profile checked but the catalog does not list is still a row', as
   assert.deepEqual(plain(scope.calls[0].ops), [{ op: 'unset', path: ['allowedTools'] }])
 })
 
-test('reset unsets the whitelist so the nine shipped tools apply again', async () => {
-  const scope = fakeScope({ initial: { allowedTools: ['delegate'] } })
+test('reset applies the eight shipped tools without granting compress', async () => {
+  const scope = fakeScope({ initial: { allowedTools: ['delegate', 'compress'], toolCatalog: ['compress'] } })
   const panel = mountAllowed(scope)
   assert.equal(panel.button().kids[0], 'allowed.reset')
-  // Only one tool was allowed, so every other shipped row starts unchecked.
-  assert.equal(panel.rows().find((entry) => entry.props['data-tool'] === 'compress').kids[0].props.checked, false)
+  assert.equal(panel.box('compress').props.checked, true)
   await panel.button().props.onClick()
   assert.deepEqual(plain(scope.calls[0].ops), plain(T.resetAllowOps()))
   assert.deepEqual(plain(T.resetAllowOps()), [{ op: 'unset', path: ['allowedTools'] }])
-  assert.equal(panel.rows().find((entry) => entry.props['data-tool'] === 'compress').kids[0].props.checked, true)
+  assert.equal(panel.box('compress').props.checked, false)
 })
 
 test('a read-only scope disables the boxes and never writes', async () => {
@@ -1425,6 +1455,7 @@ const settleSessionPanel = () => new Promise((resolve) => setImmediate(resolve))
 const sessionDefaults = (allowedTools = []) => ({
   enabled: true, worktreeIsolationEnabled: true, delegateInheritContextEnabled: false,
   readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
+  mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 0,
   workerRoute: null, workerAgentPreset: '', scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
   superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
   superviseUnlimited: false, allowedTools,
@@ -1510,14 +1541,14 @@ test('the slot mounts the strict session Remote before any call and releases it 
   assert.deepEqual(calls, ['S1'])
 })
 
-test('session config codecs match the backend thirteen-field contract and reject main routes', () => {
+test('session config codecs match the backend contract and reject main routes', () => {
   const client = Object.fromEntries(T.createSessionToolsDescriptors().map((item) => [item.method, item]))
   const server = Object.fromEntries(createSessionToolsDescriptors().map((item) => [item.method, item]))
   const dirty = { scenario: ' a' + String.fromCharCode(13, 10) + 'b' + String.fromCharCode(8232) + 'c ',
     provider: ' p ', model: ' m ', reasoningEffort: ' ', agentPreset: ' ' }
   const clean = { scenario: 'abc', provider: 'p', model: 'm' }
-  const withPreset = { scenario: 'Batch', provider: 'p', model: 'm', agentPreset: ' worker-ptc ' }
-  const cleanWithPreset = { scenario: 'Batch', provider: 'p', model: 'm', agentPreset: 'worker-ptc' }
+  const withPreset = { scenario: 'Batch', provider: 'p', model: 'm', agentPreset: ' worker-ptc ', scenarioLabel: ' QA\n ' }
+  const cleanWithPreset = { scenario: 'Batch', provider: 'p', model: 'm', agentPreset: 'worker-ptc', scenarioLabel: 'QA' }
   const valid = [
     [{ scenarioRoutingEnabled: true, scenarioRoutingEntries: [dirty, withPreset] },
       { scenarioRoutingEnabled: true, scenarioRoutingEntries: [clean, cleanWithPreset] }],
@@ -1535,7 +1566,7 @@ test('session config codecs match the backend thirteen-field contract and reject
     ...[null, 0, 1, 'false', [], {}].map((value) => ({ [HISTORY_FIELD]: value })),
     { scenarioRoutingEntries: Array(65).fill(workspaceEntry) },
     ...[null, { ...dirty, extra: true }, { ...dirty, provider: '' }, { ...dirty, reasoningEffort: 3 },
-      { ...dirty, agentPreset: 42 }]
+      { ...dirty, agentPreset: 42 }, { ...dirty, scenarioLabel: 42 }]
       .map((entry) => ({ scenarioRoutingEntries: [entry] })),
   ]
   const parse = client.setConfig.parameters[1].codec.create().parse
@@ -2003,7 +2034,7 @@ test('a context without inject can look up the session Remote with get', async (
   await remote.dispose()
 })
 
-test('session snapshots cover all thirteen fields and clear requires explicit confirmation', async (test) => {
+test('session snapshots cover all fields and clear requires explicit confirmation', async (test) => {
   const initialEntry = { scenario: 'Global routing', provider: 'global', model: 'worker' }
   const defaults = {
     ...sessionDefaults(['delegate']), workerRoute: { provider: 'global', model: 'worker' },
@@ -2029,6 +2060,7 @@ test('session snapshots cover all thirteen fields and clear requires explicit co
     }
     assert.equal(method, 'setConfig')
     const config = { ...state.config, ...plain(args[1]) }
+    if (config.allowedTools === null) config.allowedTools = scopes.orch.getSnapshot().value.allowedTools
     state = sessionState('A', true, config.allowedTools, state.revision + 1, true, config)
     return state
   } }
@@ -2054,8 +2086,11 @@ test('session snapshots cover all thirteen fields and clear requires explicit co
   assert.deepEqual(scopes.orch.calls, [])
   assert.deepEqual(calls.at(-1)[2], { scenarioRoutingEnabled: true,
     scenarioRoutingEntries: [{ ...initialEntry, scenario: 'Session routing' }] })
-  const interval = mountPickerChild(picker.view, (node) => node.type === T.SuperviseIntervalField)
-  const count = mountPickerChild(picker.view, (node) => node.type === T.SuperviseCountField)
+  openBehavior(picker.view)
+  const more = mountPickerChild(picker.view, (node) => node.type === T.MoreSettingsPanel)
+  test.after(more.unmount)
+  const interval = mountPickerChild(more, (node) => node.type === T.SuperviseIntervalField)
+  const count = mountPickerChild(more, (node) => node.type === T.SuperviseCountField)
   test.after(interval.unmount)
   test.after(count.unmount)
   for (const [fieldView, value] of [[interval, '1800'], [count, '7']]) {
@@ -2064,18 +2099,36 @@ test('session snapshots cover all thirteen fields and clear requires explicit co
     await input().props.onBlur()
   }
   await nodes(count.tree).find((node) => node.type === T.EnableSwitch).props.onChange(true)
-  panel.more().props.onClick()
-  const more = mountPickerChild(picker.view, (node) => node.type === T.MoreSettingsPanel)
-  test.after(more.unmount)
   for (const [key, value] of [
     ['worktreeIsolationEnabled', false], [HISTORY_FIELD, false],
     ['readOnlyEnabled', true], ['peerReadOnlyConsultEnabled', true],
+    ['mainAgentCollaborationEnabled', true],
   ]) {
+    if (['worktreeIsolationEnabled', 'mainAgentCollaborationEnabled'].includes(key)) panel.more().props.onClick()
+    else openBehavior(picker.view)
     await nodes(more.tree).find((node) => node.props?.field === key).props.onChange(value)
     assert.equal(nodes(more.tree).find((node) => node.props?.field === key).props.checked, value)
     assert.deepEqual(calls.at(-1)[2], { [key]: value })
   }
   assert.equal(scopes.orch.getSnapshot().value.delegateInheritContextEnabled, true)
+  openBehavior(picker.view)
+  const reuse = mountPickerChild(more, (node) => node.type === T.ReuseSettings)
+  test.after(reuse.unmount)
+  const policyToggle = () => nodes(reuse.tree).find(node => node.props?.['data-action'] === 'toggle-reuse-policy')
+  const radios = () => nodes(reuse.tree).filter(node => node.props?.type === 'radio')
+  assert.equal(policyToggle().props['aria-expanded'], false)
+  assert.equal(radios().length, 0)
+  policyToggle().props.onClick()
+  assert.equal(policyToggle().props['aria-expanded'], true)
+  assert.equal(policyToggle().kids[1].kids[1].props.style.transform, 'rotate(90deg)')
+  assert.equal(radios().length, 3)
+  await nodes(reuse.tree).find((node) => node.props?.value === 'strict').props.onChange()
+  assert.deepEqual(calls.at(-1)[2], { childReusePolicy: 'strict' })
+  assert.equal(state.config.childReusePolicy, 'strict')
+  policyToggle().props.onClick()
+  assert.equal(policyToggle().kids[1].kids[0], 'reuse.strict')
+  assert.equal(radios().length, 0)
+  assert.equal(scopes.orch.calls.length, 0)
   nodes(picker.view.tree).find((node) => node.type === T.MoreSettingsPanel).props.onClose()
   await changeBox(panel.box('orchestrate'), true)
   const replacement = { ...initialEntry, scenario: 'Updated global routing' }
@@ -2083,6 +2136,7 @@ test('session snapshots cover all thirteen fields and clear requires explicit co
     scenarioRoutingEntries: [replacement] })
   assert.equal(routing().rows[0].scenario, 'Session routing')
   await panel.button().props.onClick()
+  assert.deepEqual(calls.at(-1)[2], { allowedTools: null })
   assert.deepEqual(state.config.allowedTools, ['compress'])
   assert.equal(worker().props.route.provider, 'session')
   const confirmNode = () => nodes(picker.view.tree).find((node) => node.type === T.SessionClearConfirmDialog)
@@ -2124,8 +2178,8 @@ test('session snapshots cover all thirteen fields and clear requires explicit co
   assert.equal(confirmNode(), undefined)
   assert.equal(worker().props.route.provider, 'global')
   assert.equal(routing().rows[0].scenario, 'Updated global routing')
+  openBehavior(picker.view)
   assert.equal(nodes(interval.tree).find((node) => node.type === 'input').props.value, '2400')
-  panel.more().props.onClick()
   assert.equal(nodes(more.tree).find((node) => node.props?.field === HISTORY_FIELD).props.checked, true)
   assert.deepEqual(scopes.orch.calls, [])
   assert.deepEqual(scopes.worker.calls, [])
@@ -2164,7 +2218,7 @@ test('legacy session history displays off and session patches and reopen refresh
   state = sessionState('legacy', true, [], 7, true, { [HISTORY_FIELD]: true })
   field.panel.picker.tree.kids[0].props.onClick()
   await settleSessionPanel()
-  field.panel.more().props.onClick()
+  openBehavior(field.panel.picker)
   assert.equal(field.toggle().props.checked, true)
   assert.equal(calls.at(-1)[0], 'get')
 })
@@ -2325,7 +2379,7 @@ test('the main body portal keeps dispatch fields left and orders the right colum
   assert.equal(routes[0].props.label, 'route.worker')
   assert.equal(routes[0].props.inline, true)
   const section = nodes(left).find((node) => node.type === T.ScenarioRoutingSection)
-  const supervise = nodes(left).find((node) => node.props?.['data-section'] === 'supervise-settings')
+  const supervise = nodes(left).find((node) => node.props?.['data-section'] === 'subagent-behavior')
   assert.ok(left.kids.indexOf(routes[0]) < left.kids.indexOf(section))
   assert.ok(left.kids.indexOf(section) < left.kids.indexOf(supervise))
   assert.equal(left.kids.filter((node) => node?.props?.role === 'separator').length, 3)
@@ -2335,20 +2389,26 @@ test('the main body portal keeps dispatch fields left and orders the right colum
   assert.equal(left.kids.at(-1).type, T.DetailModeToggle)
   // The same note reaches the worker row, where tooltip mode floats it beside the title.
   assert.equal(routes[0].props.hint, 'route.note')
-  assert.equal(supervise.type, 'div')
-  // Two fixed tracks, not `auto-fit`: at the 500px left column `auto-fit` wrapped the pair
-  // onto two rows, and a wrapping field pair reads as two unrelated settings.
-  assert.deepEqual(plain(supervise.props.style), {
-    display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.3fr)',
-    gap: '12px', alignItems: 'start', minWidth: 0,
-  })
-  assert.deepEqual(supervise.kids.map((node) => node.type), [T.SuperviseIntervalField, T.SuperviseCountField])
+  assert.equal(supervise.type, 'button')
+  assert.equal(left.kids[left.kids.indexOf(supervise) - 1].kids[0], 'behavior.title')
+  assert.equal(supervise.props.style.width, '100%')
+  openBehavior(panel.picker)
+  const behavior = mountPickerChild(panel.picker, (node) => node.type === T.MoreSettingsPanel)
+  t.after(behavior.unmount)
+  assert.equal(behavior.tree.kids[0].kids[0].props['data-panel'], 'subagent-behavior')
+  const rows = behavior.tree.kids[0].kids[0].kids
+  assert.equal(rows[1].props.role, 'separator')
+  assert.equal(rows[3].type, T.SuperviseIntervalField)
+  assert.equal(rows[4].type, T.SuperviseCountField)
+  assert.deepEqual(nodes(behavior.tree).flatMap((node) => node.props?.field ?? []),
+    ['delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled'])
   for (const component of [T.SuperviseIntervalField, T.SuperviseCountField]) {
-    const field = mountPickerChild(panel.picker, (node) => node.type === component)
+    const field = mountPickerChild(behavior, (node) => node.type === component)
     t.after(field.unmount)
     assert.equal(field.tree.props.style.minWidth, 0)
   }
-  const [session, separator, heading, list] = panel.view.tree.kids
+  const [session, separator, heading, origins, list] = panel.view.tree.kids
+  assert.equal(origins.props['data-action'], 'tool-origins')
   assert.equal(session.props['data-scope'], 'session-tools')
   assert.ok(nodes(session).includes(panel.more()))
   assert.equal(separator.props.role, 'separator')
@@ -2377,7 +2437,8 @@ test('more settings has a centered body portal and dismisses independently by Es
   assert.equal(dialog.props.style.width, 'min(100%, 400px)')
   assert.equal(nodes(dialog).some((node) => node.type === T.ScenarioRoutingSection), false)
   assert.deepEqual(nodes(dialog).flatMap((node) => node.props?.field ?? []), [
-    'worktreeIsolationEnabled', 'delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
+    'mainAgentCollaborationEnabled',
+    'worktreeIsolationEnabled',
   ])
   const backdrop = {}
   overlay.props.onClick({ target: {}, currentTarget: backdrop })
@@ -2608,7 +2669,9 @@ test('scenario settings render compact summary bar and master-detail modal with 
   assert.equal(panel.summary().props['data-enabled'], 'true')
   assert.equal(panel.summary().props.style.opacity, 1)
   const summaryText = nodes(panel.summary()).find((node) => node.props?.['data-summary-text'] === 'true').kids[0]
-  assert.match(summaryText, /1 条规则.*Default worker/)
+  assert.equal(summaryText, 'Default worker')
+  assert.equal(nodes(panel.summary()).find(node => node.props?.['data-row'] === 'scenario-summary').props.title,
+    'Default worker · 模型默认 · 批量处理')
   assert.deepEqual(lastScenarioWrite(remote), {
     enabled: true, entries: [{ scenario: '便宜批量处理情形', provider: 'provider', model: 'worker' }],
   })
@@ -2624,6 +2687,45 @@ test('scenario settings render compact summary bar and master-detail modal with 
   assert.equal(modal.add().kids[0].props.style.borderRadius, '50%')
   assert.equal(modal.add().kids[0].kids[0], '+')
   assert.equal(modal.add().kids[1], '添加适用情形…')
+})
+
+test('scenario header refreshes stale CSS and derives localized preset tags without saving them', async (test) => {
+  const dictionaries = workspaceTranslations(test)
+  const stale = { textContent: '/* before the scenario header */' }
+  Object.assign(fakeDocument, {
+    head: {}, createElement: () => ({}),
+    getElementById: id => id === T.MOTION_STYLE_ID ? stale : null,
+  })
+  test.after(() => {
+    delete fakeDocument.head
+    delete fakeDocument.createElement
+    delete fakeDocument.getElementById
+  })
+  const entry = { provider: 'provider', model: 'worker', scenario: 'Cheap batch processing' }
+  const remote = fakeScenarioRemote({ enabled: true, entries: [entry] })
+  const panel = mountScenarioSettings(test, { sessionRemote: remote, t: key => dictionaries.zh[key] })
+  await settleSessionPanel()
+  const modal = panel.openModal()
+  const tag = () => modal.all().find(node => node.props?.['data-field'] === 'scenario-label')
+  assert.equal(stale.textContent, T.MOTION_CSS)
+  assert.equal(tag().props.readOnly, true)
+  assert.equal(tag().props.value, '批量处理')
+  assert.equal(tag().props.onBlur, undefined)
+  assert.equal(modal.preview(), undefined)
+  assert.equal(modal.all().some(node => node.kids?.[0] === '已保存情形'), false)
+  assert.equal(modal.editor().kids[0].props.style.gridTemplateColumns, 'minmax(0, 1fr) min(22%, 104px)')
+  for (const [id, expected] of Object.entries({ refactor: '重构规划', debug: '代码调试', writing: '文档撰写',
+    research: '只读检索', verification: '测试验收' })) {
+    await modal.presetChip(id).props.onClick()
+    assert.equal(tag().props.value, expected)
+    assert.equal(modal.items()[0].kids[1].kids[0], expected)
+    assert.deepEqual(lastScenarioWrite(remote).entries, [{ ...entry, scenario: dictionaries.zh['scenarioRouting.preset.' + id] }])
+  }
+  await modal.segment('custom').props.onClick()
+  assert.equal(tag().props.readOnly, false)
+  assert.equal(tag().props.value, '')
+  assert.equal(modal.all().some(node => node.kids?.[0] === '已保存情形'), true)
+  assert.equal(modal.all().some(node => node.kids?.[0] === '应用情形'), true)
 })
 
 test('presets, custom blur and Ctrl+Enter, model choices, and reasoning effort persist complete rows in modal', async (test) => {
@@ -2662,6 +2764,136 @@ test('presets, custom blur and Ctrl+Enter, model choices, and reasoning effort p
   assert.deepEqual(lastScenarioWrite(remote).entries, [
     { scenario: 'Review regressions', provider: 'provider', model: 'alternate', reasoningEffort: 'high' },
   ])
+})
+
+function mockScenarioLibrary(test) {
+  const original = clientRuntime.localStorage
+  const data = new Map()
+  clientRuntime.localStorage = {
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+  }
+  test.after(() => {
+    if (original === undefined) delete clientRuntime.localStorage
+    else clientRuntime.localStorage = original
+  })
+  return data
+}
+
+test('saved scenarios only transfer description and label to the current route', async (test) => {
+  const data = mockScenarioLibrary(test)
+  const entry = { scenario: 'Only verify the result', provider: 'provider', model: 'worker',
+    reasoningEffort: 'high', agentPreset: 'worker-ptc' }
+  const target = { scenario: 'Another task', scenarioLabel: 'Old', provider: 'provider', model: 'alternate',
+    reasoningEffort: 'low', agentPreset: '__inherit__' }
+  const remote = fakeScenarioRemote({ enabled: true, entries: [entry, target] })
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  let modal = panel.openModal()
+  const action = name => modal.all().find(node => node.props?.['data-action'] === name)
+  const label = () => modal.all().find(node => node.props?.['data-field'] === 'scenario-label')
+  label().props.onChange({ target: { value: 'QA' } })
+  await label().props.onBlur()
+  assert.deepEqual(lastScenarioWrite(remote).entries, [{ ...entry, scenarioLabel: 'QA' }, target])
+  assert.equal(modal.preview(), undefined)
+  action('save-scenario-copy').props.onClick()
+  assert.equal(action('save-scenario-copy').props.disabled, true)
+  assert.deepEqual(JSON.parse(data.get('dsh-orchestrator:custom-scenarios:v1')),
+    [{ scenario: entry.scenario, scenarioLabel: 'QA' }])
+  assert.equal(action('toggle-scenario-library').props['aria-expanded'], false)
+  await modal.deleteButton().props.onClick()
+  assert.deepEqual(lastScenarioWrite(remote).entries, [target])
+  modal.doneButton().props.onClick()
+  modal = panel.openModal()
+  const header = modal.editor().kids[0]
+  assert.equal(header.props.style.display, 'grid')
+  assert.equal(header.props.style.gridTemplateColumns, 'minmax(0, 1fr) min(30%, 140px) min(22%, 104px)')
+  assert.equal(header.kids[1], action('save-scenario-copy'))
+  assert.equal(header.kids[2], modal.deleteButton())
+  assert.equal(header.kids[3].props['data-field'], 'scenario-type')
+  assert.equal(header.kids[4].kids[0].kids[0], 'scenarioRouting.library')
+  assert.equal(header.kids[4].kids[1], action('toggle-scenario-library'))
+  assert.equal(action('toggle-scenario-library').kids[1].props.style.transform, 'rotate(0deg)')
+  assert.ok(nodes(header.kids[5]).includes(label()))
+  action('toggle-scenario-library').props.onClick()
+  const list = modal.all().find(node => node.props?.['data-list'] === 'scenario-library')
+  assert.equal(action('toggle-scenario-library').kids[1].props.style.transform, 'rotate(90deg)')
+  assert.equal(action('toggle-scenario-library').props['aria-expanded'], true)
+  assert.equal(list.props.style.left, 'calc(100% - min(30%, 140px) - 8px - min(22%, 104px))')
+  assert.equal(list.props.style.right, 'auto')
+  assert.match(T.MOTION_CSS, /@container \(max-width: 430px\) \{\s*\.dsh-orch-scenario-library \{ left: 0 !important;/)
+  assert.equal(list.props.className, 'dsh-orch-scenario-library')
+  assert.equal(list.props.style.width, 'min(228px, 100%)')
+  assert.equal(list.props.style.gridRow, '2 / 5')
+  assert.equal(list.props.style.overflowY, 'auto')
+  assert.equal(list.props.style.overscrollBehavior, 'contain')
+  await action('use-scenario-copy').props.onClick()
+  assert.equal(action('toggle-scenario-library').props['aria-expanded'], false)
+  assert.deepEqual(lastScenarioWrite(remote).entries, [{ ...target, scenario: entry.scenario, scenarioLabel: 'QA' }])
+  assert.equal(action('save-scenario-copy').props.disabled, true)
+  assert.equal(label().props.value, 'QA')
+  assert.equal(modal.customInput().props.value, entry.scenario)
+  action('toggle-scenario-library').props.onClick()
+  action('remove-scenario-copy').props.onClick()
+  action('remove-scenario-copy').props.onClick()
+  assert.equal(action('use-scenario-copy'), undefined)
+  assert.equal(modal.items().length, 1)
+  await modal.segment('preset').props.onClick()
+  assert.equal(label().props.readOnly, true)
+  assert.equal(label().props.value, 'scenarioRouting.tag.batch')
+  assert.equal(action('save-scenario-copy'), undefined)
+  assert.equal(lastScenarioWrite(remote).entries[0].scenarioLabel, undefined)
+  assert.equal(action('toggle-scenario-library'), undefined)
+})
+
+test('legacy copies with different models collapse to a single template even at the route limit', async (test) => {
+  const data = mockScenarioLibrary(test)
+  const key = 'dsh-orchestrator:custom-scenarios:v1'
+  const text = { scenario: 'Regression checks', scenarioLabel: 'QA' }
+  data.set(key, JSON.stringify(['first', 'second'].map(model => ({ ...text, model, provider: 'old',
+    reasoningEffort: 'high', agentPreset: 'old-preset' }))))
+  const entries = Array.from({ length: 64 }, (_, id) => ({ scenario: `Task ${id}`, provider: 'p', model: 'm' }))
+  const remote = fakeScenarioRemote({ enabled: true, entries })
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  const modal = panel.openModal()
+  const action = name => modal.all().find(node => node.props?.['data-action'] === name)
+  action('toggle-scenario-library').props.onClick()
+  assert.equal(modal.all().filter(node => node.props?.['data-action'] === 'use-scenario-copy').length, 1)
+  assert.equal(action('use-scenario-copy').props.disabled, false)
+  await action('use-scenario-copy').props.onClick()
+  assert.deepEqual(lastScenarioWrite(remote).entries, [{ ...entries[0], ...text }, ...entries.slice(1)])
+  modal.customInput().props.onChange({ target: { value: 'New description' } })
+  action('save-scenario-copy').props.onClick()
+  assert.deepEqual(JSON.parse(data.get(key)), [{ ...text, scenario: 'New description' }, text])
+})
+
+test('a draft can be copied without a model and storage failure never reports success', async (test) => {
+  mockScenarioLibrary(test)
+  const remote = fakeScenarioRemote()
+  const panel = mountScenarioSettings(test, { sessionRemote: remote })
+  await settleSessionPanel()
+  const modal = panel.openModal()
+  const action = name => modal.all().find(node => node.props?.['data-action'] === name)
+  modal.add().props.onClick()
+  await modal.segment('custom').props.onClick()
+  assert.equal(action('save-scenario-copy').props.disabled, true)
+  modal.customInput().props.onChange({ target: { value: 'Draft' } })
+  const write = clientRuntime.localStorage.setItem
+  clientRuntime.localStorage.setItem = () => { throw new Error('quota') }
+  action('save-scenario-copy').props.onClick()
+  assert.equal(modal.status('alert'), 'scenarioRouting.libraryError')
+  assert.equal(action('save-scenario-copy').props.disabled, false)
+  clientRuntime.localStorage.setItem = write
+  action('save-scenario-copy').props.onClick()
+  modal.customInput().props.onChange({ target: { value: 'Other draft' } })
+  action('toggle-scenario-library').props.onClick()
+  const before = remote.calls.length
+  await action('use-scenario-copy').props.onClick()
+  assert.equal(modal.items().length, 1)
+  assert.equal(modal.customInput().props.value, 'Draft')
+  assert.ok(modal.validation('model'))
+  assert.equal(remote.calls.length, before)
 })
 
 test('the add button uses unused presets, keeps drafts, removes rows, and preserves drafts across disable/enable', async (test) => {
@@ -4056,7 +4288,7 @@ test('session mode persists workerAgentPreset via the 13-field session Remote', 
   assert.equal(state.config.workerAgentPreset, 'worker-ptc')
 })
 
-test('master-detail scenario modal supports empty quick-chips, segmented toggle, agentPreset triad, fork notice and preview', async (test) => {
+test('master-detail scenario modal supports empty quick-chips, segmented toggle, agentPreset triad and fork notice', async (test) => {
   const orch = fakeScope({
     initial: {
       delegateInheritContextEnabled: true,
@@ -4098,7 +4330,7 @@ test('master-detail scenario modal supports empty quick-chips, segmented toggle,
   assert.equal(modal.items().length, 1)
   assert.equal(modal.items()[0].props['aria-selected'], true)
   assert.match(modal.items()[0].props.style.borderLeft, /^3px solid #C6FFD5/)
-  assert.equal(modal.preview().kids[0], '| scenarioRouting.preset.batch | `provider` | `worker` | - |')
+  assert.equal(modal.preview(), undefined)
 
   const presetSelect = mountPickerChild(modal.view, (node) => node.type === T.AgentPresetSelect)
   test.after(presetSelect.unmount)
@@ -4106,16 +4338,13 @@ test('master-detail scenario modal supports empty quick-chips, segmented toggle,
   await presetSelect.tree.props.onChange({ target: { value: 'worker-ptc' } })
   assert.equal(modal.forkNotice().kids[0], 'scenarioRouting.presetForkNotice')
   assert.equal(lastScenarioWrite(remote).entries[0].agentPreset, 'worker-ptc')
-  assert.equal(modal.preview().kids[0], '| scenarioRouting.preset.batch | `provider` | `worker` | - | `worker-ptc` |')
 
   await presetSelect.tree.props.onChange({ target: { value: T.INHERIT_AGENT_PRESET_SENTINEL } })
   assert.equal(modal.forkNotice(), undefined)
   assert.equal(lastScenarioWrite(remote).entries[0].agentPreset, T.INHERIT_AGENT_PRESET_SENTINEL)
-  assert.equal(modal.preview().kids[0], '| scenarioRouting.preset.batch | `provider` | `worker` | - | `inherit` |')
 
   await presetSelect.tree.props.onChange({ target: { value: '' } })
   assert.equal('agentPreset' in lastScenarioWrite(remote).entries[0], false)
-  assert.equal(modal.preview().kids[0], '| scenarioRouting.preset.batch | `provider` | `worker` | - |')
 
   const backdrop = {}
   modal.overlay().props.onClick({ target: {}, currentTarget: backdrop })
@@ -4124,6 +4353,35 @@ test('master-detail scenario modal supports empty quick-chips, segmented toggle,
   assert.equal(panel.modalNode(), undefined)
   assert.ok(panel.mainNode())
   assert.equal(focusedTrigger, 1)
+})
+
+test('the summary shows all routes with individual effective PTC badges even when disabled', (test) => {
+  const rows = ['', '__inherit__', 'standard', 'worker-ptc'].map((agentPreset, id) => ({
+    id, agentPreset, scenario: `Description ${id}`, scenarioLabel: id ? `Tag ${id}` : '',
+    route: { provider: 'provider', model: 'worker', effort: 'high' },
+  }))
+  const view = mount(T.ScenarioRoutingSection, {
+    routing: { enabled: false, rows, editable: true }, groups: workspaceGroups,
+    agentPresets: sampleAgentPresets, defaultAgentPreset: 'worker-ptc', t: key => T.zh[key],
+  })
+  test.after(view.unmount)
+  const lines = nodes(view.tree).filter(node => node.props?.['data-row'] === 'scenario-summary')
+  assert.deepEqual(lines.map(line => line.props.title), [
+    'Default worker (PTC) · high · 自定义标签', 'Default worker · high · Tag 1',
+    'Default worker · high · Tag 2', 'Default worker (PTC) · high · Tag 3',
+  ])
+  assert.deepEqual(lines.map(line => nodes(line).some(node => node.type === T.PtcBadge)), [true, false, false, true])
+  for (const line of lines) {
+    assert.equal(line.props.style.gridTemplateColumns, 'min(10em, 34%) minmax(0, 1fr) min(10em, 34%)')
+    const [model, effort, label] = line.kids
+    assert.equal(model.props.style.minWidth, 0)
+    assert.equal(effort.props.style.textAlign, 'center')
+    assert.equal(effort.kids[0], 'high')
+    assert.equal(label.props.style.textAlign, 'right')
+    assert.equal(label.props.style.textOverflow, 'ellipsis')
+    assert.equal(label.props.style.whiteSpace, 'nowrap')
+  }
+  assert.equal(lines[0].kids[2].kids[0], '自定义标签')
 })
 
 test('the summary bar and its section never let long model names widen the left column or push the switch', async (test) => {
@@ -4175,7 +4433,7 @@ test('the summary bar and its section never let long model names widen the left 
   assert.equal(summaryText.props.style.textOverflow, 'ellipsis')
   assert.equal(summaryText.props.style.whiteSpace, 'nowrap')
   assert.equal(manage.props.style.flex, 'none')
-  assert.match(summaryText.kids[0], /scenarioRouting\.summaryCount/)
+  assert.equal(nodes(bar).filter(node => node.props?.['data-row'] === 'scenario-summary').length, 3)
   assert.match(summaryText.kids[0], /DeepSeek V4\.1 Pro Ultra Long Reasoning Model Identifier/)
 
   // The switch row itself must not grow either: it keeps a zero minimum and the switch is fixed.
@@ -4222,14 +4480,11 @@ test('the left column is 500px wide, the default subagent triad is 3:2:3 and the
   assert.equal(tracks.length, 3)
   assert.equal(tracks[0], tracks[2])
 
-  const supervise = nodes(left).find((node) => node.props?.['data-section'] === 'supervise-settings')
-  assert.equal(supervise.props.style.gridTemplateColumns, 'minmax(0, 1fr) minmax(0, 1.3fr)')
-  assert.equal(supervise.kids.length, 2, 'the patrol pair stays on one row')
-  for (const component of [T.SuperviseIntervalField, T.SuperviseCountField]) {
-    const field = mountPickerChild(picker.view, (node) => node.type === component)
-    test.after(field.unmount)
-    assert.equal(field.tree.props.style.minWidth, 0)
-  }
+  const supervise = nodes(left).find((node) => node.props?.['data-section'] === 'subagent-behavior')
+  assert.equal(supervise.props.className, 'dsh-orch-summary-bar')
+  assert.equal(supervise.props.style.borderRadius, '8px')
+  assert.equal(supervise.kids[0].props.style.textOverflow, 'ellipsis')
+  assert.equal(supervise.kids[1].kids[1].props.className, 'dsh-orch-summary-arrow')
 })
 
 test('the scenario modal narrows its list pane and leads each row with the model, truncating the scenario', async (test) => {
@@ -4427,6 +4682,7 @@ test('the plugin page lays out six cards with the four advanced switches inline 
   assert.deepEqual(deep.filter((node) => node.props?.['data-setting'] !== undefined)
     .map((node) => node.props['data-setting']), [
     'enabled', 'scenarioRoutingEnabled',
+    'mainAgentCollaborationEnabled',
     'worktreeIsolationEnabled', 'delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
   ])
   // The four backend-owned fields never get a control of their own anywhere on this surface.
@@ -4599,7 +4855,7 @@ test('the plugin allowed-tools block searches, counts and keeps the read-only Te
   const panel = mountPickerChild(page.view, (node) => node.type === T.PluginAllowedToolsPanel)
   const countText = () => nodes(panel.tree).find((node) => node.props?.['data-tools-count'] === 'true').kids[0]
   assert.equal(countText(), T.fillTemplate('pluginPage.toolsCount',
-    { allowed: 1, visible: 13, total: 13 }))
+    { allowed: 1, visible: 12, total: 12 }))
   const search = nodes(panel.tree).find((node) => node.props?.['data-search'] === 'plugin-allowed-tools')
   assert.equal(search.props.type, 'search')
   search.props.onChange({ target: { value: 'deleg' } })
@@ -4607,11 +4863,11 @@ test('the plugin allowed-tools block searches, counts and keeps the read-only Te
   assert.ok(rows().length >= 1)
   assert.ok(rows().every((node) => node.props['data-tool'].includes('deleg')))
   assert.equal(countText(), T.fillTemplate('pluginPage.toolsFiltered',
-    { allowed: 1, visible: rows().length, total: 13 }))
+    { allowed: 1, visible: rows().length, total: 12 }))
   // Clearing the query brings the whole catalog back.
   search.props.onChange({ target: { value: '' } })
-  assert.equal(rows().length, 13)
-  assert.equal(countText(), T.fillTemplate('pluginPage.toolsCount', { allowed: 1, visible: 13, total: 13 }))
+  assert.equal(rows().length, 12)
+  assert.equal(countText(), T.fillTemplate('pluginPage.toolsCount', { allowed: 1, visible: 12, total: 12 }))
   // Team tools stay visible but unwritable while the backend switch is off.
   const teamRow = nodes(panel.tree).find((node) => T.NATIVE_TEAM_TOOLS.includes(node.props?.['data-tool']))
   assert.ok(teamRow)
@@ -4927,4 +5183,52 @@ test('the plugin page header keeps one trigger and the worker card carries the r
   assert.equal(nodes(minimalCard.tree).some((node) => node.type === T.HintTooltip), false)
   assert.equal(nodes(minimalCard.tree).some((node) => node.type === T.FormattedHint), false)
   minimalCard.unmount()
+})
+
+test('origin preference expands only the whitelist and does not mutate permissions', (test) => {
+  const provider = 'provider'.repeat(40)
+  const scope = fakeScope({ initial: { toolOrigins: [{ name: 'delegate', provider }] } })
+  const panel = mountAllowed(scope)
+  test.after(panel.view.unmount)
+  const dialog = () => nodes(panel.picker.tree).find((node) => node.props?.['data-panel'] === 'orchestrator-settings')
+  const toggle = () => nodes(panel.view.tree).find((node) => node.props?.label === 'allowed.origins')
+  const origin = (name) => nodes(panel.view.tree).find((node) => node.props?.['data-origin'] === name)
+  const flex = dialog().kids[0].props.style.flex
+  assert.equal(toggle().props.checked, false)
+  assert.equal(origin('delegate'), undefined)
+  toggle().props.onChange(true)
+  assert.equal(dialog().props.style.width, 'min(910px, calc(100vw - 16px))')
+  assert.equal(dialog().kids[0].props.style.flex, flex)
+  assert.equal(origin('delegate').props.title, provider)
+  assert.equal(origin('delegate').props.style.textOverflow, 'ellipsis')
+  assert.equal(origin('delegate').props.style.textAlign, 'right')
+  assert.equal(origin('orchestrate').props.title, 'allowed.unknown')
+  scope.externalSet({ toolOrigins: [] })
+  assert.equal(origin('delegate').props.title, 'allowed.pending')
+  toggle().props.onChange(false)
+  assert.equal(dialog().props.style.width, T.panelStyle.width)
+  assert.deepEqual(scope.calls, [])
+})
+
+test('session activation copies explicit tool lists, never inferred collaboration defaults', async () => {
+  for (const allowedTools of [undefined, [], [...HOST_DEFAULT_ALLOWED_TOOLS]]) {
+    const initial = { mainAgentCollaborationEnabled: true, allowedTools }
+    let saved
+    const sessionRemote = { async call(method, id, patch) {
+      if (method === 'get') return sessionState(id, false)
+      saved = plain(patch)
+      return sessionState(id, true, allowedTools ?? ['read'], 1, true, { mainAgentCollaborationEnabled: true })
+    } }
+    const panel = mountAllowed(fakeScope({ initial }), { sessionId: 'active', sessionRemote })
+    await settleSessionPanel()
+    await changeBox(panel.session(), true)
+    assert.equal(saved.mainAgentCollaborationEnabled, true)
+    assert.equal(Object.hasOwn(saved, 'allowedTools'), allowedTools !== undefined)
+    assert.deepEqual(saved.allowedTools, allowedTools)
+    await panel.button().props.onClick()
+    assert.deepEqual(saved, { allowedTools: null })
+    assert.equal(panel.box('delegate').props.checked, allowedTools?.includes('delegate') ?? false)
+    if (!allowedTools) assert.equal(panel.box('read').props.checked, true)
+    panel.view.unmount()
+  }
 })

@@ -96,7 +96,7 @@ test('管理工具使用宿主定义及参数默认值，不允许以参数选�
   } })
   assert.deepEqual(registered, [tool])
   assert.equal(tool.name, 'worktree_manage')
-  assert.deepEqual(tool.parameters.action.enum, ['list', 'inspect', 'merge', 'discard', 'prune'])
+  assert.deepEqual(tool.parameters.action.enum, ['list', 'inspect', 'merge', 'discard', 'prune', 'recheckout'])
   assert.equal(tool.parameters.action.required, true)
   assert.equal(tool.parameters.maxDiffChars.default, 12000)
   assert.equal(tool.parameters.maxCommits.default, 20)

@@ -70,14 +70,14 @@ It works smoothly alongside DSH's built-in collaboration tools and fills four pr
 
 ### 1. Dispatch Mode Panel: Keep the Main Model Thinking, Not Doing Chores
 
-![Dispatch Mode Panel](docs/images/dispatch-panel.png)
+![Dispatch Mode Panel](docs/images/dispatch-panel-en.png)
 
-- Configure the default subagent, scenario routes, and background check-ins on the left, toggle allowed main-agent tools on the right, and open **More** at the bottom for advanced switches such as session read-only mode, isolation, and context inheritance.
+- Configure the default subagent and scenario routes on the left. Open **Settings** beside **Subagent behavior** for reuse and check-ins. Select main-agent tools on the right and toggle main-agent collaboration under **More**.
 - This plugin puts a double lock on the main model — tools it shouldn't touch are both hidden and blocked, keeping it focused on planning, delegation, tracking, and review.
 
-  **Hands-on work is left to subagents. Flip the master switch off anytime to restore DSH to normal without restarting the session.**
-  - Allows 9 management actions by default
-    > `delegate`, `orchestrate`, `delegate_status`, `worktree_manage`, `send_message`, `interrupt_agent`, `todo_write`, `ask_user_question`, `compress`
+  **Hands-on work goes to subagents by default. Flip the master switch off anytime to restore DSH to normal without restarting the session.**
+  - Allows 8 base tools by default, excluding `compress`
+    > `delegate`, `orchestrate`, `delegate_status`, `worktree_manage`, `send_message`, `interrupt_agent`, `todo_write`, `ask_user_question`
   - Automatically allows native Agent Teams task-board tools (`team_task_*`) when enabled;
   - All other file, search, and terminal tools are hidden by default and can be toggled live in the right-hand panel.
 
@@ -90,13 +90,16 @@ It works smoothly alongside DSH's built-in collaboration tools and fills four pr
 
 **Custom scenario model routing workbench**: **Enable custom scenario model routing** in the middle-left pairs a toggle with a clickable summary bar that opens the master-detail workbench dialog:
   - Offers **6 built-in presets** and custom scenarios (up to **64 routes**), with per-route overrides for model, reasoning effort, and Agent Preset;
+  - Each complete route has three columns: model (with a PTC badge when applicable), reasoning effort, and scenario label. The editor always shows the label on the right. Presets have automatic read-only labels. Custom labels are editable and default to **Custom label** in the summary when blank. Labels never enter the prompt;
+  - Only custom routes show **Saved scenarios**. **Save custom scenario** stores only the description and label. Click **Apply scenario** below it and select a saved item to fill those fields in the current route. The model, reasoning effort, and Agent Preset stay unchanged. A route without a model remains a draft;
+  - Copies live in this client's local storage for the current origin. They survive route deletion and session resets. Clearing site data removes them. They are not shared across devices or origins;
   - When enabled, the plugin automatically injects the routing table into the main agent's system prompt before each delegation:
     - A scenario route is used only when the main agent judges that the task matches; otherwise the default subagent settings apply;
     - Explicit instructions in the current user message still take precedence.
 
 > _Saved as global plugin settings shared across all workspaces by default; turn on **Only for this session** to switch to independent session settings_
 
-![Custom Scenario Model Routing Workbench](docs/images/scenario-routing-dialog.png)
+![Custom Scenario Model Routing Workbench](docs/images/scenario-routing-dialog-en.png)
 
 > You can also specify a subagent model for a turn or workspace in your prompt / `AGENTS.md`
 
@@ -109,7 +112,7 @@ Inside a Git repo, the plugin spins up a separate temporary working directory fo
 Finished work is never merged into your main branch behind your back — you or the main model inspect the changes first, then explicitly merge or discard them.
 
 > Managed via `worktree_manage` to list, inspect diffs, merge (`merge` / `squash` / `ff-only`), discard, or prune;
-> Supports switching between auto-isolation, strict isolation, and shared workspace modes. Once a directory is cleaned up or discarded, associated retired subagents are permanently locked so later messages can never write back into your main checkout by mistake.
+> Choose automatic isolation, strict isolation, or a shared workspace. A successful merge removes the isolated directory and branch by default. Even if you keep them with `deleteAfterMerge: false`, the old Worktree stays locked. A message alone cannot resume work there.
 
 ---
 
@@ -162,16 +165,20 @@ The plugin exposes 4 orchestration and review tools exclusively to the main agen
 
 | Tool | What It Does | Common Parameters | Good to Know |
 | --- | --- | --- | --- |
-| `delegate` | Async task dispatch with reuse first | `prompt`, `description`, `writeScope` (required for writes), `readOnly`, `isolation`, `allowNewReason`, `cwd`, `provider` + `model`, optional `team_task_id` | A reusable inactive child under the same parent blocks new dispatch with `delegate-reuse-required` and `details.candidates`. If a new child is necessary, supply a nonblank `allowNewReason`. Running delegates receive background check-ins. |
+| `delegate` | Async dispatch with optional reuse by default | `prompt`, `description`, `writeScope` (required for writes), `readOnly`, `isolation`, `allowNewReason`, `cwd`, `provider` + `model`, optional `team_task_id` | Only `strict` returns `delegate-reuse-required` and `details.candidates` when compatible children exist. To start a new child anyway, supply a nonblank `allowNewReason`. Running delegates receive background check-ins. |
 | `orchestrate` | Parallel batch & multi-stage pipelines | `items` (1–64), `stages` (1–8, optional `schema`), `maxConcurrency` (1–16, default 4), `writeScope`, `readOnly`, `isolation`, `cwd`, optional top-level `team_task_id`; `provider` + `model` with optional `reasoning_effort` at the top level or per stage | Route priority: stage override > batch override > panel default. Items advance independently, reuse their own isolated directory, and run synchronously without background check-ins |
 | `delegate_status` | Query direct delegates or edit the next turn for an inactive direct delegate | `action` (`query` by default, `summary`, or `edit`), `childId` (required for `edit`), `includeCompleted` (query/summary default `true`), `limit` (1–64, default 20), `writeScope` / `readOnly` (**edit-only**, at least one for `edit`; omit both for `query`/`summary`) | `query` shows execution, lease, and Worktree states. `edit` saves `pendingNextTurn`. Use `send_message` to apply it and wake the same child. |
-| `worktree_manage` | List, inspect, merge, discard, or prune isolated directories | `action` (`list`/`inspect`/`merge`/`discard`/`prune`), `worktreeId` / `childId`, `strategy` (`merge`/`squash`/`ff-only`), `autoStageDirty`, `deleteAfterMerge`, `force`, `dryRun` | `inspect` shows the live diff, commits, and dirty state, including untracked paths. Merge conflicts preserve the Worktree for review. Cleaning up or discarding locks retired workers. |
+| `worktree_manage` | Manage or switch Worktrees | `action` (`list`/`inspect`/`merge`/`discard`/`prune`/`recheckout`), `worktreeId` / `childId`, `strategy` (`merge`/`squash`/`ff-only`), `autoStageDirty`, `deleteAfterMerge`, `force`, `dryRun` | `inspect` shows the live diff, commits, and dirty state, including untracked paths. Merge conflicts preserve the Worktree for review. `recheckout` accepts only `childId` as its target. |
 
 In v1.0.4, call `delegate_status` with `{"action":"summary","limit":5}` for a read-only delivery report. Counts cover all retained delegates under the calling root before the display limit applies. Each batch stage counts once. Use `childId` to retrieve a specific delegate even after 64 others have started. A review entry identifies its Worktree, a merged entry includes the recorded merge commit, and an uncertain wakeup identifies the action to check before retrying. An accepted wakeup awaiting a run is listed separately.
 
 `writeScope` and `readOnly` are only for `edit`; omit both for `query` / `summary`. An explicit `query` / `summary` that accidentally includes boolean `readOnly` and/or empty `writeScope: []` ignores those fields, adds a notice at the top of the result, and lists them in `details.ignoredParams`; it neither changes configuration nor filters by `readOnly`. Passing edit-only fields without an explicit `action`, with nonempty `writeScope`, or with invalid types is rejected with guidance to remove them or use `action: "edit"` with `childId`.
 
-To reuse an inactive child with a different write scope or read-only setting, first call `delegate_status` with `action: "edit"`, then use `send_message`. Before delivery, the plugin calls `replaceOwnerLease` to atomically replace the lease. A conflict prevents delivery, and a confirmed rejection rolls back the swap and restores the pending settings. If delivery is uncertain, the plugin keeps the new lease protection and blocks duplicate wakeups.
+**Continuing after a merge:** Verify that the original Worktree was merged and the direct, non-batch child is still loaded, settled, and idle, with no write lease, pending messages, or outstanding deliveries. Call `worktree_manage` with `{"action":"recheckout","childId":"CHILD_ID"}`. The plugin creates a new Worktree from the current source branch and switches the host working directory. The old tree stays locked with its commit history intact. The child does not wake automatically. Start a new delegate if the tree was discarded, the child was unloaded, the policy is `independent`, or the host cannot switch and verify the directory.
+
+After switching or when reusing an unlocked idle child, call `delegate_status` with `action: "edit"` if the write scope or read-only setting needs to change, then use `send_message`. Before delivery, the plugin calls `replaceOwnerLease` to atomically replace the lease. A conflict prevents delivery, and a confirmed rejection rolls back the swap and restores the pending settings. If delivery is uncertain, the plugin keeps the new lease protection and blocks duplicate wakeups.
+
+**When a handoff ends the turn:** With dispatch on and collaboration off, a successful `delegate` activation or `send_message` handoff ends the main agent's turn normally after the entire tool batch finishes. If some calls fail, the plugin sends a correction notice where supported. Otherwise, check the results and handle only failed calls. Without host support for `concludeTurn`, the plugin asks the agent to wait in its prompt and cannot guarantee an automatic stop.
 
 `readOnly` is available when **Enable the read-only parameter** is on for the current session. The same setting applies when editing the next turn to be read-only. With the option off, pass `isolation: "shared"` for read-only research, include the required `writeScope`, and explicitly tell the subagent to leave files untouched.
 
@@ -201,7 +208,7 @@ When native Agent Teams is on for the host's root session and dispatch mode perm
 
 | npm Package | Plugin Version | Supported DSH Host | Notes |
 | --- | --- | --- | --- |
-| `@sshirkit/dsh-orchestrator` | `v1.1.5` | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` (starting at `alpha.1`), `0.3.0-alpha.1` | One package detects the tool registry and model catalog APIs independently. No manual switch is required. |
+| `@sshirkit/dsh-orchestrator` | `v1.2.0` | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` (starting at `alpha.1`), `0.3.0-alpha.1` | One package detects the tool registry and model catalog APIs independently. No manual switch is required. |
 | `@sshirkit/dsh-orchestrator` | `v1.0.0` through `v1.1.4` | `>=0.2.2-rc.2 <0.2.3-0` | Verified through `0.2.2-rc.5`. Upgrade the plugin when moving to the newer DSH prereleases listed above. |
 | `dsh-orchestrator` (earlier unscoped package) | `v0.8.0` – `v0.8.2` | **DSH `<= 0.2.2-rc.1`** | Stay on `v0.8.2` if you cannot upgrade the host yet. |
 
@@ -250,30 +257,30 @@ The bilingual panel follows DSH's locale, is `734px` wide with a `500px` left co
 
 - **Enable dispatch mode** toggles the main-agent whitelist gate for open conversations.
 - **Default subagent model / Reasoning effort / Agent Preset** form a compact `3:2:3` row at the top left. The model supports keyword search, and Agent Presets come from the host's `agentPresets.list`; leaving the preset empty inherits the main agent's preset, allowing combinations such as a regular main agent with PTC subagents. Changes apply from the next dispatch unless a task or stage overrides them. DSH's native model selector manages the main-agent model.
-- **Enable custom scenario model routing** sits in the middle of the left column as a standard switch row and embedded clickable summary bar. The bar opens a master-detail workbench dialog: a row-based scenario list on the left and one editor on the right, with preset/custom segments, a wide multiline input, prompt-line preview, and model / reasoning-effort / Agent Preset overrides. It offers 6 built-in presets and custom scenarios (up to 64 routes). The dialog's left pane takes `28%`: bright model titles carry subtle effort / Preset and PTC badges, above gray single-line scenario descriptions with ellipsis. Global mode shares routes across workspaces; session mode isolates them by session. When enabled, the table is injected into the main agent's system prompt before each delegation; the main agent decides whether a scenario applies, unmatched tasks use the default subagent settings, and explicit instructions in the current user message still take precedence.
-- **Subagent check interval (seconds)**, **Subagent check count**, and **Unlimited checks** sit at the bottom left in two columns aligned on the same row and can be adjusted while workers run.
-- The **right-hand `Allowed Tools` checklist** lets you search, select tools for the main agent, and reset the list.
+- **Enable custom scenario model routing** sits in the middle of the left column. Click the summary to open the editor. The left pane lists models and scenario labels. On the right, choose one of 6 built-in presets or enter a custom description, then set the model, reasoning effort and Agent Preset. You can configure up to 64 routes. Global mode shares routes across workspaces; session mode isolates them by session. When enabled, the table is injected into the main agent's system prompt before each delegation; the main agent decides whether a scenario applies, unmatched tasks use the default subagent settings, and explicit instructions in the current user message still take precedence.
+- Open **Subagent behavior → Settings** at the bottom left. The dialog shows the current reuse policy. Click the row to expand or collapse the three options. The archive timeout is in minutes; 0 disables automatic archiving. Independent dispatch locks this field. The check interval and count have separate rows. Turning on unlimited checks displays **Unlimited** in the count field. Turning it off restores the previous count. The dialog also controls history inheritance, the read-only parameter, and peer consultation.
+- The **right-hand `Allowed Tools` checklist** lets you search, select tools, reset the list, and show tool origins. Known third-party registration metadata helps identify more origins, but coverage is not exhaustive. Missing metadata or conflicting owners across scopes leave the origin unknown without affecting permissions.
 
-**Only for this session** and **More** sit above a divider at the top of the right column. The switch applies to the entire panel. Turning it on saves a snapshot of the current settings, and subsequent edits stay in this session. The snapshot covers **13** settings: `enabled`, `worktreeIsolationEnabled`, `delegateInheritContextEnabled`, `readOnlyEnabled`, `peerReadOnlyConsultEnabled`, `workerRoute`, `workerAgentPreset`, `scenarioRoutingEnabled`, `scenarioRoutingEntries`, `superviseIntervalSeconds`, `superviseMaxNoticesPerChild`, `superviseUnlimited`, and `allowedTools` (no longer `mainRoute`; that field is automatically ignored in older records). Complete older 12-field snapshots automatically receive `workerAgentPreset: ""` on read, preserving compatibility without rewriting disk records. Earlier explicit session snapshots without `delegateInheritContextEnabled` keep it off; legacy records containing only a tool whitelist still inherit global defaults.
+**Only for this session** at the top right applies to the entire panel. Turning it on saves a snapshot, and subsequent edits stay in this session. The snapshot covers dispatch, main-agent collaboration, reuse policy, idle timeout, isolation, history inheritance, read-only parameters, peer consultation, worker routes and presets, scenario routing, supervision, and the tool whitelist. It excludes `mainRoute`. Complete older snapshots receive missing policy defaults on read without rewriting disk records. Missing `workerAgentPreset` defaults to an empty string and missing `delegateInheritContextEnabled` stays off. Whitelist-only records still inherit global defaults.
 
 Session mode leaves global settings intact, and custom scenario routes inherit the global table when there is no session override. Turning **Only for this session** off opens a confirmation dialog: only confirmation discards and clears all independent settings for this session and restores inheritance from global defaults. **Cancel** or `Esc` leaves session settings unchanged. If session storage is unavailable, the switch is disabled and explicit global editing is still available.
 
-**More** opens a separate dialog centered in the conversation, with the following 4 advanced switches. Dismiss it with the close button, `Esc`, or a click on the backdrop.
+**More** includes the main-agent collaboration switch (experimental). The following notes cover worktree isolation and related switches in **Subagent behavior**:
 
 - **Enable Git Worktree isolation by default** (`worktreeIsolationEnabled`, defaults to `true`) controls isolation for Git write tasks using `isolation: "auto"`.
 - **Inherit main-session history for new delegate subagents** (`delegateInheritContextEnabled`): Off by default; applies to the next new delegate subagent and copies completed turns only (the task prompt carries the current turn). Native subagent_fork does not support forking main-session context after changing the subagent model or Agent Preset (this plugin restores cross-model switching at creation, while an independent Agent Preset still falls back to spawn without history). Combined with main/subagent tool-table changes and any model switch, main-agent KV cache is guaranteed to miss—use sparingly with large contexts. An unsupported host rejects creation; turn this off to retry. With **Only for this session** off, edits change global defaults across workspaces; with it on, edits stay in the current session snapshot. Reusing a subagent through `send_message` and running `orchestrate` are unaffected. On the first turn there are no completed turns to copy. Inherited history is sent to the selected subagent model or provider and adds input token cost. Native tool visibility and authorization rules remain in force.
 - **Enable the read-only parameter** (`readOnlyEnabled`, defaults to `false`) controls whether `delegate` and `orchestrate` expose and accept `readOnly`. With it off, the model is directed to use `isolation: "shared"` for read-only research that needs no isolation. If you enable it, we recommend also enabling **Allow peer consultation**.
-- **Allow peer consultation** (`peerReadOnlyConsultEnabled`, defaults to `false`) lets subagents with the same parent in one session share an index of the files they have read and ask each other about that context via `send_message`. The index contains only paths and locations. The main agent silently filters recognized peer consultation relays.
+- **Allow peer consultation** (`peerReadOnlyConsultEnabled`, defaults to `false`) lets sibling subagents in one session share a read-file index and consult each other via `send_message`. The index contains only paths and locations, but updated summaries and replies can add context tokens. The main agent filters recognized peer consultation relays.
 
 When the composer is centered on the new-session screen (the Hero layout), the Dispatch panel respects the viewport's safe edges and can open above or below the button to avoid being clipped by the top navigation bar.
 
 ## Inline Plugin Settings Page
 
-In DSH's **Plugins → Installed plugins**, click the `@sshirkit/dsh-orchestrator` card or the `orchestrator` row below it to edit all 15 global dispatch settings inline. Edits here sync with the composer's Dispatch panel in real time.
+In DSH's **Plugins → Installed plugins**, click the `@sshirkit/dsh-orchestrator` card or the `orchestrator` row below it to edit global dispatch settings inline. Edits here sync with the composer's Dispatch panel in real time.
 
 ## Three-Tier Description Mode
 
-The composer Dispatch panel, the **More** settings dialog, and the inline plugin page share one **Minimal / Tooltip / Expanded** description mode, with Minimal as the default:
+The Dispatch panel, the **Subagent behavior** and **More** dialogs, and the plugin settings page share one description mode. It also applies to the reuse policies and idle archive timeout. The default is **Minimal**:
 
 - **Minimal** hides static descriptions and `?` buttons while keeping every control, count, and live alert;
 - **Tooltip** shows a `?` beside titles on hover or focus, and `Esc` closes only the tooltip, not the panel;
@@ -283,7 +290,7 @@ The choice is stored in the browser's `localStorage`, survives reloads, and upda
 
 ## Configuration Reference
 
-All 19 user-configurable fields below are `volatile` (dynamic hot config, no restart required: execution gates reread per call, tool surfaces update on the next request, and worker routes apply on the next dispatch):
+The user-configurable fields below are `volatile` (no restart required: execution gates reread per call, tool surfaces update on the next request, and worker routes apply on the next dispatch):
 
 | Field | Default | Description |
 | --- | --- | --- |
@@ -292,14 +299,17 @@ All 19 user-configurable fields below are `volatile` (dynamic hot config, no res
 | `delegateInheritContextEnabled` | `false` | Off by default; applies to the next new delegate subagent and copies completed turns only (the task prompt carries the current turn). Native subagent_fork does not support forking main-session context after changing the subagent model or Agent Preset (this plugin restores cross-model switching at creation, while an independent Agent Preset still falls back to spawn without history). Combined with main/subagent tool-table changes and any model switch, main-agent KV cache is guaranteed to miss—use sparingly with large contexts. An unsupported host rejects creation; turn this off to retry. Session snapshots can override the global default. |
 | `readOnlyEnabled` | `false` | Enables `readOnly` for `delegate` and `orchestrate`. When off, both tools hide and reject the argument, and the model is prompted to use the shared workspace for read-only research. |
 | `peerReadOnlyConsultEnabled` | `false` | Lets sibling subagents in one session share a read-file index and consult each other via `send_message`. |
-| `allowedTools` | Unset (9 base tools; plus 4 registered native Team tools when `allowAgentTeam: true`) | Explicit main-agent tool whitelist. An explicit array (including `[]`) **replaces** the defaults rather than appending. The panel's `Allowed Tools` checklist updates this field when **Only for this session** is off. |
+| `childReusePolicy` | `adaptive` | `adaptive` allows reuse for related work or a fresh start. `strict` requires reuse only for safe, idle direct children with a compatible route, preset, isolation mode, and directory. `independent` blocks manual wakeups of settled delegates. All three policies exclude archived children and preserve messages to running children and automatic retries. |
+| `childIdleTimeoutMinutes` | `0` | A positive integer (up to 525600) archives a child when that many minutes have elapsed since its last run ended. History, deliveries, and worktrees remain available, but manual wakeups, next-turn edits, and `recheckout` are blocked. `0` stops new archives. Increasing or disabling the timeout never restores archived children. The timer only approximates the provider’s prompt cache TTL and does not detect cache hits. |
+| `mainAgentCollaborationEnabled` | `false` | Main-agent collaboration (in testing). Delegation stays preferred, but handoffs no longer automatically end the turn. The default list adds file, search, and command tools. Custom lists take precedence, and write conflict checks and host permissions still apply. |
+| `allowedTools` | Unset (8 base tools; plus 4 registered native Team tools when `allowAgentTeam: true`) | Explicit main-agent tool whitelist. An explicit array (including `[]`) **replaces** the defaults rather than appending. The panel's `Allowed Tools` checklist updates this field when **Only for this session** is off. |
 | `allowAgentTeam` | `true` | Controls only the main agent's access to native task-board tools (`team_task_*`) in dispatch mode; it does not switch host Agent Teams on or off. `false` overrides the session and global whitelists. When the root session has native Agent Teams on and its whitelist permits `team_task_create`, the main agent can create a shared goal and pass its ID as optional `team_task_id` for subagents to read. |
 | `workerProvider` | `""` | Default worker route provider. When no explicit override applies, both this and `workerModel` are required; there is no fallback to the main model. |
 | `workerModel` | `""` | Default worker route model; same requirement as above. |
 | `workerReasoningEffort` | `""` | Default worker reasoning effort; leave empty to let the chosen worker model use its own default. |
 | `workerAgentPreset` | `""` | Default subagent Agent Preset ID; empty inherits the main agent's preset. Scenario routes and per-call `delegate` / `orchestrate` `agent_preset` can override it; `"inherit"` / `"__inherit__"` force inheritance. An independent preset makes `delegate` use `spawn` without history. |
 | `scenarioRoutingEnabled` | `false` | Enables global custom scenario model routing for subagents across all workspaces; session settings override it when **Only for this session** is on. |
-| `scenarioRoutingEntries` | `[]` | Global custom scenario routing table (up to 64 entries, each containing `scenario`, `provider`, `model`, `reasoningEffort`, and optional `agentPreset`). Empty `agentPreset` follows the default subagent preset; `"__inherit__"` forces the main agent's preset. |
+| `scenarioRoutingEntries` | `[]` | Global custom scenario routing table (up to 64 entries, each containing `scenario`, `provider`, `model`, and optional `reasoningEffort`, `agentPreset`, `scenarioLabel`). `scenarioLabel` is display-only. Empty `agentPreset` follows the default subagent preset; `"__inherit__"` forces the main agent's preset. |
 | `superviseEnabled` | `true` | Master switch for background sidecar supervision (in the host plugin settings card). |
 | `superviseIntervalSeconds` | `600` | Sidecar supervision interval in seconds (`10–86400`); changes apply immediately to running workers. |
 | `superviseMaxNoticesPerChild` | `3` | Maximum supervision notices per subagent (`0–20`). When unlimited checks are off, `0` disables supervision. |

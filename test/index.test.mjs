@@ -137,6 +137,7 @@ function fakeCtx({
 } = {}) {
   const state = {
     enabled, allowed, worktreeIsolationEnabled: undefined, readOnlyEnabled: false,
+    mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 0,
     delegateInheritContextEnabled: false, workerAgentPreset: '',
     scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
   }
@@ -191,6 +192,9 @@ function fakeCtx({
   }
   const config = {
     enabled: { get: () => state.enabled },
+    mainAgentCollaborationEnabled: { get: () => state.mainAgentCollaborationEnabled },
+    childReusePolicy: { get: () => state.childReusePolicy },
+    childIdleTimeoutMinutes: { get: () => state.childIdleTimeoutMinutes },
     worktreeIsolationEnabled: { get: () => state.worktreeIsolationEnabled },
     readOnlyEnabled: { get: () => state.readOnlyEnabled },
     delegateInheritContextEnabled: { get: () => state.delegateInheritContextEnabled },
@@ -366,9 +370,9 @@ test('a main agent is guarded, and the surface carries only the shipped whitelis
   assert.match(guards[0]({ name: 'subagent' }), /"subagent" is not available to the main agent/)
 })
 
-test('the shipped whitelist contains nine planning and acceptance tools, and every other name is refused', () => {
+test('the shipped whitelist contains eight planning and acceptance tools, and every other name is refused', () => {
   const shipped = mod.DEFAULT_ALLOWED_TOOLS
-  assert.equal(shipped.length, 9)
+  assert.equal(shipped.length, 8)
   for (const name of [
     'delegate',
     'delegate_status',
@@ -378,12 +382,12 @@ test('the shipped whitelist contains nine planning and acceptance tools, and eve
     'interrupt_agent',
     'todo_write',
     'ask_user_question',
-    'compress',
   ]) {
     assert.equal(shipped.includes(name), true, name)
     assert.equal(allowGuard(shipped)({ name }), undefined, name)
   }
   for (const name of [
+    'compress',
     'read',
     'edit',
     'write',
@@ -420,9 +424,8 @@ test('the shipped whitelist contains nine planning and acceptance tools, and eve
   const { agent, guards } = fakeAgent()
   created({ agent, source: 'create' })
   const names = namesOf(ctx.tools.definitions(agent))
-  assert.equal(names.includes('compress'), true, 'compress is whitelisted, so it stays declared')
-  assert.equal(guards[0]({ name: 'compress' }), undefined, 'compress must pass the guard')
-  for (const name of ['ops_bash', 'read', 'decompress']) {
+  assert.equal(names.includes('compress'), false, 'compress requires an explicit whitelist entry')
+  for (const name of ['ops_bash', 'read', 'compress', 'decompress']) {
     assert.match(guards[0]({ name }), /is not available to the main agent/, name)
   }
   assert.equal(guards[0]({ name: 'delegate' }), undefined)
@@ -1055,6 +1058,130 @@ function beforeMessage(harness, exec, target) {
   assert.deepEqual(harness.handlerOptions.get('tools/pre-execute'), { global: true })
   return harness.handlers.get('tools/pre-execute')({ ...exec, name: 'send_message', arguments: { agent: target } }, async () => ({ kind: 'continue' }))
 }
+
+test('dispatch control uses confirmed launches and running messages but independent mode blocks idle resume', async () => {
+  assert.equal(mod.Config.fields.mainAgentCollaborationEnabled.defaultValue, false)
+  assert.equal(mod.Config.fields.childReusePolicy.defaultValue, 'adaptive')
+  assert.equal(mod.Config.fields.childIdleTimeoutMinutes.defaultValue, 0)
+  assert.equal(mod.Config.fields.toolOrigins.defaultValue, undefined)
+  const child = fakeAgent({ id: 'active-child', depth: 1 }).agent
+  child.status = 'running'
+  const h = start({ agents: new Map([[child.id, child]]), subagents: {
+    resolveMaxDepth: () => 1, startActivation: async () => ({ childId: child.id }),
+  } })
+  h.state.childReusePolicy = 'independent'
+  const exec = phase2Exec(process.cwd())
+  let count = 0
+  exec.concludeTurn = () => { count++ }
+  await toolNamed(h, 'delegate').execute({ ...isolatedClaim, isolation: 'shared', writeScope: ['a.js'] }, exec)
+  assert.equal(count, 1)
+  const send = () => h.handlers.get('tools/execute')({ ...exec, name: 'send_message', arguments: { agent: child.id } },
+    async () => ({ isError: false, value: { messageId: 'accepted' } }))
+  await send()
+  assert.equal(count, 2)
+  h.state.mainAgentCollaborationEnabled = true
+  await send()
+  assert.equal(count, 2)
+  const preflight = (agent) => h.handlers.get('tools/pre-execute')({ agent, name: 'edit', arguments: { file_path: 'a.js' } },
+    async () => ({ kind: 'continue' }))
+  assert.equal((await preflight(exec.agent)).kind, 'deny')
+  assert.equal((await preflight(child)).kind, 'continue')
+  child.status = 'idle'
+  await h.handlers.get('subagent/end')({ id: child.id, stopReason: 'completed' })
+  assert.match((await beforeMessage(h, exec, child.id)).reason, /delegate-independent/)
+  await assert.rejects(send(), /delegate-independent/)
+  const edit = () => toolNamed(h, 'delegate_status').execute({
+    action: 'edit', childId: child.id, writeScope: ['new.js'],
+  }, exec)
+  await assert.rejects(edit(), /delegate-independent|独立派发/)
+  h.state.childReusePolicy = 'adaptive'
+  await edit()
+})
+
+test('idle archive blocks manual wake by name and id and edit after timeout is disabled', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const child = fakeAgent({ id: 'idle-child', depth: 1 }).agent
+  child.status = 'running'
+  const h = start({ agents: new Map([[child.id, child]]), subagents: {
+    resolveName: async () => child.id, resolveMaxDepth: () => 1, startActivation: async () => ({ childId: child.id }),
+  } })
+  h.state.childIdleTimeoutMinutes = 1
+  const exec = phase2Exec(process.cwd())
+  await toolNamed(h, 'delegate').execute({ ...isolatedClaim, isolation: 'shared', writeScope: ['a.js'] }, exec)
+  now += 120_000
+  assert.notEqual((await beforeMessage(h, exec, child.id)).kind, 'deny')
+  child.status = 'idle'
+  await h.handlers.get('subagent/end')({ id: child.id, stopReason: 'completed' })
+  now += 59_999
+  assert.notEqual((await beforeMessage(h, exec, child.id)).kind, 'deny')
+  now++
+  h.state.childIdleTimeoutMinutes = 0
+  h.handlers.get('loader/volatile-update')()
+  assert.match((await beforeMessage(h, exec, 'alias')).reason, /delegate-archived/)
+  await assert.rejects(h.handlers.get('tools/execute')({ ...exec, name: 'send_message', arguments: { agent: child.id } },
+    () => assert.fail('no delivery')), /delegate-archived/)
+  await assert.rejects(toolNamed(h, 'delegate_status').execute({ action: 'edit', childId: child.id,
+    writeScope: ['new.js'] }, exec), /delegate-archived/)
+})
+
+test('idle archive recomputes deadlines on global updates without resetting idle time', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const child = fakeAgent({ id: 'deadline-child', depth: 1 }).agent
+  child.status = 'idle'
+  const h = start({ agents: new Map([[child.id, child]]), subagents: {
+    resolveMaxDepth: () => 1, startActivation: async () => ({ childId: child.id }),
+  } })
+  const exec = phase2Exec(process.cwd())
+  await toolNamed(h, 'delegate').execute({ ...isolatedClaim, isolation: 'shared', writeScope: ['scope.js'] }, exec)
+  await h.handlers.get('subagent/end')({ id: child.id, stopReason: 'completed' })
+  now += 70_000
+  for (const minutes of [1, 3, 0]) {
+    h.state.childIdleTimeoutMinutes = minutes
+    h.handlers.get('loader/volatile-update')()
+  }
+  assert.match((await beforeMessage(h, exec, child.id)).reason, /delegate-archived/)
+})
+
+test('mixed dispatch and failed tools receive one correction at normal turn stopping', async () => {
+  const h = start({ subagents: {
+    resolveMaxDepth: () => 1, startActivation: async () => ({ childId: 'mixed-child' }),
+  } })
+  const exec = phase2Exec(process.cwd())
+  const inputs = []
+  exec.agent.inject = (input) => inputs.push(input)
+  const frame = { ...exec, turn: 7, step: 1, messages: [{ source: { kind: 'user' } }] }
+  await h.handlers.get('agent/pre-step')(frame, async () => ({ kind: 'enter', messages: frame.messages }))
+  let concludesTurn = false
+  const call = { ...exec, name: 'delegate', concludeTurn() { concludesTurn = true } }
+  await toolNamed(h, 'delegate').execute({ ...isolatedClaim, isolation: 'shared', writeScope: ['target'] }, call)
+  h.handlers.get('tools/result')(call, { isError: false, concludesTurn })
+  h.handlers.get('tools/result')({ ...exec, name: 'delegate' }, { isError: true })
+  await h.handlers.get('agent/turn-stopping')(frame)
+  await h.handlers.get('agent/turn-stopping')(frame)
+  assert.equal(inputs.length, 1)
+  assert.equal(inputs[0].source.kind, 'orchestrator-batch-repair')
+})
+
+test('both queryParent and delivery summary preserve a first query then stop unchanged polling', async () => {
+  const h = start({ subagents: {
+    resolveMaxDepth: () => 1, startActivation: async () => ({ childId: 'poll-child' }),
+  } })
+  const exec = phase2Exec(process.cwd())
+  await toolNamed(h, 'delegate').execute({ ...isolatedClaim, isolation: 'shared', writeScope: ['b.js'] }, exec)
+  const status = toolNamed(h, 'delegate_status')
+  for (const action of ['query', 'summary']) {
+    let count = 0
+    for (const step of [1, 2]) {
+      const messages = step === 1 ? [{ source: { kind: 'user' } }] : []
+      await h.handlers.get('agent/pre-step')({ ...exec, turn: 1, step, messages }, async () => ({ kind: 'enter', messages }))
+      const value = await status.execute({ action }, { ...exec, concludeTurn: () => { count++ } })
+      assert.equal(value.details.counts.running, 1)
+      assert.equal(count, step - 1)
+    }
+  }
+})
 
 test('context inheritance defaults off and the session Remote receives live global and local settings', async (t) => {
   assert.equal(mod.Config.fields.delegateInheritContextEnabled.defaultValue, false)
@@ -3053,6 +3180,7 @@ test('todo tracker exposes explicit invalidate and forget without resurrecting e
 test('workerAgentPreset config, session Remote, delegate description downgrade, and scenario prompt column integrate cleanly', async (t) => {
   assert.equal(mod.Config.fields.workerAgentPreset.defaultValue, '')
   assert.equal(mod.Config.fields.scenarioRoutingEntries.inner.fields.agentPreset.defaultValue, '')
+  assert.equal(mod.Config.fields.scenarioRoutingEntries.inner.fields.scenarioLabel.defaultValue, '')
 
   const a = fakeAgent({ id: 'A' }).agent
   a.session.id = a.id
@@ -3123,13 +3251,15 @@ test('workerAgentPreset config, session Remote, delegate description downgrade, 
     scenarioRoutingEnabled: true,
     scenarioRoutingEntries: [
       { scenario: '批量处理', provider: 'p', model: 'm', reasoningEffort: 'max', agentPreset: 'worker-ptc' },
-      { scenario: '验收', provider: 'p', model: 'm2', agentPreset: '__inherit__' },
+      { scenario: '验收', provider: 'p', model: 'm2', agentPreset: '__inherit__', scenarioLabel: 'QA-label' },
     ],
   }, initial.revision)
   assert.equal(overridden.config.workerAgentPreset, '')
   assert.equal(scoped(a, 'delegate').description, describe(true))
 
   const promptText = contexts.get('orchestrator:scenario-model-routing').text({ agent: a })
+  assert.equal(overridden.config.scenarioRoutingEntries[1].scenarioLabel, 'QA-label')
+  assert.doesNotMatch(promptText, /QA-label/)
   assert.match(promptText, /\| 使用场景 \| provider \| model \| reasoning_effort \| agent_preset \|/)
   assert.match(promptText, /\| 批量处理 \| `p` \| `m` \| `max` \| `worker-ptc` \|/)
   assert.match(promptText, /\| 验收 \| `p` \| `m2` \| - \| `inherit` \|/)
