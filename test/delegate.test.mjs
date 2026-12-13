@@ -486,7 +486,7 @@ test('the description keeps the main-agent rule and the execute contract, withou
   assert.match(tool.describeFor(allowed, { mainAgentCollaborationEnabled: true }), /主代理协同执行/)
   assert.match(tool.description, /写任务每轮重取租约，冲突或锁树时停止，结束后释放租约/)
   assert.match(tool.description, /已授权任务在新会话或压缩后直接继续/)
-  assert.match(tool.description, /独立任务同轮派发。整批成功交接后立即结束本回合，等待完成通知。勿轮询/)
+  assert.match(tool.description, /独立任务同轮派发，派发或交接前须在同一步正文向用户简述阶段结论与安排。整批成功交接后立即结束本回合，等待完成通知。勿轮询/)
   assert.ok(tool.description.indexOf('按任务相关性') < tool.description.indexOf('独立任务同轮派发'))
   // The retry contract.
   assert.match(tool.description, /子代理无收尾中断时插件会自动重试，期间勿重派/)

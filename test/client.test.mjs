@@ -3785,12 +3785,42 @@ test('the model list flips above the row and stays clickable at the bottom of th
   // Capped and scrollable: the last option is reachable instead of clipped away.
   assert.equal(list.props.style.overflowY, 'auto')
   assert.equal(list.props.style.left, 40)
-  assert.equal(list.props.style.width, 320)
+  assert.equal(list.props.style.width, 400)
   // Scroll and resize are watched while it is open, and released when it closes.
   assert.ok(fakeWindow.listeners.includes('resize'))
   assert.ok(fakeWindow.listeners.includes('scroll'))
   row.view.unmount()
   assert.deepEqual(fakeWindow.listeners, [])
+})
+
+test('model lists expand independently, wrap long names and fit the viewport', (ctx) => {
+  const previousWidth = fakeWindow.innerWidth
+  ctx.after(() => { fakeWindow.innerWidth = previousWidth })
+  const name = 'provider/' + 'long-model-name'.repeat(8)
+  const groups = [{ id: 'test', name, models: [{ id: 'model', name }] }]
+  for (const [viewport, left, width, expectedLeft, expectedWidth] of [
+    [907, 8, 210, 8, 400],
+    [907, 680, 210, 499, 400],
+    [320, 24, 210, 8, 304],
+    [907, 40, 480, 40, 480],
+  ]) {
+    fakeWindow.innerWidth = viewport
+    const row = mountRow({ groups, rect: { top: 80, bottom: 110, left, width } })
+    row.open()
+    const style = row.listbox().props.style
+    assert.equal(row.trigger().props.style.width, '100%')
+    assert.equal(style.left, expectedLeft)
+    assert.equal(style.width, expectedWidth)
+    assert.equal(style.overflowX, 'hidden')
+    assert.equal(style.overflowY, 'auto')
+    assert.equal(style.gridTemplateColumns, 'minmax(0, 1fr)')
+    assert.equal(style.overflowWrap, 'anywhere')
+    const choice = row.choices().at(-1)
+    assert.equal(choice.kids[0], name)
+    assert.equal(choice.props.style.whiteSpace, 'normal')
+    assert.equal(choice.props.style.overflowWrap, 'anywhere')
+    row.view.unmount()
+  }
 })
 
 test('the last model in the list is a real choice, and it saves that model', () => {
@@ -3846,7 +3876,7 @@ test('the open model list is portalled to the document body, not the composer su
   assert.equal(list.props.style.position, 'fixed')
   assert.equal(list.props.style.top, 158)
   assert.equal(list.props.style.left, 40)
-  assert.equal(list.props.style.width, 320)
+  assert.equal(list.props.style.width, 400)
   const field = nodes(portal).find((node) => node.type === 'input')
   // The filter is focused from an effect with `preventScroll`; a plain `autoFocus` would make the
   // browser scroll the composer's scroll containers to reveal the field.

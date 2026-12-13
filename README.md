@@ -208,7 +208,7 @@ When native Agent Teams is on for the host's root session and dispatch mode perm
 
 | npm Package | Plugin Version | Supported DSH Host | Notes |
 | --- | --- | --- | --- |
-| `@sshirkit/dsh-orchestrator` | `v1.2.1`–`v1.2.2` | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` (starting at `alpha.1`), `>=0.3.0-0 <0.4.0-0` | DSH accepts stable and prerelease `0.3.x` versions, including `0.3.0-rc.1` and RCs of later patches. |
+| `@sshirkit/dsh-orchestrator` | `v1.2.1`–`v1.2.3` | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` (starting at `alpha.1`), `>=0.3.0-0 <0.4.0-0` | DSH accepts stable and prerelease `0.3.x` versions, including `0.3.0-rc.1` and RCs of later patches. |
 | `@sshirkit/dsh-orchestrator` | `v1.1.5` through `v1.2.0` | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` (starting at `alpha.1`), `0.3.0-alpha.1` | One package detects the tool registry and model catalog APIs independently. No manual switch is required. |
 | `@sshirkit/dsh-orchestrator` | `v1.0.0` through `v1.1.4` | `>=0.2.2-rc.2 <0.2.3-0` | Verified through `0.2.2-rc.5`. Upgrade the plugin when moving to the newer DSH prereleases listed above. |
 | `dsh-orchestrator` (earlier unscoped package) | `v0.8.0` – `v0.8.2` | **DSH `<= 0.2.2-rc.1`** | Stay on `v0.8.2` if you cannot upgrade the host yet. |

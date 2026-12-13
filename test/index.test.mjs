@@ -3493,3 +3493,41 @@ test('agent/created and syncDelegatedChildModel safely skip root agents, incompl
   await assert.doesNotReject(() => created({ agent: throwingCurrent, source: 'create' }))
   assert.equal(logs.warn.some((line) => line.includes('child-throw-current') && line.includes('projection unavailable')), true)
 })
+
+test('silent delegate handoff injects one summary notice at turn stopping while visible text emits none', async () => {
+  let seq = 0
+  const h = start({ subagents: {
+    resolveMaxDepth: () => 1, startActivation: async () => ({ childId: `handoff-child-${++seq}` }),
+  } })
+  const exec = phase2Exec(process.cwd())
+  const inputs = []
+  exec.agent.inject = (input) => inputs.push(input)
+  await h.created({ agent: exec.agent, source: 'create' })
+
+  const step1 = { ...exec, turn: 10, step: 1, messages: [{ source: { kind: 'user' } }] }
+  await h.handlers.get('agent/pre-step')(step1, async () => ({ kind: 'enter', messages: step1.messages }))
+  h.handlers.get('session/event')(exec.agent.session, {
+    type: 'assistant/message',
+    data: { turn: 10, message: { content: [{ type: 'thinking', thinking: 'dispatching' }, { type: 'tool-call', name: 'delegate' }] } },
+  })
+  let concludes1 = false
+  const call1 = { ...exec, name: 'delegate', concludeTurn() { concludes1 = true } }
+  await toolNamed(h, 'delegate').execute({ ...isolatedClaim, isolation: 'shared', writeScope: ['a.js'] }, call1)
+  h.handlers.get('tools/result')(call1, { isError: false, concludesTurn: concludes1 })
+  await h.handlers.get('agent/turn-stopping')(step1)
+  assert.equal(inputs.length, 1)
+  assert.equal(inputs[0].source.kind, 'orchestrator-handoff-summary')
+
+  const step2 = { ...exec, turn: 11, step: 1, messages: [{ source: { kind: 'user' } }] }
+  await h.handlers.get('agent/pre-step')(step2, async () => ({ kind: 'enter', messages: step2.messages }))
+  h.handlers.get('session/event')(exec.agent.session, {
+    type: 'assistant/message',
+    data: { turn: 11, message: { content: [{ type: 'text', text: '已派发子代理处理。' }] } },
+  })
+  let concludes2 = false
+  const call2 = { ...exec, name: 'delegate', concludeTurn() { concludes2 = true } }
+  await toolNamed(h, 'delegate').execute({ ...isolatedClaim, isolation: 'shared', writeScope: ['b.js'] }, call2)
+  h.handlers.get('tools/result')(call2, { isError: false, concludesTurn: concludes2 })
+  await h.handlers.get('agent/turn-stopping')(step2)
+  assert.equal(inputs.length, 1)
+})
