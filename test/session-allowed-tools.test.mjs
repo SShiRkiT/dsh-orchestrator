@@ -15,7 +15,7 @@ import { encodeRecordKey } from '../lib/state-store.js'
 function defaultConfig(allowedTools = []) {
   return {
     ...legacyConfig(allowedTools),
-    mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 0,
+    mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
   }
 }
 

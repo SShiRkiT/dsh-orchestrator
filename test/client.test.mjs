@@ -1001,11 +1001,13 @@ test('delegate history uses the shared accessible Switch with bilingual history 
     const setting = field.toggle()
     assert.equal(setting.props.label, dictionary['delegateInheritContext.label'])
     assert.equal(setting.props.hint, dictionary['delegateInheritContext.hint'])
-    assert.match(setting.props.label, language === 'zh' ? /新建 delegate 子代理.*主会话历史/ : /new delegate subagents/)
+    assert.match(setting.props.label, language === 'zh' ? /新建 delegate 子代理.*主会话历史/ : /new delegate subagents/i)
     assert.match(setting.props.hint, language === 'zh' ? /已完成轮次.*本轮信息由任务提示携带/ : /completed turns only.*task prompt carries the current turn/)
-    assert.match(setting.props.hint, language === 'zh' ? /官方原生 subagent_fork 不支持在调整子代理模型或 Agent Preset 后同源 fork 主代理上下文.*本插件在创建时补齐了跨模型切换/ : /Native subagent_fork does not support forking main-session context after changing the subagent model or Agent Preset.*this plugin restores cross-model switching at creation/)
-    assert.match(setting.props.hint, language === 'zh' ? /主\/子代理工具表变动以及切换非主代理模型.*主代理 KV cache 必定不命中.*大上下文请慎用/ : /main\/subagent tool-table changes and any model switch.*main-agent KV cache is guaranteed to miss.*use sparingly with large contexts/)
-    assert.match(setting.props.hint, language === 'zh' ? /指定独立 Agent Preset 时仍会自动改走 spawn 不继承历史/ : /independent Agent Preset still falls back to spawn without history/)
+    assert.match(setting.props.hint, language === 'zh' ? /服务商.*增加首轮输入.*可能降低缓存命中率/ : /provider.*increases initial input.*may reduce cache hits/)
+    assert.match(setting.props.hint, language === 'zh'
+      ? /缓存输入收费.*即使命中缓存.*主会话历史越长.*首轮费用/
+      : /charges for cached input.*longer main session.*cost.*first request.*cache hit/)
+    assert.match(setting.props.hint, language === 'zh' ? /跨模型继承.*独立 Agent Preset.*spawn，不继承历史/ : /Cross-model inheritance.*independent Agent Preset.*spawn without history/)
     assert.match(setting.props.hint, language === 'zh' ? /拒绝新建.*关闭/ : /rejects creation.*turn this off/)
     const view = mount(setting.type, setting.props)
     test.after(view.unmount)
@@ -1455,7 +1457,7 @@ const settleSessionPanel = () => new Promise((resolve) => setImmediate(resolve))
 const sessionDefaults = (allowedTools = []) => ({
   enabled: true, worktreeIsolationEnabled: true, delegateInheritContextEnabled: false,
   readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
-  mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 0,
+  mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
   workerRoute: null, workerAgentPreset: '', scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
   superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
   superviseUnlimited: false, allowedTools,
@@ -2398,8 +2400,8 @@ test('the main body portal keeps dispatch fields left and orders the right colum
   assert.equal(behavior.tree.kids[0].kids[0].props['data-panel'], 'subagent-behavior')
   const rows = behavior.tree.kids[0].kids[0].kids
   assert.equal(rows[1].props.role, 'separator')
-  assert.equal(rows[3].type, T.SuperviseIntervalField)
-  assert.equal(rows[4].type, T.SuperviseCountField)
+  const fields = nodes(behavior.tree).filter(node => [T.ReuseSettings, T.SuperviseIntervalField, T.SuperviseCountField].includes(node.type))
+  assert.deepEqual(fields.map(node => node.type), [T.ReuseSettings, T.SuperviseIntervalField, T.SuperviseCountField])
   assert.deepEqual(nodes(behavior.tree).flatMap((node) => node.props?.field ?? []),
     ['delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled'])
   for (const component of [T.SuperviseIntervalField, T.SuperviseCountField]) {
@@ -2418,6 +2420,69 @@ test('the main body portal keeps dispatch fields left and orders the right colum
   assert.equal(list.kids[1].props.role, 'group')
 })
 
+test('cache results are bilingual, keyboard accessible and never write settings', (t) => {
+  const dictionaries = workspaceTranslations(t)
+  t.after(() => T.resetDetailModeForTest())
+  for (const dictionary of [dictionaries.zh, dictionaries.en]) {
+    for (const mode of ['minimal', 'tooltip', 'expanded']) {
+      T.resetDetailModeForTest(mode)
+      const view = mount(T.MoreSettingsPanel, {
+        behavior: true, config: { childIdleTimeoutMinutes: 0 }, editable: false,
+        t: key => dictionary[key], saveField: () => assert.fail('guide must be read-only'),
+      })
+      t.after(view.unmount)
+      const dialog = () => view.tree.kids[0].kids[0]
+      const toggle = () => nodes(dialog()).find(node => node.props?.['data-action'] === 'toggle-guide')
+      assert.equal(toggle().kids[0], dictionary['guide.title'])
+      assert.equal(toggle().props['aria-expanded'], false)
+      assert.equal(dialog().kids[0].kids.at(-2), toggle())
+      toggle().props.onClick()
+      assert.equal(toggle().props['aria-expanded'], true)
+      assert.equal(dialog().kids.at(-1).props.style.display, 'none')
+      const guide = mountPickerChild(view, node => node.type?.name === 'CacheResults')
+      t.after(guide.unmount)
+      assert.equal(guide.tree.props.tabIndex, 0)
+      assert.equal(guide.tree.props.style.overflowY, 'auto')
+      const text = nodes(guide.tree).flatMap(node => node.kids).filter(kid => typeof kid === 'string')
+      const tables = nodes(guide.tree).filter(node => node.type === 'table')
+      assert.equal(tables.length, 1)
+      const rows = nodes(tables[0]).filter(node => node.type === 'tr')
+      const zh = dictionary === dictionaries.zh
+      assert.equal(dictionary['guide.title'], zh ? '缓存实测' : 'Cache results')
+      assert.equal(toggle().kids[0], dictionary['guide.close'])
+      assert.equal(text[0], dictionary['guide.source'])
+      assert.match(text[0], zh ? /中转站.*「优惠」组\(不降智\).*脱敏/ : /anonymized.*relay.*优惠.*discount/)
+      assert.doesNotMatch(text.join(' '), /推荐说明|推荐值|Recommendations|Suggested/)
+      assert.doesNotMatch(dictionary['reuse.ttl'] + dictionary['reuse.hint'], /不探测|does not detect/)
+      assert.match(dictionary['guide.history'], zh ? /5 个.*14\.4 万/ : /Five.*144,000/)
+      assert.deepEqual(rows.slice(1).map(row => row.kids.map(cell => cell.kids[0])), [
+        [dictionary['guide.short'], '219', '84.40%'],
+        [dictionary['guide.long'], '7', '0.56%'],
+      ])
+      assert.match(dictionary['guide.caveat'], zh ? /处理时间.*闲置.*7 次.*无法.*TTL/ : /processing time.*idle time.*7 requests.*too few.*TTL/)
+      assert.match(dictionary['guide.timeout'], zh ? /归档时限.*TTL.*账单/ : /TTL.*archive timeout.*billing/)
+      let previous = 0
+      for (const key of ['sample', 'history', 'gap', 'caveat', 'timeout']) {
+        const index = text.indexOf(dictionary[`guide.${key}`])
+        assert.ok(index > previous, key)
+        previous = index
+      }
+      assert.doesNotMatch(text.join(' '), /1,053|88\.75%|79\.28%|61\.67%/)
+      assert.match(text[0], zh
+        ? /主代理使用 Astra（xhigh），子代理均使用 Astra（low）。测试期间，主代理多次复用同一批子代理。$/
+        : /Astra \(xhigh\).*Astra \(low\).*same subagents.*repeated/)
+      assert.equal(text.at(-1), dictionary['guide.timeout'])
+      let focused = false
+      const controls = [{ focus: () => { focused = true } }, {}, guide.tree]
+      dialog().props.onKeyDown({ key: 'Tab', target: guide.tree, currentTarget: { querySelectorAll: () => controls }, preventDefault() {} })
+      assert.ok(focused)
+      toggle().props.onClick()
+      assert.equal(dialog().kids.at(-1).props.style.display, 'contents')
+      assert.equal(nodes(dialog()).find(node => node.type === T.ReuseSettings).props.config.childIdleTimeoutMinutes, 0)
+    }
+  }
+})
+
 test('more settings has a centered body portal and dismisses independently by Escape and backdrop', (t) => {
   const panel = mountAllowed(fakeScope())
   t.after(panel.view.unmount)
@@ -2433,6 +2498,7 @@ test('more settings has a centered body portal and dismisses independently by Es
   assert.equal(sub.tree.props.target, fakeDocument.body)
   assert.equal(overlay.props.style, T.moreOverlayStyle)
   assert.equal(dialog.props['data-panel'], 'more-settings')
+  assert.equal(nodes(dialog).some(node => node.props?.['data-action'] === 'toggle-guide'), false)
   assert.equal(dialog.props['aria-modal'], true)
   assert.equal(dialog.props.style.width, 'min(100%, 400px)')
   assert.equal(nodes(dialog).some((node) => node.type === T.ScenarioRoutingSection), false)

@@ -137,7 +137,7 @@ function fakeCtx({
 } = {}) {
   const state = {
     enabled, allowed, worktreeIsolationEnabled: undefined, readOnlyEnabled: false,
-    mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 0,
+    mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
     delegateInheritContextEnabled: false, workerAgentPreset: '',
     scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
   }
@@ -1062,7 +1062,7 @@ function beforeMessage(harness, exec, target) {
 test('dispatch control uses confirmed launches and running messages but independent mode blocks idle resume', async () => {
   assert.equal(mod.Config.fields.mainAgentCollaborationEnabled.defaultValue, false)
   assert.equal(mod.Config.fields.childReusePolicy.defaultValue, 'adaptive')
-  assert.equal(mod.Config.fields.childIdleTimeoutMinutes.defaultValue, 0)
+  assert.equal(mod.Config.fields.childIdleTimeoutMinutes.defaultValue, 5)
   assert.equal(mod.Config.fields.toolOrigins.defaultValue, undefined)
   const child = fakeAgent({ id: 'active-child', depth: 1 }).agent
   child.status = 'running'
@@ -1106,14 +1106,14 @@ test('idle archive blocks manual wake by name and id and edit after timeout is d
   const h = start({ agents: new Map([[child.id, child]]), subagents: {
     resolveName: async () => child.id, resolveMaxDepth: () => 1, startActivation: async () => ({ childId: child.id }),
   } })
-  h.state.childIdleTimeoutMinutes = 1
+  h.state.childIdleTimeoutMinutes = undefined
   const exec = phase2Exec(process.cwd())
   await toolNamed(h, 'delegate').execute({ ...isolatedClaim, isolation: 'shared', writeScope: ['a.js'] }, exec)
   now += 120_000
   assert.notEqual((await beforeMessage(h, exec, child.id)).kind, 'deny')
   child.status = 'idle'
   await h.handlers.get('subagent/end')({ id: child.id, stopReason: 'completed' })
-  now += 59_999
+  now += 299_999
   assert.notEqual((await beforeMessage(h, exec, child.id)).kind, 'deny')
   now++
   h.state.childIdleTimeoutMinutes = 0

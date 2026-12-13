@@ -151,7 +151,7 @@
 
 遇到“把 20 个文件逐一检查 → 修改 → 复核”这类批量或多步骤任务，不用一遍遍手动派活。只要给出任务清单和步骤顺序，插件就按并发上限自动推进：哪个条目做完第一步立刻进第二步，不用干等最慢的那条；单条失败不会拖垮整批，还能要求每步严格按格式交卷。
 
-> 由 `orchestrate` 驱动，支持 1–64 个条目 × 1–8 个阶段、1–16 路并发（默认 4），每阶段可选 JSON 格式校验；隔离模式下按条目自动分配并跨阶段复用独立目录，不进入后台巡检。
+> 由 `orchestrate` 驱动，支持 1–64 个条目 × 1–8 个阶段、1–16 路并发（默认 3），每阶段可选 JSON 格式校验。隔离模式下按条目自动分配并跨阶段复用独立目录，不进入后台巡检。
 
 显式指定某个阶段的模型时，在对应的 `stages` 条目中成对传入 `provider` 和 `model`，可同时传入 `reasoning_effort`。每个阶段按 **阶段覆盖 > 顶层批次覆盖 > 面板默认子代理路由** 的顺序选择整组路由，不跨层拼接，也不从后备路由继承推理强度。仅当某个阶段需要回退到面板默认路由时，才要求面板已配置子代理模型；缺失时整批不会启动。
 
@@ -168,7 +168,7 @@
 | 工具 | 做什么用 | 常用参数 | 注意事项 |
 | --- | --- | --- | --- |
 | `delegate` | 异步派活，默认按需复用 | `prompt`、`description`、`writeScope`（写任务必填）、`readOnly`、`isolation`、`allowNewReason`、`cwd`、`provider` + `model`、可选 `team_task_id` | 仅 `strict` 在存在兼容候选时返回 `delegate-reuse-required` 和 `details.candidates`。确需新建时传非空 `allowNewReason`。运行中受后台巡检覆盖。 |
-| `orchestrate` | 批量 / 多步骤流水线自动并行跑 | `items`（1–64）、`stages`（1–8，可配 `schema`）、`maxConcurrency`（1–16，默认 4）、`writeScope`、`readOnly`、`isolation`、`cwd`、可选顶层 `team_task_id`；顶层或单个阶段均可指定 `provider` + `model`，可选 `reasoning_effort` | 路由优先级：阶段覆盖 > 顶层批次覆盖 > 面板默认；各条目独立推进，隔离模式按条目复用目录，同步等待，不进后台巡检 |
+| `orchestrate` | 批量 / 多步骤流水线自动并行跑 | `items`（1–64）、`stages`（1–8，可配 `schema`）、`maxConcurrency`（1–16，默认 3）、`writeScope`、`readOnly`、`isolation`、`cwd`、可选顶层 `team_task_id`。顶层或单个阶段均可指定 `provider` + `model`，可选 `reasoning_effort` | 路由优先级从高到低为阶段覆盖、顶层批次覆盖、面板默认。各条目独立推进，隔离模式按条目复用目录，同步等待，不进后台巡检 |
 | `delegate_status` | 查询直属委派，或编辑闲置直属子代理的下一轮配置 | `action`（默认 `query`，可选 `summary` 或 `edit`）、`childId`（`edit` 必填）、`includeCompleted`（`query`/`summary` 默认 `true`）、`limit`（1–64，默认 20）、`writeScope` / `readOnly`（**仅 `edit`**，至少传一项；`query`/`summary` 应省略） | `query` 查看运行、租约和工作树状态。`edit` 保存 `pendingNextTurn`，随后用 `send_message` 应用配置并唤醒同一个子代理。 |
 | `worktree_manage` | 管理隔离目录或换树 | `action`（`list`/`inspect`/`merge`/`discard`/`prune`/`recheckout`）、`worktreeId` / `childId`、`strategy`（`merge`/`squash`/`ff-only`）、`autoStageDirty`、`deleteAfterMerge`、`force`、`dryRun` | `inspect` 实时查看差异、提交和脏状态，含未跟踪路径。合并冲突时保留工作树供评审。`recheckout` 仅用 `childId` 定位。 |
 
@@ -209,7 +209,7 @@
 
 | npm 包 | 插件版本 | 适配的 DSH 宿主 | 说明 |
 | --- | --- | --- | --- |
-| `@sshirkit/dsh-orchestrator` | `v1.2.1` | `>=0.2.2-rc.2 <0.2.3-0`、`0.2.3-alpha.*`（从 `alpha.1` 起）、`>=0.3.0-0 <0.4.0-0` | DSH 版本检查接受所有 `0.3.x` 稳定版及预发布版，包括 `0.3.0-rc.1` 和后续补丁的 RC。 |
+| `@sshirkit/dsh-orchestrator` | `v1.2.1`–`v1.2.2` | `>=0.2.2-rc.2 <0.2.3-0`、`0.2.3-alpha.*`（从 `alpha.1` 起）、`>=0.3.0-0 <0.4.0-0` | DSH 版本检查接受所有 `0.3.x` 稳定版及预发布版，包括 `0.3.0-rc.1` 和后续补丁的 RC。 |
 | `@sshirkit/dsh-orchestrator` | `v1.1.5` 至 `v1.2.0` | `>=0.2.2-rc.2 <0.2.3-0`、`0.2.3-alpha.*`（从 `alpha.1` 起）、`0.3.0-alpha.1` | 同一插件包自动适配两代工具注册表和模型目录，无需手动切换。 |
 | `@sshirkit/dsh-orchestrator` | `v1.0.0` 至 `v1.1.4` | `>=0.2.2-rc.2 <0.2.3-0` | 已实测至 `0.2.2-rc.5`。升级到表中较新的 DSH 预发布版时，请同时升级插件。 |
 | `dsh-orchestrator`（早期无作用域包） | `v0.8.0` – `v0.8.2` | **DSH `<= 0.2.2-rc.1`** | 暂时无法升级宿主时，请停留在 `v0.8.2`。 |
@@ -259,7 +259,8 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 - **启用调度模式**可切换主代理工具白名单闸门，已打开的会话立即跟随生效。
 - **默认子代理模型 / 思考强度 / Agent Preset**位于左栏顶部，按 `3:2:3` 三联紧凑排布，模型支持关键词搜索，Agent Preset 名单来自宿主 `agentPresets.list`；留空继承主代理 Preset，可组合主代理普通模式与子代理 PTC 模式。从下一次派发生效，任务或阶段仍可显式覆盖；主代理模型由 DSH 原生选择器管理。
 - **自定义情形模型路由**位于左栏中部。点击摘要条打开弹窗，左侧列出模型和情形标签，右侧可选择 6 项内置预设之一或填写自定义情形说明，并设置模型、思考强度和 Agent Preset，最多支持 64 条路由。全局模式跨工作区通用，会话模式按会话隔离。启用后，每次委派前将路由表注入主代理系统提示词，由主代理判断是否适用。未匹配时使用默认子代理配置，用户当前消息中的明确指定仍优先。
-- **子代理行为 → 设置**位于左栏底部。弹窗默认显示当前复用策略，点击策略行可展开或收起三个选项。归档时限以分钟为单位，设为 0 关闭自动归档；独立派发时不可编辑。巡检间隔和次数分行设置。开启无限巡检后，次数框显示「无限次数巡检」；关闭后恢复原次数。弹窗还可设置上下文继承、只读参数和平级询问。
+- **子代理行为 → 设置**位于左栏底部。点击复用策略行可展开或收起三个选项。默认按需复用，闲置 5 分钟后归档。设为 0 可关闭自动归档，独立派发时不可编辑。巡检间隔和次数分行设置。开启无限巡检后，次数框显示「无限次数巡检」，关闭后恢复原次数。弹窗还可设置上下文继承、只读参数和平级询问。
+- **缓存实测**位于「子代理行为」弹窗右上角，三档说明模式下均可阅读。插件作者通过一家中转站的「优惠」组收集了脱敏数据，按同一子代理相邻请求的结算间隔对比输入缓存命中率。结算间隔包含处理时间，且间隔至少 5 分钟的样本仅有 7 次，无法据此确定缓存有效期（TTL）。可参考所用服务商公布的 TTL，或对照自己的账单，观察命中率随请求间隔的变化，再按需设置子代理归档时限。打开面板不会读取账单或更改设置。
 - **右侧 `Allowed Tools` 列表**支持搜索、勾选、重置白名单和显示工具来源。插件会利用已知的第三方注册信息补全来源，但不能保证识别所有工具。信息不足或跨作用域归属冲突时显示未知，不影响授权。
 
 右栏顶部的「**仅当前会话**」开关适用于整个面板。开启后，当前设置保存为会话快照，之后的修改也只保存到当前会话。快照包括调度、主代理协同、复用策略、闲置阈值、隔离、历史继承、只读参数、平级询问、子代理路由与预设、情形路由、巡检和工具白名单，不含 `mainRoute`。完整旧快照读取时补齐缺少的策略默认值，缺少 `workerAgentPreset` 时使用空字符串，缺少 `delegateInheritContextEnabled` 时保持关闭，不改写磁盘；仅保存白名单的旧记录仍继承全局默认。
@@ -269,8 +270,8 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 在「**更多**」中可切换「主代理可协同工作」（测试中）。以下说明涵盖工作树隔离与「子代理行为」中的相关开关：
 
 - **默认启用 Git Worktree 隔离**（`worktreeIsolationEnabled`，默认 `true`）控制 `isolation: "auto"` 下 Git 写任务的隔离行为。
-- **新建 delegate 子代理时继承主会话历史**（`delegateInheritContextEnabled`）：默认关闭，从下一次新建 delegate 子代理起生效，仅复制已完成轮次（本轮信息由任务提示携带）。因官方原生 subagent_fork 不支持在调整子代理模型或 Agent Preset 后同源 fork 主代理上下文（本插件在创建时补齐了跨模型切换，但指定独立 Agent Preset 时仍会自动改走 spawn 不继承历史），加上主/子代理工具表变动以及切换非主代理模型，主代理 KV cache 必定不命中，大上下文请慎用。宿主不支持 fork 时会拒绝新建，可关闭后重试。「仅当前会话」关闭时修改跨工作区的全局默认，开启时只修改当前会话快照；复用已有子代理的 `send_message` 和 `orchestrate` 不受影响。首轮没有可复制的已完成历史。继承的历史会发给所选子模型或服务商并增加输入 Token 成本；原生工具的可见性及授权规则继续生效。
-- **启用只读参数**（`readOnlyEnabled`，默认 `false`）控制 `delegate` 和 `orchestrate` 是否显示、接受 `readOnly`。关闭时，模型会被引导使用 `isolation: "shared"` 做无需隔离的只读调研。开启时建议同时打开「允许平级询问」。
+- **新建 delegate 子代理时继承主会话历史**（`delegateInheritContextEnabled`）默认关闭。开启后，每个新建的子代理都会把已完成轮次发给所选模型服务商，首轮输入会增加。如果服务商对缓存输入收费，即使命中缓存，较长的主会话历史也可能增加每个子代理的首轮费用。当前轮信息由任务提示携带，首轮没有已完成的历史。工具表、模型和路由变化都可能影响命中率。插件支持跨模型继承，指定独立 Agent Preset 时改用 `spawn`，不继承历史。宿主不支持 `fork` 时会拒绝新建，可关闭后重试。`send_message`、`orchestrate` 和原生工具权限不受影响。
+- **启用只读参数**（`readOnlyEnabled`，默认 `false`）控制 `delegate` 和 `orchestrate` 是否显示、接受 `readOnly`。关闭时，模型会被引导使用 `isolation: "shared"` 做无需隔离的只读调研。只读参数可单独开启，平级询问按需启用。
 - **允许平级询问**（`peerReadOnlyConsultEnabled`，默认 `false`）让同一会话内同父子代理共享已读文件索引，并用 `send_message` 互相咨询。索引仅含路径和位置，但索引变化时注入的新摘要和咨询回复可能增加上下文开销。主代理会过滤已识别的平级咨询转发。
 
 在新会话输入栏居中（Hero 布局）时，调度面板会避开顶部导航栏，按视口内可用空间自动向上或向下展开，减少截断。
@@ -297,11 +298,11 @@ dsh plugin --profile desktop add @sshirkit/dsh-orchestrator
 | --- | --- | --- |
 | `enabled` | `true` | 调度模式总开关。关闭后一键恢复宿主原生工具面；`delegate` / `orchestrate` 仍禁用，已绑定巡检回合的硬禁仍优先。 |
 | `worktreeIsolationEnabled` | `true` | 控制 `isolation: "auto"` 下是否为 Git 写任务创建独立 Worktree。非 Git 工作区使用共享模式，由写租约协调声明范围。 |
-| `delegateInheritContextEnabled` | `false` | 默认关闭，从下一次新建 delegate 子代理起生效，仅复制已完成轮次（本轮信息由任务提示携带）。因官方原生 subagent_fork 不支持在调整子代理模型或 Agent Preset 后同源 fork 主代理上下文（本插件在创建时补齐了跨模型切换，但指定独立 Agent Preset 时仍会自动改走 spawn 不继承历史），加上主/子代理工具表变动以及切换非主代理模型，主代理 KV cache 必定不命中，大上下文请慎用。宿主不支持 fork 时会拒绝新建，可关闭后重试。可用会话快照覆盖全局默认。 |
+| `delegateInheritContextEnabled` | `false` | 仅在新建 `delegate` 需要大量前文时开启。继承增加初始输入，缓存命中取决于模型、工具和路由。可用会话快照覆盖全局默认。 |
 | `readOnlyEnabled` | `false` | 开启后 `delegate` / `orchestrate` 可使用 `readOnly`。关闭时隐藏并拒绝该参数，模型会获得使用共享工作区做只读调研的提示。 |
 | `peerReadOnlyConsultEnabled` | `false` | 开启后同一会话的平级子代理可共享已读文件索引，并通过 `send_message` 咨询。 |
 | `childReusePolicy` | `adaptive` | 按需（`adaptive`）允许相关任务续跑或直接新建。优先（`strict`）仅要求优先复用路由、预设、隔离和目录兼容且可安全唤醒的闲置直属子代理。独立（`independent`）禁止手工唤醒已结算委派。三种策略均不能复用已归档代理，不影响运行中补充消息和自动重试。 |
-| `childIdleTimeoutMinutes` | `0` | 从最近一次运行结束起计时，达到指定分钟数（正整数，最多 525600）即逻辑归档。保留历史、交付和工作树，但不能手工唤醒、编辑下一轮或换树复用。`0` 停止新增归档；延长或关闭时限都不会恢复已归档代理。可参考上游提示缓存有效期（TTL）设置，计时只是近似，不探测实际命中。 |
+| `childIdleTimeoutMinutes` | `5` | 从最近一次运行结束起计时，达到指定分钟数（正整数，最多 525600）即逻辑归档。保留历史、交付和工作树，但不能手工唤醒、编辑下一轮或换树复用。`0` 停止新增归档。延长或关闭时限都不会恢复已归档代理。可参考上游提示缓存有效期（TTL）设置。 |
 | `mainAgentCollaborationEnabled` | `false` | 主代理协同（测试中）。开启后仍优先派发，但不在交接后自动结束回合。默认名单增加读写、检索和命令工具；自定义名单优先，写冲突保护和宿主权限仍生效。 |
 | `allowedTools` | 未配置（默认 8 项基础工具；`allowAgentTeam: true` 时自动追加已注册的 4 项原生 Team 工具） | 主代理显式工具白名单。显式数组（包括 `[]`）会**替换**默认名单。关闭「仅当前会话」开关时，右侧 `Allowed Tools` 列表的改动实时写入此项。 |
 | `allowAgentTeam` | `true` | 只控制调度模式下主代理能否调用原生 Team 任务板工具（`team_task_*`），不切换宿主「智能体团队协作」模式。设为 `false` 时优先于会话和全局白名单。宿主根会话已开启原生 Team 且会话放行 `team_task_create` 时，主代理可建立共享目标并用可选 `team_task_id` 传给子代理读取。 |

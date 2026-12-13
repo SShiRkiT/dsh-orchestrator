@@ -85,8 +85,10 @@ function trackedSubagents(handler) {
 
 const textResult = (text) => ({ output: [{ type: 'text', text }], stopReason: 'completed' })
 
-test('the tool is named orchestrate, takes optional route overrides and defaults maxConcurrency to 4', () => {
+test('the tool is named orchestrate, takes optional route overrides and defaults maxConcurrency to 3', () => {
   const definition = tool()
+  assert.match(definition.parameters.maxConcurrency.description, /1–16，默认 3/)
+  assert.equal(parseOrchestrateArgs({ items: [1], stages: [{ name: 's', prompt: 'p' }], maxConcurrency: 16 }).maxConcurrency, 16)
   assert.equal(definition.name, ORCHESTRATE_TOOL)
   assert.equal(definition.isConcurrencySafe(), true)
   assert.deepEqual(Object.keys(definition.parameters).sort(), [
@@ -130,7 +132,7 @@ test('the tool is named orchestrate, takes optional route overrides and defaults
       cwd: undefined,
       items: [1],
       stages: [{ name: 's', prompt: 'p' }],
-      maxConcurrency: 4,
+      maxConcurrency: 3,
       writeScope: ['src/a.js'],
       readOnly: false,
     },

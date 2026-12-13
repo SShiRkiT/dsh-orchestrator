@@ -32,7 +32,9 @@ test('old full session snapshot gains typed policy defaults, patches stay strict
   const parse = methods.find(({ method }) => method === 'setConfig').parameters[1].codec.create().parse
   const result = methods.find(({ method }) => method === 'get').result.create().parse
   const config = client.createGlobalSnapshot({ allowedTools: [] })
-  const defaults = { mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 0 }
+  const defaults = { mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5 }
+  for (const [key, value] of Object.entries(defaults)) assert.equal(config[key], value)
+  assert.equal(client.createGlobalSnapshot({ childIdleTimeoutMinutes: 0 }).childIdleTimeoutMinutes, 0)
   for (const key of Object.keys(defaults)) delete config[key]
   const restored = result(wire({ config, sessionId: 'a', enabled: true, revision: 0, storageReady: true, allowedTools: [] }))
   assert.equal(parse(wire({ allowedTools: null })).allowedTools, null)
@@ -90,10 +92,20 @@ test('reuse and idle archive descriptions follow the shared display mode', (ctx)
         const nodes = elements(view)
         const visible = nodes.flatMap(node => node.children.filter(child => typeof child === 'string'))
         const collapsed = configScope === 'dialog'
-        const shownLabels = collapsed ? labels.slice(-1) : labels
-        const shownHints = collapsed ? descriptions.slice(-1) : descriptions
+        const shownLabels = [translate('reuse.label'), ...(collapsed ? labels.slice(-1) : labels)]
+        const shownHints = [translate('reuse.guide'), ...(collapsed ? descriptions.slice(-1) : descriptions)]
+        assert.equal(nodes.find(node => node.props?.type === 'number').props.value, 5)
         for (const label of shownLabels) assert.ok(visible.includes(label))
         if (collapsed) assert.ok(visible.includes(translate('reuse.short')))
+        if (collapsed && mode === 'tooltip') {
+          const [title, toggle] = view.children[0].children
+          assert.equal(title.children[0].children[0], translate('reuse.label'))
+          assert.equal(title.props.style.gap, '6px')
+          assert.equal(elements(title.children[1]).find(node => node.tag === client.HintTooltip).props.text,
+            translate('reuse.guide'))
+          assert.equal(toggle.props['data-action'], 'toggle-reuse-policy')
+          assert.ok(toggle.props['aria-label'].includes(translate('reuse.label')))
+        }
         assert.equal(nodes.filter(node => node.props?.type === 'radio').length, collapsed ? 0 : 3)
         for (const note of [...notes, translate('reuse.ttl'), translate('reuse.hint')]) {
           assert.ok(!visible.join(' ').includes(note), 'descriptions must use the shared hint components')
@@ -103,14 +115,15 @@ test('reuse and idle archive descriptions follow the shared display mode', (ctx)
         assert.deepEqual(bubbles.map(node => node.props.label), mode === 'tooltip' ? shownLabels : [])
         assert.deepEqual(bubbles.map(node => node.props.text), mode === 'tooltip' ? shownHints : [])
         assert.deepEqual(inline.map(node => node.props.text), mode === 'expanded' ? shownHints : [])
-        for (const label of nodes.filter(node => node.tag === 'label')) {
+        for (const label of nodes.filter(node => node.tag === 'label' || node.tag === 'button')) {
           assert.ok(!elements(label).some(node => node.tag === client.HintTooltip))
         }
       }
     }
   }
   assert.match(t('reuse.ttl'), /上次任务结束.*自动归档，不再复用/)
-  assert.match(t('reuse.hint'), /30 分钟.*不探测实际缓存命中.*不会重新启用/)
+  assert.match(t('reuse.hint'), /30 分钟.*不会重新启用/)
+  assert.doesNotMatch(t('reuse.hint'), /不探测/)
 })
 
 test('behavior summary reflects interval, unlimited checks, and disabled patrols', () => {

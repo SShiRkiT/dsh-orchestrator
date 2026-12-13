@@ -8,7 +8,12 @@ test('policy snapshots validate bounds and upgrade legacy remote results', async
   const state = await createSessionTools().get('root')
   const parse = createSessionToolsDescriptors()[0].result.create().parse
   const { mainAgentCollaborationEnabled, childReusePolicy, childIdleTimeoutMinutes, ...old } = state.config
-  assert.deepEqual([mainAgentCollaborationEnabled, childReusePolicy, childIdleTimeoutMinutes], [false, 'adaptive', 0])
+  assert.deepEqual([mainAgentCollaborationEnabled, childReusePolicy, childIdleTimeoutMinutes], [false, 'adaptive', 5])
+  assert.equal(old.delegateInheritContextEnabled, false)
+  assert.equal(old.peerReadOnlyConsultEnabled, false)
+  assert.match(mainAgentRule(['delegate']), /2–3 个子代理，按任务需要扩展/)
+  const unlimited = { ...state.config, childIdleTimeoutMinutes: 0 }
+  assert.deepEqual(parse({ ...state, config: unlimited }).config, unlimited)
   assert.deepEqual(parse({ ...state, config: old }), state)
   for (const patch of [
     { mainAgentCollaborationEnabled: 1 }, { childReusePolicy: 'other' },
