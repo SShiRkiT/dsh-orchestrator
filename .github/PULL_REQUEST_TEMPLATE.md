@@ -29,4 +29,4 @@
 - [ ] `npm test` or `node --test` (CI and Node.js 22) passed / 单元测试已通过。
 - [ ] `node --check` passed for every file in `lib/*.js` / 已逐一通过语法检查。
 - [ ] [README.zh.md](../README.zh.md) and [README.md](../README.md) were updated together for feature, configuration, or UI changes / 功能、配置或界面变更已同步更新中英文说明。
-- [ ] The change preserves compatibility with `engines.dsh` (`>=0.2.2-rc.2 <0.2.3-0`) / 变更兼容声明的宿主版本范围。
+- [ ] The change preserves compatibility with the host versions declared in `engines.dsh` / 变更兼容声明的宿主版本范围。

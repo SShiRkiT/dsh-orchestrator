@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-const hostRange = '>=0.2.2-rc.2 <0.2.3-0 || >=0.2.3-alpha.1 <0.2.3-beta || 0.3.0-alpha.1'
+// DSH includes prereleases across patch versions. Exclude even the first 0.4.0 prerelease.
+const hostRange = '>=0.2.2-rc.2 <0.2.3-0 || >=0.2.3-alpha.1 <0.2.3-beta || >=0.3.0-0 <0.4.0-0'
 
 test('peer dependencies support standalone and desktop package versions', () => {
   assert.equal(
