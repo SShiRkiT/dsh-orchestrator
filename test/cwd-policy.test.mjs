@@ -294,8 +294,17 @@ test('isPathInside 与 prospectiveRealpath 支持双分隔符、Windows 折叠�
   assert.equal(isPathInside(workspace, workspace), true)
   assert.equal(isPathInside(workspace, external), false)
   assert.equal(isPathInside(workspace, path.join(base, 'workspace-sibling')), false)
-  assert.equal(isPathInside('c:/repo', 'C:\\Repo\\Sub'), true)
-  assert.equal(isPathInside('C:/Repo', 'c:\\repo'), true)
+  if (process.platform === 'win32') {
+    assert.equal(isPathInside('c:/repo', 'C:\\Repo\\Sub'), true)
+    assert.equal(isPathInside('C:/Repo', 'c:\\repo'), true)
+  } else {
+    // POSIX physical containment must not fold case or treat a drive as a root.
+    assert.equal(isPathInside('/opt/shared', '/opt/Shared/data'), false)
+    assert.throws(
+      () => assertDispatchPathsAllowed({ workspaceRoot: 'C:/repo' }),
+      { code: CWD_POLICY_CODES.workspaceRootMissing },
+    )
+  }
   assert.equal(isPathInside('c:/repo', 'c:/repo-evil'), false)
   assert.equal(isPathInside('/opt/shared', '/opt/shared/data/file'), true)
   assert.equal(isPathInside('/opt/shared', '/opt/shared-other/file'), false)

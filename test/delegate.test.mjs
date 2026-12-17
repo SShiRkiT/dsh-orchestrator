@@ -934,9 +934,10 @@ test('3A: an empty route follows the parent model with a paired-null profile, nu
     },
     onStarted(_parent, _child, startedArgs) { started.push(startedArgs) },
   })
+  const cwd = path.resolve('repo')
   const result = await tool.execute(
-    { description: 'follow', prompt: 'x', writeScope: SCOPE },
-    { agent: { id: 'main', cwd: 'C:/repo' }, signal: new AbortController().signal },
+    { description: 'follow', prompt: 'x', writeScope: [path.join(cwd, 'src', 'a.js')] },
+    { agent: { id: 'main', cwd }, signal: new AbortController().signal },
   )
   assert.equal(specs.length, 1)
   assert.equal('agentOptions' in specs[0], false)
@@ -951,7 +952,7 @@ test('3A: an empty route follows the parent model with a paired-null profile, nu
     reasoningEffort: null,
     agentPreset: null,
     contextMode: 'spawn',
-    sourceCwd: normalizeSourceCwd('C:/repo'),
+    sourceCwd: normalizeSourceCwd(cwd),
     isolation: 'shared',
     teamTaskId: null,
   })
@@ -1154,12 +1155,13 @@ test('3A: delegate uses resolveDefaultRoute after override and session workerRou
     })
     return { tool, specs }
   }
-  const parent = { id: 'main', cwd: 'C:/repo' }
+  const parent = { id: 'main', cwd: path.resolve('repo') }
+  const writeScope = [path.join(parent.cwd, 'src', 'a.js')]
   const signal = new AbortController().signal
   {
     const effective = { enabled: true }
     const { tool, specs } = make(effective)
-    await tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, { agent: parent, signal })
+    await tool.execute({ description: 'a', prompt: 'x', writeScope }, { agent: parent, signal })
     assert.equal(captured.length, 1)
     assert.equal(captured[0].parent, parent)
     assert.equal(captured[0].effective, effective)
@@ -1168,7 +1170,7 @@ test('3A: delegate uses resolveDefaultRoute after override and session workerRou
   {
     captured.length = 0
     const { tool, specs } = make({ workerRoute: sessionRoute })
-    await tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, { agent: parent, signal })
+    await tool.execute({ description: 'a', prompt: 'x', writeScope }, { agent: parent, signal })
     assert.equal(captured.length, 0)
     assert.deepEqual(specs[0].agentOptions, sessionRoute)
   }
@@ -1176,7 +1178,7 @@ test('3A: delegate uses resolveDefaultRoute after override and session workerRou
     captured.length = 0
     const { tool, specs } = make({ workerRoute: sessionRoute })
     await tool.execute({
-      description: 'a', prompt: 'x', writeScope: SCOPE,
+      description: 'a', prompt: 'x', writeScope,
       provider: 'override-provider', model: 'override-model',
     }, { agent: parent, signal })
     assert.equal(captured.length, 0)

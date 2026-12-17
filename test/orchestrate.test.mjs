@@ -150,9 +150,11 @@ test('every worker uses the configured route, caller delivery and the stage outp
   const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }
   const { subagents, calls } = trackedSubagents(async () => textResult('done'))
   const definition = tool(cfg(), subagents)
+  const cwd = path.resolve('repo')
   await definition.execute(
     {
       cwd: 'work',
+      writeScope: [path.join(cwd, 'src', 'test.js')],
       items: [{ id: 1 }, { id: 2 }],
       stages: [
         { name: 'first', prompt: 'do it' },
@@ -160,7 +162,7 @@ test('every worker uses the configured route, caller delivery and the stage outp
       ],
     },
     // The relative `cwd` is resolved against the parent's directory for the scope.
-    { ...exec(), cwd: 'C:/repo' },
+    { ...exec(), cwd },
   )
   assert.equal(calls.length, 4)
   for (const spec of calls) {
