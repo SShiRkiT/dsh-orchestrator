@@ -1,75 +1,234 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createTurnControl } from '../lib/turn-control.js'
+import * as turnControl from '../lib/turn-control.js'
+import {
+  HANDOFF_RECENCY_REMINDER,
+  appendHandoffReminder,
+  createTurnControl,
+  isHandoffReminded,
+} from '../lib/turn-control.js'
 
 const activation = { kind: 'activation', subagentId: 'child' }
+const REMINDER = '提示：若本批任务已全部派发，请简述已确认的交接安排后直接结束本回合静默等待完成通知；勿轮询 delegate_status。'
+const MESSAGE_TEXT = 'message delivered to agent child-1'
 
-function harness(config = { enabled: true }) {
+function harness(config = { enabled: true }, { loadMessage } = {}) {
   const messages = []
   const warnings = []
   const agent = { id: 'root', inject: (message) => messages.push(message) }
   const calls = []
   const exec = (name, callId = name) => ({ agent, name, callId, concludeTurn() { calls.push(this.callId) } })
   const turns = createTurnControl({
-    resolve: () => config, loadMessage: async () => (message) => message, warn: (text) => warnings.push(text),
+    resolve: () => config,
+    loadMessage: loadMessage ?? (async () => (message) => message),
+    warn: (text) => warnings.push(text),
   })
   const turn = { turn: 2, agent }
   turns.begin({ ...turn, step: 1 }, [])
   return { turns, turn, exec, messages, warnings, calls }
 }
 
-test('each successful launch concludes once; no extra input on full success', async () => {
-  const { turns, turn, exec, messages, calls } = harness()
-  for (const id of ['a', 'b']) {
-    const call = exec('delegate', id)
-    turns.handoff(call, activation)
-    turns.handoff(call, activation)
-    turns.result(call, { concludesTurn: true })
+test('exports the exact recency reminder and keeps only the lightweight turn-control interface', () => {
+  assert.equal(HANDOFF_RECENCY_REMINDER, REMINDER)
+  const { turns } = harness()
+  assert.deepEqual(Object.keys(turns).sort(), [
+    'assistant', 'begin', 'clear', 'deliver', 'handoff', 'result', 'status', 'stopping', 'transport', 'turnEnded',
+  ])
+  for (const removed of ['isClosingSummaryStep', 'blockedToolsForStep', 'guardClosingStep']) {
+    assert.equal(turns[removed], undefined, removed)
   }
+  for (const removed of ['HANDOFF_SUMMARY_SOURCE_KIND', 'CLOSING_SUMMARY_BLOCKED_TOOLS']) {
+    assert.equal(removed in turnControl, false, removed)
+  }
+})
+
+test('appendHandoffReminder appends to text content without mutating the original receipt', () => {
+  const value = { messageId: 'm-1' }
+  const contexts = [{ id: 'ctx-1' }]
+  const originalBlock = { type: 'text', text: MESSAGE_TEXT, meta: 'kept' }
+  const original = { isError: false, value, additionalContexts: contexts, content: [originalBlock] }
+  const result = appendHandoffReminder(original)
+  assert.notEqual(result, original)
+  assert.equal(result.isError, false)
+  assert.equal(result.value, value)
+  assert.equal(result.additionalContexts, contexts)
+  assert.equal(original.content[0], originalBlock)
+  assert.equal(original.content[0].text, MESSAGE_TEXT)
+  assert.equal(original.content.length, 1)
+  assert.equal(result.content.length, 1)
+  assert.notEqual(result.content[0], originalBlock)
+  assert.equal(result.content[0].meta, 'kept')
+  assert.equal(result.content[0].text, `${MESSAGE_TEXT}\n${REMINDER}`)
+  assert.equal(result.content[0].text.endsWith(`\n${REMINDER}`), true)
+
+  // Re-applying the helper is idempotent and never doubles the sentence.
+  const again = appendHandoffReminder(result)
+  assert.equal(again, result)
+  assert.equal(JSON.stringify(again).split(REMINDER).length - 1, 1)
+})
+
+test('appendHandoffReminder handles missing, string, non-text and custom-reminder content', () => {
+  const value = { messageId: 'm-2' }
+  const missing = appendHandoffReminder({ isError: false, value })
+  assert.deepEqual(missing.content, [{ type: 'text', text: REMINDER }])
+  assert.equal(missing.value, value)
+
+  const stringReceipt = { isError: false, value, content: MESSAGE_TEXT }
+  const withString = appendHandoffReminder(stringReceipt)
+  assert.equal(withString.content, `${MESSAGE_TEXT}\n${REMINDER}`)
+  assert.equal(stringReceipt.content, MESSAGE_TEXT)
+  assert.equal(appendHandoffReminder(withString), withString)
+
+  const mixed = [{
+    type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AA==' },
+  }]
+  const withImage = appendHandoffReminder({ isError: false, value, content: mixed })
+  assert.equal(withImage.content.length, 2)
+  assert.equal(withImage.content[0], mixed[0])
+  assert.deepEqual(withImage.content[1], { type: 'text', text: REMINDER })
+  assert.equal(mixed.length, 1)
+
+  const custom = '自定义近因提醒。'
+  const customResult = appendHandoffReminder({ isError: false, value, content: [{ type: 'text', text: 'ok' }] }, custom)
+  assert.equal(customResult.content[0].text, `ok\n${custom}`)
+  assert.equal(customResult.content[0].text.includes(REMINDER), false)
+
+  // A reminder already present in any text block, or a failed receipt, is left alone.
+  const present = { isError: false, value, content: [{ type: 'text', text: `first\n${REMINDER}` }, { type: 'text', text: 'tail' }] }
+  assert.equal(appendHandoffReminder(present), present)
+  const failed = { isError: true, value, content: [{ type: 'text', text: 'Error: denied' }] }
+  assert.equal(appendHandoffReminder(failed), failed)
+  assert.equal(appendHandoffReminder(undefined), undefined)
+  assert.equal(appendHandoffReminder(null), null)
+})
+
+test('deliver appends the reminder on success without calling concludeTurn or mutating the host receipt', async () => {
+  for (const shape of ['isError-false', 'messageId-only']) {
+    const h = harness()
+    const { turns, turn, exec, messages, calls } = h
+    const value = { messageId: 'm-success' }
+    const contexts = [{ id: 'deferred-ctx' }]
+    const ok = shape === 'isError-false'
+      ? { isError: false, value, additionalContexts: contexts, content: [{ type: 'text', text: MESSAGE_TEXT }] }
+      : { value, additionalContexts: contexts, content: [{ type: 'text', text: MESSAGE_TEXT }] }
+    const call = exec('send_message', 'send-ok')
+    const result = await turns.deliver(call, async () => ok)
+    assert.deepEqual(calls, [], shape)
+    assert.equal(isHandoffReminded(call), true, shape)
+    assert.notEqual(result, ok, shape)
+    assert.equal(result.isError, ok.isError, shape)
+    assert.equal(result.value, value, shape)
+    assert.equal(result.additionalContexts, contexts, shape)
+    assert.equal(ok.content[0].text, MESSAGE_TEXT, shape)
+    assert.equal(result.content[0].text, `${MESSAGE_TEXT}\n${REMINDER}`, shape)
+    turns.result(call, { isError: false, concludesTurn: false })
+    turns.assistant(turn.agent, { turn: turn.turn, message: { content: '已派发。' } })
+    await turns.stopping(turn)
+    assert.deepEqual(messages, [], shape)
+    assert.equal(result.content[0].text.split(REMINDER).length - 1, 1, shape)
+    assert.equal(result.content[0].text.endsWith(`\n${REMINDER}`), true, shape)
+  }
+})
+
+test('deliver is idempotent when the receipt already carries the reminder', async () => {
+  const { turns, exec, calls, messages, turn } = harness()
+  const ok = { isError: false, value: { messageId: 'm-2' }, content: [{ type: 'text', text: `${MESSAGE_TEXT}\n${REMINDER}` }] }
+  const call = exec('send_message', 'already')
+  const result = await turns.deliver(call, async () => ok)
+  assert.equal(result, ok)
+  assert.equal(isHandoffReminded(call), true)
+  assert.deepEqual(calls, [])
+  assert.equal(result.content[0].text.split(REMINDER).length - 1, 1)
   await turns.stopping(turn)
-  assert.deepEqual(calls, ['a', 'b'])
   assert.deepEqual(messages, [])
 })
 
-test('mixed batch injects one repair in either order; unrelated turns never receive it', async () => {
-  for (const reversed of [false, true]) {
-    const { turns, turn, exec, messages } = harness()
-    const ok = exec('delegate')
-    turns.handoff(ok, activation)
-    const outcomes = [[ok, { concludesTurn: true }], [exec('edit'), { isError: true }]]
-    for (const [call, outcome] of reversed ? outcomes.reverse() : outcomes) turns.result(call, outcome)
-    await turns.stopping({ ...turn, turn: 3 })
-    assert.equal(messages.length, 0)
-    await turns.stopping(turn)
-    await turns.stopping(turn)
-    assert.equal(messages.length, 1)
-    assert.equal(messages[0].source.kind, 'orchestrator-batch-repair')
+test('deliver leaves failed, disabled, collaborative and delegated-child receipts untouched', async () => {
+  // Failed and ambiguous receipts are returned as-is; failures mark the batch for repair.
+  const failed = harness()
+  for (const outcome of [
+    { isError: true, content: [{ type: 'text', text: 'Error: denied' }], value: { messageId: 'ignored' } },
+    {},
+    undefined,
+  ]) {
+    const call = failed.exec('send_message', 'failed')
+    assert.equal(await failed.turns.deliver(call, async () => outcome), outcome)
+    assert.equal(isHandoffReminded(call), false)
+  }
+  assert.deepEqual(failed.calls, [])
+  assert.equal(failed.messages.length, 0)
+
+  for (const config of [
+    { enabled: false },
+    { enabled: true, mainAgentCollaborationEnabled: true },
+  ]) {
+    const h = harness(config)
+    const ok = { isError: false, value: { messageId: 'm' }, content: [{ type: 'text', text: MESSAGE_TEXT }] }
+    const call = h.exec('send_message', 'gated')
+    assert.equal(await h.turns.deliver(call, async () => ok), ok)
+    assert.equal(isHandoffReminded(call), false)
+    assert.deepEqual(h.calls, [])
+    await h.turns.stopping(h.turn)
+    assert.deepEqual(h.messages, [])
+  }
+
+  const child = harness()
+  const childExec = { ...child.exec('send_message', 'child'), agent: { options: { subagentDepth: 1 } } }
+  const ok = { isError: false, value: { messageId: 'm' }, content: [{ type: 'text', text: MESSAGE_TEXT }] }
+  assert.equal(await child.turns.deliver(childExec, async () => ok), ok)
+  assert.equal(isHandoffReminded(childExec), false)
+  assert.deepEqual(child.calls, [])
+})
+
+test('handoff and deliver success never conclude or inject a summary notice, in any step or after clear', async () => {
+  for (const kind of ['delegate', 'send_message']) {
+    for (const visible of [true, false]) {
+      const { turns, turn, exec, messages, warnings, calls } = harness()
+      turns.assistant(turn.agent, {
+        turn: turn.turn,
+        message: {
+          content: visible
+            ? [{ type: 'thinking', thinking: 't' }, { type: 'text', text: '已交接给子代理处理。' }]
+            : [{ type: 'thinking', thinking: 'dispatch' }, { type: 'tool-call', name: kind }],
+        },
+      })
+      const call = exec(kind, `${kind}-${visible}`)
+      let result
+      if (kind === 'delegate') {
+        turns.handoff(call, activation)
+        turns.handoff(call, activation)
+      } else {
+        result = await turns.deliver(call, async () => ({ isError: false, value: { messageId: 'm-1' }, content: [{ type: 'text', text: MESSAGE_TEXT }] }))
+      }
+      turns.result(call, { isError: false, concludesTurn: false })
+      await turns.stopping(turn)
+      await turns.stopping(turn)
+      assert.deepEqual(calls, [], `${kind}/${visible}`)
+      assert.deepEqual(messages, [], `${kind}/${visible}`)
+      assert.deepEqual(warnings, [], `${kind}/${visible}`)
+      if (kind === 'send_message') assert.equal(result.content[0].text.endsWith(REMINDER), true)
+
+      // A later step or turn still has no closing step or hidden tools.
+      turns.begin({ ...turn, step: 2 }, [])
+      assert.equal(turns.isClosingSummaryStep, undefined)
+      await turns.stopping(turn)
+      assert.deepEqual(messages, [], `${kind}/${visible}/step2`)
+
+      turns.clear(turn.agent)
+      const next = { turn: 3, agent: turn.agent }
+      turns.begin({ ...next, step: 1 }, [])
+      const later = exec(kind, `${kind}-later`)
+      if (kind === 'delegate') turns.handoff(later, activation)
+      else await turns.deliver(later, async () => ({ isError: false, value: { messageId: 'm-2' }, content: [{ type: 'text', text: MESSAGE_TEXT }] }))
+      turns.result(later, { isError: false, concludesTurn: false })
+      await turns.stopping(next)
+      assert.deepEqual(messages, [], `${kind}/${visible}/next`)
+      assert.deepEqual(calls, [], `${kind}/${visible}/next`)
+    }
   }
 })
 
-test('accepted messages are reprojected; refusal and missing receipt do not conclude', async () => {
-  const { turns, exec, calls } = harness()
-  for (const outcome of [{ isError: true }, {}, undefined]) {
-    assert.equal(await turns.deliver(exec('send_message'), async () => outcome), outcome)
-  }
-  const ok = { isError: false, value: { messageId: 'm' }, additionalContexts: [{ id: 'ctx' }] }
-  const result = await turns.deliver(exec('send_message'), async () => ok)
-  assert.deepEqual(result, ok)
-  assert.notEqual(result, ok)
-  assert.deepEqual(calls, ['send_message'])
-})
-
-test('nested PTC marks its owning transport, not a concurrent unrelated one', async () => {
-  const { turns, exec, calls } = harness()
-  await turns.transport(exec('run_code', 'a'), () => turns.transport(exec('run_code', 'b'), async () => {
-    turns.handoff({ ...exec('delegate'), rootCallId: 'a' }, activation)
-  }))
-  assert.deepEqual(calls, ['delegate', 'a'])
-  turns.handoff({ ...exec('delegate', 'nested'), parent: exec('run_code', 'parent') }, activation)
-  assert.deepEqual(calls.slice(-2), ['nested', 'parent'])
-})
-
-test('no conclusion on disabled dispatch, collaboration, delegated child, failure or old host', () => {
+test('invalid handoffs, disabled modes, collaboration and delegated children remain inert without warnings', () => {
   for (const config of [{ enabled: false }, { enabled: true, mainAgentCollaborationEnabled: true }]) {
     const { turns, calls, exec } = harness(config)
     turns.handoff(exec('delegate'), activation)
@@ -79,7 +238,24 @@ test('no conclusion on disabled dispatch, collaboration, delegated child, failur
   turns.handoff({ ...exec('delegate'), agent: { options: { subagentDepth: 1 } } }, activation)
   turns.handoff(exec('delegate'), {})
   for (let i = 0; i < 2; i++) turns.handoff({ ...exec('delegate'), concludeTurn: undefined }, activation)
+  assert.equal(warnings.length, 0)
+  assert.deepEqual(calls, [])
+})
+
+test('a missing host concludeTurn warns once only when repeated polling actually needs it', () => {
+  const { turns, exec, warnings, calls } = harness()
+  const noop = exec('delegate', 'handoff-without-host')
+  delete noop.concludeTurn
+  turns.handoff(noop, activation)
+  assert.deepEqual(warnings, [])
+  const poll = { ...exec('delegate_status', 'poll'), concludeTurn: undefined }
+  const details = { counts: { running: 1 }, items: [{ runId: 'r1' }] }
+  turns.status(poll, { action: 'query' }, details)
+  assert.deepEqual(warnings, [])
+  turns.status(poll, { action: 'query' }, details)
+  turns.status(poll, { action: 'query' }, details)
   assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /宿主缺少 concludeTurn/)
   assert.deepEqual(calls, [])
 })
 
@@ -103,101 +279,107 @@ test('unchanged running status stops polling; user input, settlement and new evi
   }
 })
 
-test('silent delegate handoff injects one summary notice per turn and resets after clear', async () => {
-  const { turns, turn, exec, messages } = harness()
-  turns.assistant(turn.agent, { turn: turn.turn, message: { content: [{ type: 'thinking', thinking: 'plan' }, { type: 'tool-call', name: 'delegate' }] } })
-  const call1 = exec('delegate', 'd1')
-  turns.handoff(call1, activation)
-  turns.result(call1, { concludesTurn: true })
-  await turns.stopping(turn)
-  assert.equal(messages.length, 1)
-  assert.equal(messages[0].source.kind, 'orchestrator-handoff-summary')
-
-  turns.begin({ ...turn, step: 2 }, [{ source: { kind: 'orchestrator-handoff-summary' } }])
-  turns.assistant(turn.agent, { turn: turn.turn, message: { content: '   ' } })
-  const call2 = exec('delegate', 'd2')
-  turns.handoff(call2, activation)
-  turns.result(call2, { concludesTurn: true })
-  await turns.stopping(turn)
-  assert.equal(messages.length, 1)
-
-  turns.clear(turn.agent)
-  const nextTurn = { turn: 3, agent: turn.agent }
-  turns.begin({ ...nextTurn, step: 1 }, [])
-  turns.assistant(turn.agent, { turn: 3, message: { content: [{ type: 'text', text: ' \n ' }] } })
-  const call3 = exec('delegate', 'd3')
-  turns.handoff(call3, activation)
-  turns.result(call3, { concludesTurn: true })
-  await turns.stopping(nextTurn)
-  assert.equal(messages.length, 2)
-  assert.equal(messages[1].source.kind, 'orchestrator-handoff-summary')
-})
-
-test('silent send_message handoff injects one summary notice at stopping', async () => {
-  const { turns, turn, exec, messages } = harness()
-  turns.assistant(turn.agent, { turn: turn.turn, message: { content: [{ type: 'thinking', thinking: 'wake child' }] } })
-  const call = exec('send_message')
-  await turns.deliver(call, async () => ({ isError: false, value: { messageId: 'm-1' } }))
-  turns.result(call, { concludesTurn: true })
-  await turns.stopping(turn)
-  assert.equal(messages.length, 1)
-  assert.equal(messages[0].source.kind, 'orchestrator-handoff-summary')
-})
-
-test('delegate and send_message with visible text inject zero summary notices', async () => {
-  for (const kind of ['delegate', 'send_message']) {
-    const { turns, turn, exec, messages } = harness()
-    turns.assistant(turn.agent, {
-      turn: turn.turn,
-      message: { content: [{ type: 'thinking', thinking: 't' }, { type: 'text', text: '已交接给子代理处理。' }] },
-    })
-    const call = exec(kind)
-    if (kind === 'delegate') turns.handoff(call, activation)
-    else await turns.deliver(call, async () => ({ isError: false, value: { messageId: 'm-2' } }))
-    turns.result(call, { concludesTurn: true })
-    await turns.stopping(turn)
-    assert.equal(messages.length, 0)
-  }
-})
-
-test('repeated delegate_status polling stop without visible text injects zero summary notices', async () => {
-  const { turns, turn, exec, messages } = harness()
+test('repeated polling through a PTC transport concludes the poll and its owning transport only', async () => {
+  const { turns, exec, calls } = harness()
   const details = { counts: { running: 1 }, items: [{ runId: 'r1' }] }
-  turns.status(exec('delegate_status', 's1'), { action: 'query' }, details)
-  turns.begin({ ...turn, step: 2 }, [])
-  turns.assistant(turn.agent, { turn: turn.turn, message: { content: [{ type: 'tool-call', name: 'delegate_status' }] } })
-  const poll = exec('delegate_status', 's2')
-  turns.status(poll, { action: 'query' }, details)
-  turns.result(poll, { concludesTurn: true })
-  await turns.stopping(turn)
-  assert.equal(messages.length, 0)
+  const outerA = exec('run_code', 'a')
+  const outerB = exec('run_code', 'b')
+  const pollExec = { ...exec('delegate_status', 'poll'), rootCallId: 'a' }
+  const result = await turns.transport(outerA, () => turns.transport(outerB, async () => {
+    turns.status(pollExec, { action: 'query' }, details)
+    assert.deepEqual(calls, [], 'the first identical observation is still allowed')
+    turns.status(pollExec, { action: 'query' }, details)
+    assert.deepEqual(calls, ['poll', 'a'])
+    return 'completed'
+  }))
+  assert.equal(result, 'completed')
+  assert.deepEqual(calls, ['poll', 'a'], 'the unrelated concurrent transport stays untouched')
+
+  // The explicit parent fallback covers hosts that do not expose the outer call id.
+  const parent = exec('run_code', 'parent')
+  const nested = { ...exec('delegate_status', 'nested'), parent }
+  turns.status(nested, { action: 'query' }, details)
+  turns.status(nested, { action: 'query' }, details)
+  assert.deepEqual(calls, ['poll', 'a', 'nested', 'parent'])
 })
 
-test('mixed partial failure without visible text injects only batch-repair, never handoff-summary', async () => {
-  const { turns, turn, exec, messages } = harness()
-  turns.assistant(turn.agent, { turn: turn.turn, message: { content: [{ type: 'thinking', thinking: 'dispatch' }] } })
-  const ok = exec('delegate', 'ok')
-  turns.handoff(ok, activation)
-  turns.result(ok, { concludesTurn: true })
-  turns.result(exec('edit', 'fail'), { isError: true })
+test('repeated polling inside PTC can conclude the turn and still surface batch repair for partial failures', async () => {
+  const { turns, turn, exec, calls, messages } = harness()
+  const details = { counts: { running: 1 }, items: [{ runId: 'r1' }] }
+  const outer = exec('run_code', 'ptc')
+  const pollExec = { ...exec('delegate_status', 'ptc-poll'), rootCallId: 'ptc' }
+  await turns.transport(outer, async () => {
+    turns.status(pollExec, { action: 'query' }, details)
+    turns.status(pollExec, { action: 'query' }, details)
+    turns.result(exec('edit', 'failed-edit'), { isError: true })
+    turns.result(pollExec, { isError: false, concludesTurn: true })
+  })
+  assert.deepEqual(calls, ['ptc-poll', 'ptc'])
+  await turns.stopping({ ...turn, turn: 3 })
+  assert.equal(messages.length, 0)
   await turns.stopping(turn)
   assert.equal(messages.length, 1)
   assert.equal(messages[0].source.kind, 'orchestrator-batch-repair')
+  await turns.stopping(turn)
+  assert.equal(messages.length, 1)
 })
 
-test('no handoff-summary when assistant event is absent or collaboration is enabled', async () => {
-  const withoutAssistant = harness()
-  const callA = withoutAssistant.exec('delegate')
-  withoutAssistant.turns.handoff(callA, activation)
-  withoutAssistant.turns.result(callA, { concludesTurn: true })
-  await withoutAssistant.turns.stopping(withoutAssistant.turn)
-  assert.equal(withoutAssistant.messages.length, 0)
+test('mixed batch injects one repair in either order; unrelated turns never receive it', async () => {
+  for (const reversed of [false, true]) {
+    const { turns, turn, exec, messages, calls } = harness()
+    const details = { counts: { running: 1 }, items: [{ runId: 'r1' }] }
+    turns.status(exec('delegate_status', 'probe'), { action: 'query' }, details)
+    const poll = exec('delegate_status', 'repeat')
+    turns.status(poll, { action: 'query' }, details)
+    assert.deepEqual(calls, ['repeat'])
+    const failed = exec('edit', 'failed-edit')
+    const outcomes = [[poll, { isError: false, concludesTurn: true }], [failed, { isError: true }]]
+    for (const [call, outcome] of reversed ? outcomes.reverse() : outcomes) turns.result(call, outcome)
+    await turns.stopping({ ...turn, turn: 3 })
+    assert.equal(messages.length, 0)
+    await turns.stopping(turn)
+    await turns.stopping(turn)
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].source.kind, 'orchestrator-batch-repair')
+  }
+})
 
-  const collab = harness({ enabled: true, mainAgentCollaborationEnabled: true })
-  collab.turns.assistant(collab.turn.agent, { turn: collab.turn.turn, message: { content: [{ type: 'thinking', thinking: 'x' }] } })
-  const callB = collab.exec('delegate')
-  collab.turns.handoff(callB, activation)
-  collab.turns.result(callB, { concludesTurn: true })
-  await collab.turns.stopping(collab.turn)
-  assert.equal(collab.messages.length, 0)
+test('a concluded batch without failure injects nothing, and turnEnded cleanup is scoped to its turn', async () => {
+  const clean = harness()
+  const details = { counts: { running: 1 }, items: [{ runId: 'r1' }] }
+  clean.turns.status(clean.exec('delegate_status', 'p1'), { action: 'query' }, details)
+  const poll = clean.exec('delegate_status', 'p2')
+  clean.turns.status(poll, { action: 'query' }, details)
+  clean.turns.result(poll, { isError: false, concludesTurn: true })
+  await clean.turns.stopping(clean.turn)
+  assert.deepEqual(clean.messages, [])
+
+  // A mismatched turn end keeps the current batch, so repeated polling still concludes.
+  const mismatched = harness()
+  mismatched.turns.turnEnded(mismatched.turn.agent, mismatched.turn.turn + 1)
+  mismatched.turns.status(mismatched.exec('delegate_status', 'm1'), { action: 'query' }, details)
+  mismatched.turns.status(mismatched.exec('delegate_status', 'm2'), { action: 'query' }, details)
+  assert.deepEqual(mismatched.calls, ['m2'])
+
+  // A matching or undefined turn end drops the batch; later polls are inert.
+  for (const ending of [2, undefined]) {
+    const ended = harness()
+    ended.turns.turnEnded(ended.turn.agent, ending)
+    ended.turns.status(ended.exec('delegate_status', 'e1'), { action: 'query' }, details)
+    ended.turns.status(ended.exec('delegate_status', 'e2'), { action: 'query' }, details)
+    assert.deepEqual(ended.calls, [])
+  }
+})
+
+test('batch-repair injection failures degrade with a warning and never throw into stopping', async () => {
+  const pending = harness({ enabled: true }, { loadMessage: async () => { throw new Error('loader unavailable') } })
+  const details = { counts: { running: 1 }, items: [{ runId: 'r1' }] }
+  pending.turns.status(pending.exec('delegate_status', 'p1'), { action: 'query' }, details)
+  const poll = pending.exec('delegate_status', 'p2')
+  pending.turns.status(poll, { action: 'query' }, details)
+  pending.turns.result(poll, { isError: false, concludesTurn: true })
+  pending.turns.result(pending.exec('edit', 'bad'), { isError: true })
+  await pending.turns.stopping(pending.turn)
+  assert.deepEqual(pending.messages, [])
+  assert.equal(pending.warnings.includes('派发纠错提示未送达：loader unavailable'), true)
 })

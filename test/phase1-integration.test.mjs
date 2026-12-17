@@ -88,12 +88,22 @@ function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, co
   }
   const parent = makeRoot('root')
   const exec = { agent: parent, signal: new AbortController().signal }
+  // Modern DSH 0.3.0 tool registry: a scope-wide registration source plus the
+  // visibility seam the host asks for an already-projected declaration.
+  const registeredTools = () => names.map((name) => toolSpecs.get(name) ?? { name })
+  const registry = {
+    getAll: () => registeredTools(),
+    get: (name) => registeredTools().find((tool) => tool.name === name),
+  }
   const ctx = {
     ...host,
     tools: {
       register: (spec) => { toolSpecs.set(spec.name, spec) },
-      view: () => ({ knownNames: names }),
-      definitions: () => names.map((name) => toolSpecs.get(name) ?? { name }),
+      names: () => ({ known: new Set(names) }),
+      registrations: registry,
+      registered: (name) => registry.get(name),
+      getAll(scope, ...args) { return ctx.tools.registrations.getAll(scope, ...args) },
+      get(name, scope) { return ctx.tools.registrations.get(name, scope) },
     },
     agents: { get: (id) => liveAgents.get(id), list: () => [...liveAgents.values()] },
     sessions: { get: (id) => liveAgents.get(id)?.session, flush: async () => true },
@@ -161,7 +171,7 @@ function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, co
       }
       return { refusal: checkExecution(nested), executions: [outer, nested] }
     },
-    definitions: (agent = parent) => ctx.tools.definitions(agent).map(({ name }) => name),
+    definitions: (agent = parent) => ctx.tools.getAll(agent).map(({ name }) => name),
     delegate: (options, agent = parent) => toolSpecs.get('delegate').execute({
       ...route, prompt: '执行', description: '测试', ...options,
     }, { ...exec, agent }),
@@ -194,6 +204,14 @@ function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, co
 test('phase 1: installed gate and definitions follow native Team catalog and live switches', (t) => {
   const available = NATIVE_TEAM_TOOLS.slice(0, -1)
   const h = harness(t, { team: available })
+  // A real plugin assembly offers the paired native worktree entry tools with management,
+  // and the installed guard admits them through the shipped default whitelist.
+  const worktreeEntry = ['worktree_manage', 'enter_worktree', 'exit_worktree']
+  assert.deepEqual(DEFAULT_ALLOWED_TOOLS.slice(3, 6), worktreeEntry)
+  for (const name of worktreeEntry) {
+    assert.ok(h.definitions().includes(name), name)
+    assert.equal(h.check(name), undefined, name)
+  }
   for (const name of available) {
     assert.ok(h.definitions().includes(name), name)
     assert.equal(h.check(name), undefined)
@@ -205,7 +223,7 @@ test('phase 1: installed gate and definitions follow native Team catalog and liv
     assert.ok(!h.definitions().includes(name))
     assert.match(h.check(name), /ADR-0004 默认禁用/)
   }
-  assert.match(h.ctx.tools.definitions(h.parent).find(({ name }) => name === 'delegate').description,
+  assert.match(h.ctx.tools.getAll(h.parent).find(({ name }) => name === 'delegate').description,
     /team_task_\* 仅用于共享任务板/)
   h.config.allowAgentTeam = false
   assert.ok(available.every((name) => !h.definitions().includes(name)))
@@ -266,8 +284,8 @@ test('one session override drives declarations, delegate descriptions and direct
   const b = h.makeRoot('B')
   const worker = { id: 'child', session: { id: 'child', header: { parentSession: a.id, delegationDepth: 1 } } }
   h.config.allowedTools = ['delegate', 'orchestrate']
-  const shared = h.ctx.tools.definitions().find(({ name }) => name === 'delegate')
-  const description = (agent) => h.ctx.tools.definitions(agent).find(({ name }) => name === 'delegate')?.description
+  const shared = h.ctx.tools.getAll().find(({ name }) => name === 'delegate')
+  const description = (agent) => h.ctx.tools.getAll(agent).find(({ name }) => name === 'delegate')?.description
   const base = await remote.get(a.session.id)
   assert.equal(base.storageReady, true)
   assert.deepEqual(base.allowedTools, ['delegate', 'orchestrate'])
@@ -283,7 +301,7 @@ test('one session override drives declarations, delegate descriptions and direct
   assert.doesNotMatch(shared.description, /delegate, orchestrate/)
   assert.match(description(a), /本轮工具表限定主代理可调用范围/)
   assert.match(description(b), /本轮工具表限定主代理可调用范围/)
-  assert.equal(h.ctx.tools.definitions().find(({ name }) => name === 'delegate'), shared)
+  assert.equal(h.ctx.tools.getAll().find(({ name }) => name === 'delegate'), shared)
   assert.equal(h.check('workflow', a), undefined)
   assert.match(h.check('workflow', b), /默认禁用/)
   assert.match(h.check('orchestrate', a), /not available/)
@@ -418,7 +436,7 @@ test('Team-off dispatch accepts the same optional fields with global and session
   const remote = storage.remote
   const root = h.parent.session.id
   const initial = await remote.get(root)
-  const specs = () => h.ctx.tools.definitions(h.parent).filter(({ name }) => ['delegate', 'orchestrate'].includes(name))
+  const specs = () => h.ctx.tools.getAll(h.parent).filter(({ name }) => ['delegate', 'orchestrate'].includes(name))
   const baseline = specs().map(({ parameters }) => parameters)
   for (const local of [false, true]) {
     if (local) await remote.setConfig(root, initial.config, initial.revision)
@@ -546,7 +564,7 @@ test('ADR-0009: scenario prompts isolate session overrides and immediately inher
 
 test('read-only dispatch is opt-in for the model schema, execution and guidance', async (t) => {
   const h = harness(t)
-  const declarations = () => h.ctx.tools.definitions(h.parent)
+  const declarations = () => h.ctx.tools.getAll(h.parent)
     .filter(({ name }) => name === 'delegate' || name === 'orchestrate')
   const assertSchema = (enabled) => {
     const definitions = declarations()

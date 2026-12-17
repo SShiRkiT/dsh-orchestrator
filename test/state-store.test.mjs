@@ -435,6 +435,7 @@ test('history pruning cannot evict protected trees, delegates, leases, or action
     { id: 'host-ready', state: 'ready_for_review' },
     { id: 'host-failed', state: 'cleanup_failed' },
     { id: 'conflict', state: 'merge_conflict' },
+    { id: 'synced', state: 'synced', mergeCommit: 'c', cleaned: false, childIds: ['synced-child'] },
   ]
   const protectedDelegates = [
     { childId: 'running', dispatchState: 'running' },
@@ -445,6 +446,7 @@ test('history pruning cannot evict protected trees, delegates, leases, or action
     { childId: 'stage:1' },
     { childId: 'unremoved-worktree', worktreeId: 'not-cleaned' },
     { childId: 'missing-tree-evidence', worktreeId: 'missing-tree' },
+    { childId: 'synced-child', worktreeId: 'synced' },
   ]
   const leaves = ['prepared', 'unknown', 'accepted']
   await Promise.all([
@@ -482,10 +484,36 @@ test('explicit test override can remove tombstones but cannot prune an open work
   await store.open()
   await store.putWorktree({ id: 'test-tombstone', locked: true })
   await store.putWorktree({ id: 'test-open', state: 'cleanup-failed', locked: true })
+  await store.putWorktree({ id: 'test-synced', state: 'synced', mergeCommit: 'm', locked: true })
   assert.equal((await store.pruneHistory()).worktrees, 0, 'limits cannot enable the override')
   assert.equal((await store.pruneHistory({ forcePruneTombstones: true })).worktrees, 1)
   assert.equal(store.getWorktree('test-open').locked, true)
+  assert.equal(store.getWorktree('test-synced').state, 'synced')
   await store.close()
+})
+
+test('synced 状态与 lastMergeCommit 可持久化往返，旧记录缺省兼容且非法类型被拒绝', async () => {
+  const facility = createMockFacility()
+  const store = createStateStore({ facility })
+  await store.open()
+  const synced = {
+    id: 'synced-tree', state: 'synced', baseCommit: 'realigned-sha', mergeCommit: 'realigned-sha',
+    lastMergeCommit: 'realigned-sha', cleaned: false, locked: false, updatedAt: 50,
+  }
+  const legacy = { id: 'legacy-tree', state: 'merged', mergeCommit: 'old-sha', updatedAt: 40 }
+  await store.putWorktree({ ...synced, unlisted: 'ignored' })
+  await store.putWorktree(legacy)
+  await store.flush()
+  assert.deepEqual(store.getWorktree(synced.id), synced)
+  assert.deepEqual(store.getWorktree(legacy.id), legacy)
+  assert.equal(Object.hasOwn(store.getWorktree(legacy.id), 'lastMergeCommit'), false)
+  await assert.rejects(store.putWorktree({ ...synced, lastMergeCommit: 7 }), /worktrees\.lastMergeCommit/)
+  await store.close()
+  const reopened = createStateStore({ facility })
+  await reopened.open()
+  assert.deepEqual(reopened.getWorktree(synced.id), synced)
+  assert.deepEqual(reopened.getWorktree(legacy.id), legacy)
+  await reopened.close()
 })
 
 test('history prunes expired records first, then the oldest eligible records to honour caps', async () => {
@@ -497,5 +525,70 @@ test('history prunes expired records first, then the oldest eligible records to 
   await store.putAction({ key: 'pending', phase: 'prepared', updatedAt: 1 })
   assert.deepEqual(await store.pruneHistory(), { worktrees: 0, delegates: 0, leases: 0, actions: 2 })
   assert.deepEqual(store.listActions().map(({ key }) => key), ['latest', 'pending'])
+  await store.close()
+})
+
+test('6A/7A 诊断字段、路由与退役时间完整持久化并跨重开往返', async () => {
+  const facility = createMockFacility()
+  const store = createStateStore({ facility })
+  await store.open()
+  const diagnostic = {
+    childId: 'diag', dispatchState: 'ended', updatedAt: 2000,
+    activeRoute: { provider: 'p', model: 'm', reasoningEffort: 'high' },
+    routeSource: { kind: 'scenario', scenarioKey: '审查' },
+    lastTurnEndKind: 'error', lastFailureCode: 'RATE_LIMIT', lastFailureStatus: 429,
+    lastCancelCause: 'parent', retryCount: 2, maxRetries: 3, fallbackCount: 1,
+    lastRetryReason: 'fallback:p/m', lastRetriedAt: 1500, retiredAt: 2000,
+  }
+  await store.putDelegate(diagnostic)
+  assert.deepEqual(store.getDelegate('diag'), diagnostic)
+  await store.putDelegate({ childId: 'nulls', activeRoute: null, routeSource: null, lastFailureCode: null,
+    lastFailureStatus: null, retiredAt: null })
+  assert.equal(store.getDelegate('nulls').activeRoute, null)
+  assert.equal(store.getDelegate('nulls').retiredAt, null)
+  await store.close()
+  const reopened = createStateStore({ facility })
+  await reopened.open()
+  assert.deepEqual(reopened.getDelegate('diag'), diagnostic)
+  assert.equal(reopened.getDelegate('nulls').lastFailureStatus, null)
+  await reopened.close()
+})
+
+test('旧持久化委派记录没有新字段也能读取且不被补造字段', async () => {
+  const facility = createMockFacility()
+  const store = createStateStore({ facility })
+  await store.open()
+  const legacy = { childId: 'legacy', dispatchState: 'ended', updatedAt: 10, endedAt: 10 }
+  await store.putDelegate(legacy)
+  await store.close()
+  const reopened = createStateStore({ facility })
+  await reopened.open()
+  assert.deepEqual(reopened.getDelegate('legacy'), legacy)
+  for (const key of ['activeRoute', 'routeSource', 'lastTurnEndKind', 'lastFailureCode', 'lastFailureStatus',
+    'lastCancelCause', 'retryCount', 'maxRetries', 'fallbackCount', 'lastRetryReason', 'lastRetriedAt', 'retiredAt']) {
+    assert.equal(Object.hasOwn(reopened.getDelegate('legacy'), key), false, key)
+  }
+  await reopened.close()
+})
+
+test('诊断字段拒绝损坏的路由、来源、文本、计数与时间值', async () => {
+  const store = createStateStore({ facility: createMockFacility() })
+  await store.open()
+  const invalid = [
+    ['activeRoute', []], ['activeRoute', 'p/m'], ['activeRoute', { provider: 'p' }],
+    ['activeRoute', { provider: ' ', model: 'm' }], ['activeRoute', { provider: 'p', model: 'm', extra: 1 }],
+    ['activeRoute', { provider: 'p', model: 'm', reasoningEffort: ' ' }],
+    ['routeSource', {}], ['routeSource', { kind: 'other' }], ['routeSource', { kind: 'default', extra: 1 }],
+    ['routeSource', { kind: 'scenario', scenarioKey: ' ' }], ['routeSource', { kind: 'scenario', scenarioKey: 1 }],
+    ['lastTurnEndKind', 1], ['lastFailureCode', false], ['lastFailureStatus', -1], ['lastFailureStatus', 1.5],
+    ['lastFailureStatus', '429'], ['lastCancelCause', {}], ['retryCount', -1], ['retryCount', 1.5],
+    ['maxRetries', '2'], ['fallbackCount', -1], ['lastRetryReason', 4], ['lastRetriedAt', -1], ['lastRetriedAt', '1'],
+    ['retiredAt', -1], ['retiredAt', '2000'],
+  ]
+  for (const [field, value] of invalid) {
+    await assert.rejects(store.putDelegate({ childId: 'bad', [field]: value }), new RegExp(`delegates\\.${field}`),
+      `${field}=${JSON.stringify(value)}`)
+  }
+  assert.equal(store.getDelegate('bad'), undefined)
   await store.close()
 })

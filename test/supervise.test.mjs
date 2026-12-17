@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  REPEAT_TOOL_REMINDER_SOURCE_KIND,
   SUPERVISE_SOURCE_KIND,
   SUPERVISION_NORMAL_TEXT,
   getSupervisionChildIds,
@@ -996,4 +997,367 @@ test('a throwing liveness callback does not reject the tick', async () => {
   await assert.doesNotReject(h.sup.tick())
   assert.equal(h.sup.size(), 1)
   assert.equal(h.warnings.some((message) => message.includes('liveness blew up')), true)
+})
+
+// ---------------------------------------------------------------------------
+// Hybrid event-driven supervision and inactive-child diagnosis
+// ---------------------------------------------------------------------------
+
+const reminderEvent = (seq, summary, time = seq) => E(seq, 'user/message', {
+  message: {
+    role: 'user',
+    source: { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, form: 'notice', summary },
+    content: [{ type: 'text', text: `Repeated tool call detected: ${summary}` }],
+  },
+}, time)
+
+test('an inactive child with an error turn/end is diagnosed without a running notice', async () => {
+  const h = harness()
+  const inactive = []
+  h.opts.onChildInactive = (entry, diagnosis) => { inactive.push({ entry, diagnosis }) }
+  h.add('c1', 'p1', '失败任务')
+  h.events.set('c1', [
+    E(1, 'turn/start', { turn: 1 }),
+    E(2, 'assistant/message', { message: '正在执行' }),
+    E(3, 'turn/end', {
+      turn: 1,
+      reason: { kind: 'error', error: { code: 'PI_AI_ERROR', status: 503, message: 'upstream reset' } },
+    }),
+  ])
+
+  h.aliveChildren.delete('c1')
+  h.advance(10 * 60_000)
+  await h.sup.tick()
+
+  assert.equal(h.deliveries.length, 0, 'an inactive child must never appear in a running notice')
+  assert.equal(h.sup.size(), 0)
+  assert.equal(inactive.length, 1)
+  assert.equal(inactive[0].entry.childId, 'c1')
+  assert.equal(inactive[0].entry.parentId, 'p1')
+  assert.deepEqual(inactive[0].diagnosis, {
+    childId: 'c1',
+    parentId: 'p1',
+    runId: null,
+    turnEnd: { kind: 'error', code: 'PI_AI_ERROR', status: 503, cancelCause: null, message: 'upstream reset' },
+    lastSeq: 3,
+  })
+  assert.deepEqual(h.warnings, [])
+})
+
+test('an aborted tail still diagnoses when the callback throws and siblings keep scanning', async () => {
+  const h = harness()
+  const inactive = []
+  h.add('bad', 'p1', 'bad')
+  h.add('good', 'p1', 'good')
+  h.sup.track({ childId: 'bad', parentId: 'p1', label: 'bad', runId: 'run-7', startedAt: h.at() })
+  h.events.set('bad', [
+    E(1, 'turn/start', { turn: 1 }),
+    E(2, 'turn/end', { turn: 1, kind: 'aborted', cancelCause: 'parent', message: 'stopped by parent' }),
+  ])
+  h.events.set('good', [call(1, 'read', { path: 'a' })])
+  h.opts.onChildInactive = (entry, diagnosis) => {
+    inactive.push({ entry, diagnosis })
+    throw new Error('diagnosis hook exploded')
+  }
+
+  h.aliveChildren.delete('bad')
+  h.advance(10 * 60_000)
+  await assert.doesNotReject(h.sup.tick())
+
+  assert.equal(inactive.length, 1)
+  assert.equal(inactive[0].diagnosis.runId, 'run-7')
+  assert.deepEqual(inactive[0].diagnosis.turnEnd, {
+    kind: 'aborted', code: null, status: null, cancelCause: 'parent', message: 'stopped by parent',
+  })
+  assert.equal(h.sup.has('bad'), false)
+  assert.equal(h.sup.has('good'), true)
+  assert.equal(h.deliveries.length, 1)
+  assert.deepEqual(h.deliveries[0].childIds, ['good'])
+  assert.equal(h.deliveries[0].text.includes('bad'), false)
+  assert.equal(h.warnings.some((message) => message.includes('diagnosis hook exploded')), true)
+})
+
+test('completed tails and absent or unreadable logs exit inactive children silently', async () => {
+  const h = harness()
+  const inactive = []
+  h.opts.onChildInactive = (...args) => { inactive.push(args) }
+  h.add('done', 'p1', 'done')
+  h.events.set('done', [E(1, 'turn/start'), E(2, 'turn/end', { turn: 1, reason: { kind: 'completed' } })])
+  h.add('broken', 'p1', 'broken')
+  h.events.set('broken', [E(1, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'PI_AI_ERROR' } } })])
+  const readEvents = h.opts.readEvents
+  h.opts.readEvents = (childId) => {
+    if (childId === 'broken') throw new Error('cannot read broken log')
+    return readEvents(childId)
+  }
+  h.aliveChildren.delete('done')
+  h.aliveChildren.delete('broken')
+
+  h.advance(10 * 60_000)
+  await assert.doesNotReject(h.sup.tick())
+  assert.equal(h.deliveries.length, 0)
+  assert.equal(h.sup.size(), 0)
+  assert.equal(inactive.length, 0)
+  assert.equal(h.warnings.some((message) => message.includes('cannot read broken log')), true)
+
+  const h2 = harness()
+  const inactive2 = []
+  h2.opts.onChildInactive = (...args) => { inactive2.push(args) }
+  delete h2.opts.readEvents
+  h2.add('c1')
+  h2.aliveChildren.delete('c1')
+  h2.advance(10 * 60_000)
+  await assert.doesNotReject(h2.sup.tick())
+  assert.equal(h2.sup.size(), 0)
+  assert.equal(h2.deliveries.length, 0)
+  assert.equal(inactive2.length, 0)
+  assert.deepEqual(h2.warnings, [])
+})
+
+test('an unconsumed error event diagnoses an inactive child, while a consumed one stays quiet', async () => {
+  const h = harness()
+  const inactive = []
+  h.opts.onChildInactive = (entry, diagnosis) => { inactive.push(diagnosis) }
+  h.add('fresh')
+  h.events.set('fresh', [
+    E(1, 'turn/start', { turn: 1 }),
+    E(2, 'tool/error', { name: 'read', message: 'connection lost' }),
+  ])
+  h.aliveChildren.delete('fresh')
+
+  h.advance(10 * 60_000)
+  await h.sup.tick()
+  assert.equal(h.deliveries.length, 0)
+  assert.equal(h.sup.size(), 0)
+  assert.equal(inactive.length, 1)
+  assert.deepEqual(inactive[0], { childId: 'fresh', parentId: 'p1', runId: null, turnEnd: null, lastSeq: 2 })
+
+  const h2 = harness()
+  const inactive2 = []
+  h2.opts.onChildInactive = (entry, diagnosis) => { inactive2.push(diagnosis) }
+  h2.add('seen')
+  h2.events.set('seen', [
+    E(1, 'turn/start'),
+    E(2, 'tool/error', { name: 'read' }),
+    E(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ])
+  h2.advance(10 * 60_000)
+  await h2.sup.tick()
+  assert.equal(h2.deliveries.length, 1)
+  assert.equal(h2.sup.exportCursor('seen').lastSeq, 3)
+  h2.aliveChildren.delete('seen')
+  h2.advance(10 * 60_000)
+  await h2.sup.tick()
+  assert.equal(inactive2.length, 0)
+  assert.equal(h2.deliveries.length, 1)
+  assert.equal(h2.sup.size(), 0)
+})
+
+test('notifySignal records the latest signal on the managed entry with its arrival time', async () => {
+  const h = harness()
+  const recorded = []
+  h.opts.onChildInactive = (entry) => { recorded.push(entry.pendingSignal) }
+  h.add('c1')
+  h.events.set('c1', [
+    reminderEvent(1, 'read × 3'),
+    E(2, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'PI_AI_ERROR', message: 'boom' } } }),
+  ])
+  h.advance(5_000)
+  const signal = { kind: 'projection-change', projection: 'subagentTiming', urgent: false }
+  assert.equal(h.sup.notifySignal('c1', signal), true)
+  assert.equal(h.sup.exportCursor('c1').nextDueAt, 1_600_000, 'a non-urgent signal leaves the timer alone')
+  h.aliveChildren.delete('c1')
+  await h.sup.inspectNow('c1')
+  assert.deepEqual(recorded, [{ ...signal, at: h.at() }])
+})
+
+test('notifySignal makes a host repeat reminder due at once for the next inspectNow', async () => {
+  const h = harness()
+  h.add('c1')
+  h.events.set('c1', [E(1, 'turn/start', { turn: 1 }), reminderEvent(2, 'read × 3')])
+  h.advance(5_000)
+  await h.sup.tick()
+  assert.equal(h.deliveries.length, 0)
+
+  assert.equal(h.sup.notifySignal('c1', { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, summary: 'read × 3' }), true)
+  assert.equal(h.sup.exportCursor('c1').nextDueAt, h.at())
+  await h.sup.inspectNow('c1')
+
+  assert.equal(h.deliveries.length, 1)
+  assert.deepEqual(h.deliveries[0].childIds, ['c1'])
+  assert.match(h.deliveries[0].text, /语义诊断：\[原地打转\] 宿主重复工具调用提醒已触发（read × 3）/)
+  assert.equal(h.deliveries[0].text.includes('检测到同一工具调用连续重复'), false)
+  assert.equal(h.sup.exportCursor('c1').noticesSent, 1)
+  assert.equal(h.sup.exportCursor('c1').nextDueAt, h.at() + 600_000)
+
+  // The ordinary timer tick consumes the same advanced deadline without inspectNow.
+  const h2 = harness()
+  h2.add('c2')
+  h2.events.set('c2', [reminderEvent(1, 'grep × 4')])
+  h2.advance(5_000)
+  assert.equal(h2.sup.notifySignal('c2', { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, summary: 'grep × 4' }), true)
+  await h2.sup.tick()
+  assert.equal(h2.deliveries.length, 1)
+  assert.deepEqual(h2.deliveries[0].childIds, ['c2'])
+  assert.match(h2.deliveries[0].text, /宿主重复工具调用提醒已触发（grep × 4）/)
+})
+
+test('inspectNow accepts an inline repeat signal and expedites only that managed child', async () => {
+  const h = harness()
+  h.add('c1')
+  h.events.set('c1', [reminderEvent(1, 'grep × 4')])
+  h.advance(1_000)
+  await h.sup.inspectNow('c1', { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, summary: 'grep × 4' })
+  assert.equal(h.deliveries.length, 1)
+  assert.match(h.deliveries[0].text, /宿主重复工具调用提醒已触发（grep × 4）/)
+
+  const h2 = harness()
+  h2.add('c2')
+  h2.events.set('c2', [reminderEvent(1, 'bash × 5')])
+  h2.advance(1_000)
+  await h2.sup.inspectNow('c2', { signal: { urgent: true, kind: REPEAT_TOOL_REMINDER_SOURCE_KIND } })
+  assert.equal(h2.deliveries.length, 1)
+  assert.match(h2.deliveries[0].text, /宿主重复工具调用提醒已触发（bash × 5）/)
+})
+
+test('urgent signals are due immediately while non-urgent signals keep the cadence', async () => {
+  const h = harness()
+  h.add('c1')
+  h.events.set('c1', [call(1, 'read', { path: 'a' })])
+  h.advance(1_000)
+  assert.equal(h.sup.notifySignal('c1', { kind: 'projection-changed', projection: 'subagentTiming' }), true)
+  assert.equal(h.sup.exportCursor('c1').nextDueAt, 1_600_000)
+  await h.sup.inspectNow('c1')
+  assert.equal(h.deliveries.length, 0)
+
+  assert.equal(h.sup.notifySignal('c1', { urgent: true, kind: 'projection-changed' }), true)
+  assert.equal(h.sup.exportCursor('c1').nextDueAt, h.at())
+  await h.sup.inspectNow('c1')
+  assert.equal(h.deliveries.length, 1)
+  assert.equal(h.deliveries[0].meta.rows[0].semantic.status, 'advancing')
+
+  // A longer interval configured before the signal arrives cannot postpone an urgent inspection.
+  const shifted = harness({ config: { intervalSeconds: 300 } })
+  shifted.add('c1')
+  shifted.events.set('c1', [call(1, 'read', { path: 'a' })])
+  shifted.config.intervalSeconds = 1200
+  shifted.advance(1_000)
+  assert.equal(shifted.sup.notifySignal('c1', { urgent: true }), true)
+  await shifted.sup.inspectNow('c1')
+  assert.equal(shifted.deliveries.length, 1)
+  assert.equal(shifted.sup.exportCursor('c1').nextDueAt, shifted.at() + 1_200_000)
+})
+
+test('an urgent signal still obeys the notice budget and parent pending dedupe', async () => {
+  const capped = harness({ config: { maxNoticesPerChild: 1 } })
+  capped.add('c1')
+  const log = [call(1, 'read', { path: 'a' })]
+  capped.events.set('c1', log)
+  capped.advance(10 * 60_000)
+  await capped.sup.tick()
+  assert.equal(capped.deliveries.length, 1)
+
+  log.push(call(2, 'read', { path: 'b' }))
+  capped.advance(1_000)
+  assert.equal(capped.sup.notifySignal('c1', { urgent: true }), true)
+  await capped.sup.inspectNow('c1')
+  assert.equal(capped.deliveries.length, 1, 'a spent budget still refuses the urgent notice')
+  assert.equal(capped.sup.exportCursor('c1').noticesSent, 1)
+  assert.equal(capped.sup.size(), 1)
+
+  const blocked = harness({ config: { intervalSeconds: 60 } })
+  blocked.add('c1')
+  blocked.events.set('c1', [call(1, 'read', { path: 'a' })])
+  blocked.pending.add('p1')
+  blocked.advance(1_000)
+  assert.equal(blocked.sup.notifySignal('c1', { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, summary: 'read × 3' }), true)
+  await blocked.sup.inspectNow('c1')
+  assert.equal(blocked.deliveries.length, 0)
+  assert.equal(blocked.sup.exportCursor('c1').noticesSent, 0)
+  assert.ok(blocked.sup.exportCursor('c1').nextDueAt > blocked.at(), 'the deferred batch waits for the next interval')
+
+  blocked.pending.delete('p1')
+  assert.equal(blocked.sup.notifySignal('c1', { urgent: true }), true)
+  await blocked.sup.inspectNow('c1')
+  assert.equal(blocked.deliveries.length, 1)
+  assert.equal(blocked.sup.exportCursor('c1').noticesSent, 1)
+})
+
+test('an urgent signal never bypasses enabled=false and is delivered once re-enabled', async () => {
+  const h = harness({ config: { enabled: false } })
+  h.add('c1')
+  h.events.set('c1', [call(1, 'read', { path: 'a' }), reminderEvent(2, 'read × 3')])
+  h.advance(1_000)
+  assert.equal(h.sup.notifySignal('c1', { urgent: true, kind: REPEAT_TOOL_REMINDER_SOURCE_KIND }), true)
+  assert.equal(h.sup.exportCursor('c1').nextDueAt, h.at())
+  await h.sup.inspectNow('c1')
+  assert.equal(h.deliveries.length, 0)
+  assert.equal(h.sup.exportCursor('c1').noticesSent, 0)
+  assert.equal(h.sup.has('c1'), true, 'a disabled registration stays addressable')
+
+  h.config.enabled = true
+  await h.sup.inspectNow('c1')
+  assert.equal(h.deliveries.length, 1)
+  assert.match(h.deliveries[0].text, /宿主重复工具调用提醒已触发（read × 3）/)
+  assert.equal(h.sup.exportCursor('c1').noticesSent, 1)
+})
+
+test('notifySignal ignores unmanaged children without side effects', async () => {
+  const h = harness()
+  assert.equal(h.sup.notifySignal('ghost', { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, summary: 'read × 3', urgent: true }), false)
+  assert.equal(h.sup.notifySignal(undefined, { urgent: true }), false)
+  assert.equal(h.sup.notifySignal(null), false)
+  assert.equal(h.sup.size(), 0)
+  assert.equal(h.sup.has('ghost'), false)
+  h.advance(1_000)
+  await h.sup.inspectNow('ghost', { urgent: true })
+  assert.equal(h.deliveries.length, 0)
+  assert.equal(h.warnings.length, 0)
+
+  h.add('c1')
+  h.events.set('c1', [call(1, 'read', { path: 'a' })])
+  assert.equal(h.sup.notifySignal('ghost', { urgent: true }), false)
+  await h.sup.inspectNow('ghost', { urgent: true })
+  assert.equal(h.deliveries.length, 0)
+  assert.equal(h.sup.has('ghost'), false)
+  assert.equal(h.sup.exportCursor('c1').nextDueAt, h.at() + 600_000)
+})
+
+test('inspectNow waits for an in-flight tick and shares the serial scan queue', async () => {
+  const h = harness()
+  h.add('c1')
+  h.events.set('c1', [call(1, 'read', { path: 'a' })])
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let calls = 0
+  let active = 0
+  let peak = 0
+  h.opts.isParentAlive = async () => {
+    calls += 1
+    active += 1
+    peak = Math.max(peak, active)
+    try {
+      if (calls === 1) await gate
+      return true
+    } finally {
+      active -= 1
+    }
+  }
+  h.advance(10 * 60_000)
+
+  const first = h.sup.tick()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(calls, 1)
+  h.events.get('c1').push(call(2, 'read', { path: 'b' }))
+  assert.equal(h.sup.notifySignal('c1', { urgent: true }), true)
+  const inspected = h.sup.inspectNow('c1')
+  const overlapping = h.sup.tick()
+  release()
+  await Promise.all([first, inspected, overlapping])
+
+  assert.equal(calls, 2, 'the queued inspection ran after the in-flight scan finished')
+  assert.equal(peak, 1, 'two scans never overlapped')
+  assert.equal(h.deliveries.length, 1)
+  assert.equal(h.sup.exportCursor('c1').noticesSent, 1)
 })

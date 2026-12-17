@@ -100,8 +100,8 @@ function createHost(cwd, { config = {}, runStage } = {}) {
     },
     tools: {
       register: (spec) => tools.set(spec.name, spec),
-      view: () => ({ knownNames: DEFAULT_ALLOWED_TOOLS }),
-      definitions: () => DEFAULT_ALLOWED_TOOLS.map((name) => ({ name })),
+      names: () => ({ known: new Set(DEFAULT_ALLOWED_TOOLS) }),
+      getAll: () => DEFAULT_ALLOWED_TOOLS.map((name) => ({ name })),
     },
     agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
     sessions: { get: (id) => agents.get(id)?.session, flush: async () => true },
@@ -229,7 +229,7 @@ test('phase 2: default delegate settles, reviews and merges a real isolated chec
   assert.equal(review.details.commits[0].hash, delivered)
   assert.equal(review.details.commits[0].subject, 'Deliver isolated change')
   assert.match(review.details.diffPatch, /\+isolated delivery/)
-  const result = await h.manage('merge', { worktreeId: worktree.id })
+  const result = await h.manage('merge', { worktreeId: worktree.id, deleteAfterMerge: true })
   assert.equal(result.details.ok, true, lineOf(result))
   assert.equal(result.details.cleaned, true)
   assert.equal(read(h.cwd, sharedFile), 'isolated delivery\n')
@@ -441,26 +441,28 @@ for (const mode of ['manual rework', 'automatic retry']) {
   }))
 }
 
-test('phase 2: completed squash with a retained branch guides cleanup and cannot merge twice', () => withHost(async (h) => {
+test('phase 2: completed squash deletes the directory and managed branch in one step and cannot merge twice', () => withHost(async (h) => {
   const { subagentId, worktree } = await h.delegate()
   put(worktree.path, sharedFile, 'squashed result\n')
-  commit(worktree.path, 'Worktree change')
+  const delivered = commit(worktree.path, 'Worktree change')
   h.end(subagentId)
-  const merged = await h.manage('merge', { childId: subagentId, strategy: 'squash' })
+  const merged = await h.manage('merge', { childId: subagentId, strategy: 'squash', deleteAfterMerge: true })
+  assert.equal(merged.details.ok, true, lineOf(merged))
   assert.equal(merged.details.merged, true)
-  assert.equal(merged.details.cleaned, false)
-  assert.equal(merged.details.worktree.state, 'cleanup_failed')
-  assert.match(lineOf(merged), /已合回，但清理失败[\s\S]*discard.*force: true/)
+  assert.equal(merged.details.cleaned, true)
+  assert.equal(merged.details.worktree.state, 'merged')
+  assert.notEqual(merged.details.mergeCommit, delivered)
+  assert.equal(git(h.cwd, 'show', '-s', '--format=%P', merged.details.mergeCommit).split(' ').length, 1)
   assert.equal(read(h.cwd, sharedFile), 'squashed result\n')
+  assert.equal(head(h.cwd), merged.details.mergeCommit)
+  assert.equal(status(h.cwd), '')
+  await assertLocked(h, subagentId)
+  assertReclaimed(h.cwd, worktree)
   const duplicate = await h.manage('merge', { childId: subagentId })
   assert.equal(duplicate.details.code, 'worktree-already-closed')
-  assert.match(lineOf(duplicate), /已合回.*不要重复合并.*discard.*force: true/)
+  assert.match(lineOf(duplicate), /已合回.*不要重复合并/)
+  assert.doesNotMatch(lineOf(duplicate), /discard/)
   assert.equal(head(h.cwd), merged.details.mergeCommit)
   await assertLocked(h, subagentId)
-  const discard = await h.manage('discard', { childId: subagentId, force: true })
-  assert.equal(discard.details.ok, true, lineOf(discard))
-  assert.match(lineOf(discard), /已清理，交付物此前已合回/)
-  assertReclaimed(h.cwd, worktree)
-  assert.equal(head(h.cwd), merged.details.mergeCommit)
   assert.equal(status(h.cwd), '')
 }))

@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DELEGATE_STATUS_TOOL_NAME, DELEGATE_TOOL, ORCHESTRATE_TOOL } from '../lib/api.js'
+import {
+  DELEGATE_STATUS_TOOL_NAME,
+  DELEGATE_TOOL,
+  ORCHESTRATE_TOOL,
+  WORKTREE_MANAGE_TOOL,
+  formatSubagentCapacityHint,
+} from '../lib/api.js'
 import { DEFAULT_ALLOWED_TOOLS, OFFICIAL_SHADOW, installToolSurface } from '../lib/tool-surface.js'
 import { collectCatalog } from '../lib/catalog.js'
+import { mainAgentRule } from '../lib/rules.js'
 
 /**
- * The names a host would hand `definitions()`: a mixture of inherited globals and the
- * scope-local tools (`subagent`, the `ops_*` family) that `tools.restrict` cannot hide.
+ * The live registration source a DSH 0.3.0 tools service exposes: every registered
+ * definition, including scope-local tools such as `subagent` and the `ops_*` family.
  */
 const HOST_SURFACE = [
   'read',
@@ -23,37 +30,64 @@ const HOST_SURFACE = [
   'delegate',
   'orchestrate',
   DELEGATE_STATUS_TOOL_NAME,
-  'worktree_manage',
+  WORKTREE_MANAGE_TOOL,
   'send_message',
   'todo_write',
   'compress',
 ]
 
-const ROOT_ONLY = [DELEGATE_STATUS_TOOL_NAME, 'worktree_manage']
+const ROOT_ONLY = [DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL]
 const ALLOWED = ['delegate', 'orchestrate', ...ROOT_ONLY, 'send_message', 'todo_write', 'compress']
 
 const mainAgent = { id: 'main', options: {}, session: { header: {} } }
 const childAgent = { id: 'child', options: { subagentDepth: 1 }, session: { header: {} } }
 const resumedChild = { id: 'resumed', options: {}, session: { header: { delegationDepth: 1 } } }
 
-/** A tools service with the one method the wrapper touches, plus a view of visible names. */
-function fakeTools({ names = HOST_SURFACE, known = [], result } = {}) {
-  const calls = []
-  const service = {
-    definitions(scope, toolSet) {
-      calls.push([scope, toolSet])
-      if (result !== undefined) return result
-      return names.map((name) => ({ name }))
-    },
-    view: () => ({ knownNames: new Set(known), visible: new Map() }),
-  }
-  return { service, calls }
-}
-
 const namesOf = (list) => list.map((definition) => definition.name)
 const CORDIS_ORIGINAL = Symbol.for('cordis.original')
 const CORDIS_CALLER = Symbol.for('cordis.caller')
 const SURFACE = Symbol.for('dsh-orchestrator.toolSurface')
+
+/**
+ * A fake DSH 0.3.0 tools service. `registered` is the raw per-name lookup used by
+ * `guidanceText` (strict identity); `registrations` is the scope-wide declaration source;
+ * `getAll` / `get` are the root-routed views the host derives from them.
+ */
+function registryTools({ names = HOST_SURFACE, raw = {}, result, view } = {}) {
+  const entries = new Map(names.map((name) => [name, raw[name] ?? { name }]))
+  for (const [name, definition] of Object.entries(raw)) {
+    if (!entries.has(name)) entries.set(name, definition)
+  }
+  const calls = []
+  const tools = {
+    registered: (name) => entries.get(name),
+    names: () => ({ known: new Set(['restricted']) }),
+    registrations: {
+      get: (name, state) => tools.registered(name, state),
+      getAll: (state, ...args) => {
+        calls.push([state, ...args])
+        if (result !== undefined) return result
+        return [...entries.values()]
+      },
+    },
+    getAll: (state) => tools.registrations.getAll(state),
+    get: (name, state) => tools.registrations.get(name, state),
+  }
+  if (view !== undefined) {
+    tools.view = view
+    tools.registrations.view = view
+  }
+  return { tools, entries, calls }
+}
+
+/** A lighter service with only getAll/get and no registered seam. */
+function plainRegistry({ names = HOST_SURFACE, result } = {}) {
+  const entries = names.map((name) => ({ name }))
+  return {
+    getAll: () => (result !== undefined ? result : entries),
+    get: (name) => entries.find((entry) => entry.name === name),
+  }
+}
 
 /** The Cordis 4.1.0 traced-service path for ordinary methods and symbols. */
 function cordisTools(service, useContext = {}) {
@@ -93,9 +127,9 @@ function cordisTools(service, useContext = {}) {
 }
 
 test('a main agent is offered only the live whitelist, own-scope tools included', () => {
-  const { service } = fakeTools()
-  const dispose = installToolSurface({ tools: service, allowed: ALLOWED })
-  const names = namesOf(service.definitions(mainAgent))
+  const { tools } = registryTools()
+  const dispose = installToolSurface({ tools, allowed: ALLOWED })
+  const names = namesOf(tools.registrations.getAll(mainAgent))
   assert.deepEqual(names, ALLOWED)
   // Everything a `restrict` could never hide is gone as well.
   for (const name of ['ops_bash', 'ops_edit_file', 'ops_write_file', 'subagent', 'workflow', 'read', 'edit']) {
@@ -104,12 +138,14 @@ test('a main agent is offered only the live whitelist, own-scope tools included'
   dispose()
 })
 
-test('the eight shipped tools exclude compression and session history and keep status and worktree management root-only', () => {
+test('the ten shipped tools keep the worktree entry pair beside management and exclude compression and session history', () => {
   const expected = [
     'delegate',
     'orchestrate',
     'delegate_status',
     'worktree_manage',
+    'enter_worktree',
+    'exit_worktree',
     'send_message',
     'interrupt_agent',
     'todo_write',
@@ -122,156 +158,157 @@ test('the eight shipped tools exclude compression and session history and keep s
     'session_event_read',
     'session_event_trace',
   ]
-  const { service } = fakeTools({ names: [...expected, ...sessionHistory] })
+  const { tools } = registryTools({ names: [...expected, ...sessionHistory] })
   let allowed = DEFAULT_ALLOWED_TOOLS
-  installToolSurface({ tools: service, allowed: () => allowed })
+  installToolSurface({ tools, allowed: () => allowed })
   assert.deepEqual(DEFAULT_ALLOWED_TOOLS, expected)
-  assert.deepEqual(namesOf(service.definitions(mainAgent)), expected)
+  assert.deepEqual(DEFAULT_ALLOWED_TOOLS.slice(3, 6), ['worktree_manage', 'enter_worktree', 'exit_worktree'])
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), expected)
   for (const agent of [childAgent, resumedChild]) {
-    const names = namesOf(service.definitions(agent))
-    for (const name of ROOT_ONLY) assert.equal(names.includes(name), false, `${name} on ${agent.id}`)
+    const names = namesOf(tools.getAll(agent))
+    for (const name of ROOT_ONLY) assert.equal(names.includes(name), false, name + ' on ' + agent.id)
   }
 
   allowed = [sessionHistory[3]]
-  assert.deepEqual(namesOf(service.definitions(mainAgent)), ['session_event_read'])
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), ['session_event_read'])
 })
 
 test('run_code survives the filter, because PTC delegates through it', () => {
-  const { service } = fakeTools({ names: [...HOST_SURFACE, 'run_code'] })
-  installToolSurface({ tools: service, allowed: ALLOWED })
-  const names = namesOf(service.definitions(mainAgent))
+  const { tools } = registryTools({ names: [...HOST_SURFACE, 'run_code'] })
+  installToolSurface({ tools, allowed: ALLOWED })
+  const names = namesOf(tools.registrations.getAll(mainAgent))
   assert.equal(names.includes('run_code'), true)
   assert.equal(names.includes('edit'), false)
 })
 
 test('the whitelist is read per call, so a panel write lands on the next request', () => {
-  const { service } = fakeTools()
+  const { tools } = registryTools()
   let allowed = [...ALLOWED]
-  installToolSurface({ tools: service, allowed: () => allowed })
-  assert.equal(namesOf(service.definitions(mainAgent)).includes('read'), false)
+  installToolSurface({ tools, allowed: () => allowed })
+  assert.equal(namesOf(tools.registrations.getAll(mainAgent)).includes('read'), false)
 
   allowed = [...ALLOWED, 'read']
-  assert.equal(namesOf(service.definitions(mainAgent)).includes('read'), true)
+  assert.equal(namesOf(tools.registrations.getAll(mainAgent)).includes('read'), true)
 
   allowed = []
-  assert.deepEqual(namesOf(service.definitions(mainAgent)), [])
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), [])
 })
 
 test('switching off keeps host tools and hides all dispatch and governance tools', () => {
-  const { service } = fakeTools()
+  const { tools } = registryTools()
   let on = false
-  installToolSurface({ tools: service, allowed: ALLOWED, enabled: () => on })
+  installToolSurface({ tools, allowed: ALLOWED, enabled: () => on })
   const expectedOff = HOST_SURFACE.filter((name) => ![DELEGATE_TOOL, ORCHESTRATE_TOOL, ...ROOT_ONLY].includes(name))
-  const rootNames = namesOf(service.definitions(mainAgent))
+  const rootNames = namesOf(tools.registrations.getAll(mainAgent))
   assert.deepEqual(rootNames, expectedOff)
   for (const agent of [childAgent, resumedChild]) {
-    assert.deepEqual(namesOf(service.definitions(agent)), expectedOff)
+    assert.deepEqual(namesOf(tools.registrations.getAll(agent)), expectedOff)
   }
-  assert.deepEqual(namesOf(service.definitions()), HOST_SURFACE, 'the global catalog still includes all tools')
+  assert.deepEqual(namesOf(tools.registrations.getAll()), HOST_SURFACE, 'the global catalog still includes all tools')
 
   on = true
-  assert.deepEqual(namesOf(service.definitions(mainAgent)), ALLOWED)
-  const childNames = namesOf(service.definitions(childAgent))
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), ALLOWED)
+  const childNames = namesOf(tools.registrations.getAll(childAgent))
   for (const name of [DELEGATE_TOOL, ORCHESTRATE_TOOL, ...ROOT_ONLY]) {
     assert.equal(childNames.includes(name), false, name)
   }
 })
 
 test('custom disabledDeny overrides which names are hidden when the switch is off', () => {
-  const { service } = fakeTools()
+  const { tools } = registryTools()
   installToolSurface({
-    tools: service,
+    tools,
     allowed: ALLOWED,
     enabled: () => false,
     disabledDeny: ['delegate'],
   })
-  const names = namesOf(service.definitions(mainAgent))
+  const names = namesOf(tools.registrations.getAll(mainAgent))
   assert.equal(names.includes('delegate'), false)
   assert.equal(names.includes('orchestrate'), true)
   assert.equal(names.includes('read'), true)
 })
 
 test('the context-global view is never filtered, so the panel keeps a complete catalog', () => {
-  const { service } = fakeTools()
-  installToolSurface({ tools: service, allowed: ALLOWED })
-  assert.deepEqual(namesOf(service.definitions()), HOST_SURFACE)
-  assert.deepEqual(namesOf(service.definitions(undefined)), HOST_SURFACE)
-  assert.deepEqual(namesOf(service.definitions(null)), HOST_SURFACE)
+  const { tools } = registryTools()
+  installToolSurface({ tools, allowed: ALLOWED })
+  assert.deepEqual(namesOf(tools.registrations.getAll()), HOST_SURFACE)
+  assert.deepEqual(namesOf(tools.registrations.getAll(undefined)), HOST_SURFACE)
+  assert.deepEqual(namesOf(tools.registrations.getAll(null)), HOST_SURFACE)
 })
 
 test('a child loses the plugin pair and keeps the native and scope-local tools', () => {
-  const { service } = fakeTools()
-  installToolSurface({ tools: service, allowed: ALLOWED })
+  const { tools } = registryTools()
+  installToolSurface({ tools, allowed: ALLOWED })
   for (const agent of [childAgent, resumedChild]) {
-    const names = namesOf(service.definitions(agent))
+    const names = namesOf(tools.registrations.getAll(agent))
     assert.equal(names.includes(DELEGATE_TOOL), false)
     assert.equal(names.includes(ORCHESTRATE_TOOL), false)
     for (const name of ['subagent', 'workflow', 'ops_bash', 'ops_edit_file', 'ops_write_file', 'read', 'edit']) {
-      assert.equal(names.includes(name), true, `${name} on ${agent.id}`)
+      assert.equal(names.includes(name), true, name + ' on ' + agent.id)
     }
   }
 })
 
 test('a child is masked even when the whitelist would have allowed the pair', () => {
-  const { service } = fakeTools()
-  installToolSurface({ tools: service, allowed: [...ALLOWED, 'delegate', 'orchestrate'] })
-  const names = namesOf(service.definitions(childAgent))
+  const { tools } = registryTools()
+  installToolSurface({ tools, allowed: [...ALLOWED, 'delegate', 'orchestrate'] })
+  const names = namesOf(tools.registrations.getAll(childAgent))
   assert.equal(names.includes('delegate'), false)
   assert.equal(names.includes('orchestrate'), false)
   assert.equal(names.includes('send_message'), true)
 })
 
 test('the leaked official tools are shadowed while their dsh-ops replacement exists', () => {
-  // The async hide queue means a request can be assembled between "replacement registered"
-  // and "official hidden": the wrapper filters the official name itself, so no request
-  // ever sees the pair and the tool table never gains or loses three names.
-  const { service } = fakeTools({ names: [...HOST_SURFACE, 'ops_inspect_local_file', 'ops_glob', 'ops_grep'] })
-  installToolSurface({ tools: service, allowed: ALLOWED })
-  const names = namesOf(service.definitions(childAgent))
+  const { tools } = registryTools({ names: [...HOST_SURFACE, 'ops_inspect_local_file', 'ops_glob', 'ops_grep'] })
+  installToolSurface({ tools, allowed: ALLOWED })
+  const names = namesOf(tools.registrations.getAll(childAgent))
   for (const [official, replacement] of OFFICIAL_SHADOW) {
     assert.equal(names.includes(official), false, official)
     assert.equal(names.includes(replacement), true, replacement)
+    assert.equal(tools.registered(official, childAgent), undefined, official + ' raw lookup')
   }
 })
 
 test('the replacement is also read from the scope view, not only from the list', () => {
-  const { service } = fakeTools({ known: ['ops_inspect_local_file'] })
-  installToolSurface({ tools: service, allowed: ALLOWED })
-  const names = namesOf(service.definitions(childAgent))
+  const { tools } = registryTools({
+    view: (scope) => ({ knownNames: new Set(scope === childAgent ? ['ops_inspect_local_file'] : []), visible: new Map() }),
+  })
+  installToolSurface({ tools, allowed: ALLOWED })
+  const names = namesOf(tools.registrations.getAll(childAgent))
   assert.equal(names.includes('read'), false, 'read is shadowed through the view')
   assert.equal(names.includes('glob'), true, 'no ops_glob registered, so glob stays')
+  assert.equal(tools.registered('read', childAgent), undefined, 'registered uses the same shadow rule')
+  assert.equal(tools.registered('glob', childAgent)?.name, 'glob')
 })
 
 test('without dsh-ops a child keeps the official read/glob/grep', () => {
-  const { service } = fakeTools()
-  installToolSurface({ tools: service, allowed: ALLOWED })
-  const names = namesOf(service.definitions(childAgent))
+  const { tools } = registryTools()
+  installToolSurface({ tools, allowed: ALLOWED })
+  const names = namesOf(tools.registrations.getAll(childAgent))
   for (const name of ['read', 'glob', 'grep']) assert.equal(names.includes(name), true, name)
 })
 
 test('a main agent that checked an official tool still loses it to its replacement', () => {
-  // `dsh-ops` hides `read` whatever the panel says; shadowing it here is the same answer,
-  // so the request cannot see a tool the execution side would refuse anyway.
-  const { service } = fakeTools({ names: [...HOST_SURFACE, 'ops_inspect_local_file'] })
-  installToolSurface({ tools: service, allowed: [...ALLOWED, 'read'] })
-  const names = namesOf(service.definitions(mainAgent))
+  const { tools } = registryTools({ names: [...HOST_SURFACE, 'ops_inspect_local_file'] })
+  installToolSurface({ tools, allowed: [...ALLOWED, 'read'] })
+  const names = namesOf(tools.registrations.getAll(mainAgent))
   assert.equal(names.includes('read'), false)
   assert.equal(names.includes('ops_inspect_local_file'), false, 'not whitelisted')
 })
 
 test('custom deny and shadow lists are honoured', () => {
-  const { service } = fakeTools()
+  const { tools } = registryTools()
   installToolSurface({
-    tools: service,
+    tools,
     allowed: ALLOWED,
     workerDeny: ['workflow'],
     shadow: [['edit', 'ops_edit_file']],
   })
-  const names = namesOf(service.definitions(childAgent))
+  const names = namesOf(tools.registrations.getAll(childAgent))
   assert.equal(names.includes('workflow'), false)
   assert.equal(names.includes('edit'), false, 'the custom shadow pair applies too')
   assert.equal(names.includes('delegate'), true, 'dispatch-tool defaults are replaced, not merged')
-  for (const name of ROOT_ONLY) assert.equal(names.includes(name), false, `${name} is root-only`)
+  for (const name of ROOT_ONLY) assert.equal(names.includes(name), false, name + ' is root-only')
 })
 
 test('context inheritance reaches only delegate descriptions for the current live scope', () => {
@@ -281,14 +318,17 @@ test('context inheritance reaches only delegate descriptions for the current liv
     { name: DELEGATE_TOOL, description: 'global delegate', parameters: { prompt: { type: 'string' } } },
     { name: ORCHESTRATE_TOOL, description: 'global orchestrate', parameters: { items: { type: 'array' } } },
   ]
-  const { service } = fakeTools({ result: originals })
+  const { tools } = registryTools({
+    names: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
+    raw: { [DELEGATE_TOOL]: originals[0], [ORCHESTRATE_TOOL]: originals[1] },
+  })
   const overrides = new Map([['A', false]])
   const reads = []
   const calls = { delegate: [], orchestrate: [] }
   let global = true
   let enabled = true
   const dispose = installToolSurface({
-    tools: service,
+    tools,
     allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
     enabled: () => enabled,
     readOnlyEnabled: () => true,
@@ -305,7 +345,7 @@ test('context inheritance reaches only delegate descriptions for the current liv
       return 'unchanged orchestrate'
     },
   })
-  const descriptions = (scope) => service.definitions(scope).map(({ description }) => description)
+  const descriptions = (scope) => tools.registrations.getAll(scope).map(({ description }) => description)
   assert.deepEqual(descriptions(a), ['requires complete prompt', 'unchanged orchestrate'])
   assert.deepEqual(descriptions(b), ['inherits completed history', 'unchanged orchestrate'])
   assert.deepEqual(descriptions(a), ['requires complete prompt', 'unchanged orchestrate'])
@@ -321,25 +361,25 @@ test('context inheritance reaches only delegate descriptions for the current liv
   overrides.set('A', true)
   assert.deepEqual(descriptions(a), ['inherits completed history', 'unchanged orchestrate'])
   assert.deepEqual(descriptions(b), ['requires complete prompt', 'unchanged orchestrate'])
-  assert.equal(service.definitions(a)[0].parameters, originals[0].parameters)
-  assert.deepEqual(service.definitions(), originals)
-  assert.equal(service.definitions()[0], originals[0], 'global declarations retain their identity')
+  assert.equal(tools.registrations.getAll(a)[0].parameters, originals[0].parameters)
+  assert.deepEqual(tools.registrations.getAll(), originals)
+  assert.equal(tools.registrations.getAll()[0], originals[0], 'global declarations retain their identity')
   assert.equal(originals[0].description, 'global delegate')
   assert.equal(originals[1].description, 'global orchestrate')
   const count = reads.length
-  assert.deepEqual(service.definitions(childAgent), [])
-  assert.deepEqual(service.definitions(resumedChild), [])
+  assert.deepEqual(tools.registrations.getAll(childAgent), [])
+  assert.deepEqual(tools.registrations.getAll(resumedChild), [])
   enabled = false
-  assert.deepEqual(service.definitions(a), [])
+  assert.deepEqual(tools.registrations.getAll(a), [])
   assert.equal(reads.length, count, 'global, child and disabled scopes do not read the setting')
   dispose()
 })
 
 test('delegate description options default to false and do not coerce truthy values', () => {
   for (const value of [undefined, null, 'true', 1, false, true]) {
-    const { service } = fakeTools({ names: [DELEGATE_TOOL] })
+    const { tools } = registryTools({ names: [DELEGATE_TOOL] })
     const dispose = installToolSurface({
-      tools: service,
+      tools,
       allowed: [DELEGATE_TOOL],
       ...(value !== undefined && { delegateInheritContextEnabled: () => value }),
       describeDelegate(allowed, options) {
@@ -349,15 +389,15 @@ test('delegate description options default to false and do not coerce truthy val
         return 'delegate'
       },
     })
-    assert.equal(service.definitions(mainAgent)[0].description, 'delegate')
+    assert.equal(tools.registrations.getAll(mainAgent)[0].description, 'delegate')
     dispose()
   }
 })
 
 test('orchestrate-only descriptions never read or receive the delegate inheritance option', () => {
-  const { service } = fakeTools({ names: [ORCHESTRATE_TOOL] })
+  const { tools } = registryTools({ names: [ORCHESTRATE_TOOL] })
   const dispose = installToolSurface({
-    tools: service,
+    tools,
     allowed: [ORCHESTRATE_TOOL],
     delegateInheritContextEnabled() { assert.fail('orchestrate must not read this setting') },
     describeOrchestrate(allowed, options) {
@@ -365,75 +405,216 @@ test('orchestrate-only descriptions never read or receive the delegate inheritan
       return 'orchestrate body'
     },
   })
-  assert.match(service.definitions(mainAgent)[0].description, /orchestrate body$/)
+  assert.match(tools.registrations.getAll(mainAgent)[0].description, /orchestrate body$/)
   dispose()
 })
 
-test('dispose restores the original method and a second install is a no-op', () => {
-  const { service, calls } = fakeTools()
-  const original = service.definitions
-  const dispose = installToolSurface({ tools: service, allowed: ALLOWED })
-  assert.notEqual(service.definitions, original)
+test('O6: resolveCapacity projects the live capacity hint into delegate and orchestrate descriptions', () => {
+  const { tools } = registryTools({ names: [DELEGATE_TOOL, ORCHESTRATE_TOOL] })
+  const scope = { id: 'capacity-root', options: {}, session: { header: {} } }
+  const reading = { running: 1, limit: 4, available: 3 }
+  const seen = { delegate: [], orchestrate: [], read: [] }
+  const dispose = installToolSurface({
+    tools,
+    allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
+    readOnlyEnabled: () => true,
+    resolveCapacity(subject) {
+      seen.read.push(subject)
+      return reading
+    },
+    describeDelegate(allowed, options) {
+      seen.delegate.push(options)
+      return mainAgentRule(allowed, options)
+    },
+    describeOrchestrate(allowed, options) {
+      seen.orchestrate.push(options)
+      return `orchestrate ${formatSubagentCapacityHint(options.capacity)}legacy body`
+    },
+  })
+  const [delegate, orchestrate] = tools.registrations.getAll(scope)
+  assert.match(delegate.description, /当前子代理并发容量 1\/4（剩余 3），勿超额派发。/)
+  assert.match(orchestrate.description, /^orchestrate 当前子代理并发容量 1\/4（剩余 3），勿超额派发。legacy body$/)
+  assert.deepEqual(seen.delegate[0].capacity, reading)
+  assert.deepEqual(seen.orchestrate[0].capacity, reading)
+  assert.deepEqual(seen.read, [scope])
+  assert.equal(tools.registered(DELEGATE_TOOL, scope)?.description, undefined, 'registered keeps the raw host definition')
+  assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), delegate, 'get shares the projected declaration')
+  dispose()
+})
 
-  const second = installToolSurface({ tools: service, allowed: ['edit'] })
+test('O6: orchestrate-only projections render capacity in the prepended main-agent rule', () => {
+  const { tools } = registryTools({ names: [ORCHESTRATE_TOOL] })
+  const scope = { id: 'orchestrate-only', options: {}, session: { header: {} } }
+  const dispose = installToolSurface({
+    tools,
+    allowed: [ORCHESTRATE_TOOL],
+    resolveCapacity: () => ({ running: 1, limit: 4, available: 3 }),
+    describeOrchestrate: () => 'orchestrate body',
+  })
+  const [orchestrate] = tools.registrations.getAll(scope)
+  assert.match(orchestrate.description, /当前子代理并发容量 1\/4（剩余 3），勿超额派发。/)
+  assert.match(orchestrate.description, /orchestrate body$/)
+  dispose()
+})
+
+test('O6: capacity-sensitive descriptions invalidate projections only when the reading changes', () => {
+  const { tools, entries } = registryTools({ names: [DELEGATE_TOOL, ORCHESTRATE_TOOL] })
+  const scope = { id: 'capacity-cache', options: {}, session: { header: {} } }
+  let running = 1
+  const dispose = installToolSurface({
+    tools,
+    allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
+    resolveCapacity: () => ({ running, limit: 4, available: 4 - running }),
+    describeDelegate: (allowed, options) => `delegate ${formatSubagentCapacityHint(options.capacity)}`,
+    describeOrchestrate: (allowed, options) => `orchestrate ${formatSubagentCapacityHint(options.capacity)}`,
+  })
+  const first = tools.registrations.getAll(scope)
+  const firstDelegate = first.find(({ name }) => name === DELEGATE_TOOL)
+  const firstOrchestrate = first.find(({ name }) => name === ORCHESTRATE_TOOL)
+  assert.match(firstDelegate.description, /delegate 当前子代理并发容量 1\/4（剩余 3），勿超额派发。/)
+  assert.match(firstOrchestrate.description, /orchestrate 当前子代理并发容量 1\/4（剩余 3），勿超额派发。/)
+
+  const steady = tools.registrations.getAll(scope)
+  assert.equal(steady.find(({ name }) => name === DELEGATE_TOOL), firstDelegate, 'unchanged delegate keeps its reference')
+  assert.equal(steady.find(({ name }) => name === ORCHESTRATE_TOOL), firstOrchestrate, 'unchanged orchestrate keeps its reference')
+  assert.equal(tools.registered(DELEGATE_TOOL, scope), entries.get(DELEGATE_TOOL), 'registered stays the raw identity')
+  assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), firstDelegate)
+
+  running = 2
+  const changed = tools.registrations.getAll(scope)
+  const changedDelegate = changed.find(({ name }) => name === DELEGATE_TOOL)
+  const changedOrchestrate = changed.find(({ name }) => name === ORCHESTRATE_TOOL)
+  assert.notEqual(changedDelegate, firstDelegate, 'a changed description rotates the delegate projection')
+  assert.notEqual(changedOrchestrate, firstOrchestrate, 'a changed description rotates the orchestrate projection')
+  assert.match(changedDelegate.description, /delegate 当前子代理并发容量 2\/4（剩余 2），勿超额派发。/)
+  assert.match(changedOrchestrate.description, /orchestrate 当前子代理并发容量 2\/4（剩余 2），勿超额派发。/)
+  assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), changedDelegate, 'get shares the refreshed projection')
+
+  const steadyAgain = tools.registrations.getAll(scope)
+  assert.equal(steadyAgain.find(({ name }) => name === DELEGATE_TOOL), changedDelegate)
+  assert.equal(steadyAgain.find(({ name }) => name === ORCHESTRATE_TOOL), changedOrchestrate)
+  assert.equal(entries.get(DELEGATE_TOOL).description, undefined, 'the registered host definition stays untouched')
+  dispose()
+})
+
+test('O6: absent, nullish, invalid or throwing capacity reads keep legacy projections and filtering', () => {
+  const scope = { id: 'capacity-fallback', options: {}, session: { header: {} } }
+  const cases = [
+    ['omitted', undefined],
+    ['null', () => null],
+    ['undefined', () => undefined],
+    ['non-object', () => 'unavailable'],
+    ['array', () => []],
+    ['throwing', () => { throw new Error('capacity read failed') }],
+  ]
+  for (const [label, resolveCapacity] of cases) {
+    const { tools } = registryTools({ names: [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'edit'] })
+    const seen = {}
+    const dispose = installToolSurface({
+      tools,
+      allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'edit'],
+      readOnlyEnabled: () => true,
+      ...(resolveCapacity !== undefined && { resolveCapacity }),
+      describeDelegate(allowed, options) {
+        seen.delegate = options
+        return mainAgentRule(allowed, options)
+      },
+      describeOrchestrate(allowed, options) {
+        seen.orchestrate = options
+        return 'orchestrate legacy body'
+      },
+    })
+    const list = tools.registrations.getAll(scope)
+    assert.deepEqual(namesOf(list), [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'edit'], label)
+    const delegate = list.find(({ name }) => name === DELEGATE_TOOL)
+    const orchestrate = list.find(({ name }) => name === ORCHESTRATE_TOOL)
+    assert.equal(Object.hasOwn(seen.delegate, 'capacity'), false, label + ' delegate options')
+    assert.equal(Object.hasOwn(seen.orchestrate, 'capacity'), false, label + ' orchestrate options')
+    assert.deepEqual(seen.delegate, { enabled: true, readOnlyEnabled: true, delegateInheritContextEnabled: false }, label)
+    assert.deepEqual(seen.orchestrate, { enabled: true, readOnlyEnabled: true }, label)
+    assert.doesNotMatch(delegate.description, /子代理并发/, label)
+    assert.equal(orchestrate.description, 'orchestrate legacy body', label)
+    assert.equal(tools.registered(DELEGATE_TOOL, scope)?.name, DELEGATE_TOOL, label + ' registered remains readable')
+    assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), delegate, label + ' get keeps projection identity')
+    assert.deepEqual(namesOf(list), [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'edit'], label + ' filtering survives')
+    dispose()
+  }
+})
+
+test('dispose restores the original methods and a second install is a no-op', () => {
+  const { tools, calls } = registryTools()
+  const original = tools.registrations.getAll
+  const originalRegistered = tools.registered
+  const originalGet = tools.registrations.get
+  const dispose = installToolSurface({ tools, allowed: ALLOWED })
+  assert.notEqual(tools.registrations.getAll, original)
+  assert.notEqual(tools.registered, originalRegistered)
+  assert.notEqual(tools.registrations.get, originalGet)
+
+  const second = installToolSurface({ tools, allowed: ['edit'] })
   assert.equal(second, dispose, 'the second install hands back the first disposer')
-  assert.equal(namesOf(service.definitions(mainAgent)).includes('read'), false, 'one wrapper only')
+  assert.equal(namesOf(tools.registrations.getAll(mainAgent)).includes('read'), false, 'one wrapper only')
 
   dispose()
-  assert.equal(service.definitions, original, 'the original method is back')
+  assert.equal(tools.registrations.getAll, original, 'the original method is back')
+  assert.equal(tools.registered, originalRegistered)
+  assert.equal(tools.registrations.get, originalGet)
   dispose()
-  assert.equal(service.definitions, original, 'a second dispose is harmless')
-  assert.deepEqual(namesOf(service.definitions(mainAgent)), HOST_SURFACE)
-  assert.deepEqual(calls[0], [mainAgent, undefined], 'scope and toolSet pass straight through')
+  assert.equal(tools.registrations.getAll, original, 'a second dispose is harmless')
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), HOST_SURFACE)
+  const toolSet = {}
+  tools.registrations.getAll(mainAgent, toolSet)
+  assert.deepEqual(calls.at(-1), [mainAgent, toolSet], 'scope and extra args pass straight through')
 })
 
-test('Cordis proxies share one installation and restore the raw own method on dispose', () => {
-  const { service } = fakeTools()
+test('Cordis proxies share one installation and restore the raw methods on dispose', () => {
+  const { tools: service } = registryTools()
   const tools = cordisTools(service)
   const otherTools = cordisTools(service)
-  const rawOriginal = service.definitions
-  const originalDescriptor = Object.getOwnPropertyDescriptor(service, 'definitions')
-  assert.notEqual(tools.definitions, tools.definitions, 'ordinary gets do not share identity')
+  const rawOriginal = service.registrations.getAll
+  const rawRegistered = service.registered
+  const originalDescriptor = Object.getOwnPropertyDescriptor(service.registrations, 'getAll')
+  assert.notEqual(tools.registered, tools.registered, 'ordinary gets do not share identity')
   assert.equal(tools[CORDIS_ORIGINAL], service)
-  assert.deepEqual(Object.getOwnPropertyDescriptor(tools, 'definitions'), originalDescriptor)
 
   const dispose = installToolSurface({ tools, allowed: ALLOWED })
-  assert.notEqual(service.definitions, rawOriginal)
-  assert.equal(Object.getOwnPropertyDescriptor(tools, 'definitions').value, service.definitions)
+  assert.notEqual(service.registrations.getAll, rawOriginal)
+  assert.notEqual(service.registered, rawRegistered)
   assert.equal(tools[SURFACE], service[SURFACE], 'the installation symbol passes through')
   assert.equal(installToolSurface({ tools: otherTools, allowed: ['edit'] }), dispose)
-  assert.deepEqual(namesOf(otherTools.definitions(mainAgent)), ALLOWED)
+  assert.deepEqual(namesOf(otherTools.registrations.getAll(mainAgent)), ALLOWED)
 
   dispose()
-  assert.equal(service.definitions, rawOriginal)
-  assert.deepEqual(Object.getOwnPropertyDescriptor(service, 'definitions'), originalDescriptor)
+  assert.equal(service.registrations.getAll, rawOriginal)
+  assert.equal(service.registered, rawRegistered)
+  assert.deepEqual(Object.getOwnPropertyDescriptor(service.registrations, 'getAll'), originalDescriptor)
   assert.equal(Object.hasOwn(service, SURFACE), false)
-  assert.deepEqual(namesOf(otherTools.definitions(mainAgent)), HOST_SURFACE)
+  assert.deepEqual(namesOf(otherTools.registrations.getAll(mainAgent)), HOST_SURFACE)
 })
 
 test('Cordis hot reload restores all regular tools when dispatch is off and keeps child policy', () => {
-  const { service } = fakeTools()
+  const { tools: service } = registryTools()
   const toolsA = cordisTools(service)
   const disposeA = installToolSurface({ tools: toolsA, allowed: ALLOWED, enabled: () => true })
-  assert.deepEqual(namesOf(toolsA.definitions(mainAgent)), ALLOWED)
+  assert.deepEqual(namesOf(toolsA.registrations.getAll(mainAgent)), ALLOWED)
   disposeA()
 
   let on = false
   const toolsB = cordisTools(service)
   const disposeB = installToolSurface({ tools: toolsB, allowed: ['edit'], enabled: () => on })
   const rootOff = HOST_SURFACE.filter((name) => ![DELEGATE_TOOL, ORCHESTRATE_TOOL, ...ROOT_ONLY].includes(name))
-  assert.deepEqual(namesOf(toolsB.definitions(mainAgent)), rootOff)
+  assert.deepEqual(namesOf(toolsB.registrations.getAll(mainAgent)), rootOff)
   for (const name of ['read', 'write', 'edit', 'bash', 'glob', 'grep']) {
-    assert.ok(rootOff.includes(name), `fixture contains the restored tool ${name}`)
+    assert.ok(rootOff.includes(name), 'fixture contains the restored tool ' + name)
   }
   for (const agent of [childAgent, resumedChild]) {
-    assert.deepEqual(namesOf(toolsB.definitions(agent)), rootOff)
+    assert.deepEqual(namesOf(toolsB.registrations.getAll(agent)), rootOff)
   }
 
   on = true
-  assert.deepEqual(namesOf(toolsB.definitions(mainAgent)), ['edit'])
+  assert.deepEqual(namesOf(toolsB.registrations.getAll(mainAgent)), ['edit'])
   for (const agent of [childAgent, resumedChild]) {
-    assert.deepEqual(namesOf(toolsB.definitions(agent)), rootOff)
+    assert.deepEqual(namesOf(toolsB.registrations.getAll(agent)), rootOff)
   }
   disposeB()
 })
@@ -441,29 +622,29 @@ test('Cordis hot reload restores all regular tools when dispatch is off and keep
 test('three Cordis reloads keep the live caller and restore the inherited method without stacking', () => {
   const calls = []
   class Tools {
-    definitions(scope, toolSet) {
+    getAll(scope, toolSet) {
       calls.push([this.ctx, scope, toolSet])
       return HOST_SURFACE.map((name) => ({ name }))
     }
   }
   const service = new Tools()
-  const rawOriginal = Tools.prototype.definitions
+  const rawOriginal = Tools.prototype.getAll
   const toolSet = {}
   const reads = []
 
   for (const [cycle, allowed] of [['A', 'read'], ['B', 'write'], ['C', 'edit']]) {
     const context = { cycle }
     const tools = cordisTools(service, context)
-    assert.equal(Object.getOwnPropertyDescriptor(tools, 'definitions'), undefined)
+    assert.equal(Object.getOwnPropertyDescriptor(tools, 'getAll'), undefined)
     const dispose = installToolSurface({ tools, allowed: () => { reads.push(cycle); return [allowed] } })
     const otherContext = { cycle, caller: 'host' }
     const callerTools = cordisTools(service, otherContext)
-    assert.deepEqual(namesOf(callerTools.definitions(mainAgent, toolSet)), [allowed])
+    assert.deepEqual(namesOf(callerTools.getAll(mainAgent, toolSet)), [allowed])
     assert.deepEqual(calls.at(-1), [otherContext, mainAgent, toolSet])
     assert.equal(calls.at(-1)[0], otherContext)
     dispose()
-    assert.equal(Object.hasOwn(service, 'definitions'), false, 'no inherited-method shadow remains')
-    assert.equal(service.definitions, rawOriginal)
+    assert.equal(Object.hasOwn(service, 'getAll'), false, 'no inherited-method shadow remains')
+    assert.equal(service.getAll, rawOriginal)
     assert.equal(Object.hasOwn(service, SURFACE), false)
   }
   assert.deepEqual(reads, ['A', 'B', 'C'], 'no previous generation filters a request')
@@ -471,46 +652,46 @@ test('three Cordis reloads keep the live caller and restore the inherited method
 })
 
 test('disposing beneath a third-party Cordis patch preserves it and lets a later install run', () => {
-  const { service, calls } = fakeTools()
+  const { tools: service, calls } = registryTools()
   const tools = cordisTools(service)
-  const rawOriginal = service.definitions
+  const rawList = service.registrations.getAll
   const disposeA = installToolSurface({ tools, allowed: ALLOWED })
-  const previous = tools.definitions
-  const thirdParty = function (scope, toolSet) {
-    return [...previous.call(this, scope, toolSet), { name: 'third_party' }]
+  const previous = tools.registrations.getAll
+  const thirdParty = function (scope, ...args) {
+    return [...previous.call(this, scope, ...args), { name: 'third_party' }]
   }
-  tools.definitions = thirdParty
-  assert.equal(service.definitions, thirdParty, 'ordinary proxy writes reach the target')
-  assert.deepEqual(namesOf(tools.definitions(mainAgent)), [...ALLOWED, 'third_party'])
+  tools.registrations.getAll = thirdParty
+  assert.equal(service.registrations.getAll, thirdParty, 'ordinary proxy writes reach the target')
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), [...ALLOWED, 'third_party'])
 
   disposeA()
-  assert.equal(service.definitions, thirdParty)
+  assert.equal(service.registrations.getAll, thirdParty)
   assert.equal(Object.hasOwn(service, SURFACE), false)
   const toolSet = {}
   const thirdPartySurface = [...HOST_SURFACE, 'third_party']
-  assert.deepEqual(namesOf(tools.definitions(mainAgent, toolSet)), thirdPartySurface)
-  assert.deepEqual(calls.at(-1), [mainAgent, toolSet])
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent, toolSet)), thirdPartySurface)
+  assert.deepEqual(calls.at(-1), [mainAgent, toolSet], 'the third-party wrapper reaches the raw list once')
 
   const disposeB = installToolSurface({ tools: cordisTools(service), allowed: ['edit', 'third_party'] })
   disposeA()
-  assert.notEqual(service.definitions, thirdParty)
+  assert.notEqual(service.registrations.getAll, thirdParty)
   assert.equal(tools[SURFACE]?.dispose, disposeB, 'the old disposer cannot clear the new owner')
-  assert.deepEqual(namesOf(tools.definitions(mainAgent)), ['edit', 'third_party'])
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), ['edit', 'third_party'])
   disposeB()
-  assert.equal(service.definitions, thirdParty)
+  assert.equal(service.registrations.getAll, thirdParty)
   assert.equal(Object.hasOwn(service, SURFACE), false)
-  assert.deepEqual(namesOf(tools.definitions(mainAgent)), thirdPartySurface)
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), thirdPartySurface)
 
   // A third party can later restore its saved (now disposed) wrapper without reactivating it.
-  tools.definitions = previous
-  assert.deepEqual(namesOf(tools.definitions(mainAgent)), HOST_SURFACE)
-  tools.definitions = rawOriginal
+  tools.registrations.getAll = previous
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), HOST_SURFACE)
+  tools.registrations.getAll = rawList
 })
 
-test('a non-array result and a service without definitions are passed through safely', () => {
-  const { service } = fakeTools({ result: { not: 'a list' } })
-  installToolSurface({ tools: service, allowed: ALLOWED })
-  assert.deepEqual(service.definitions(mainAgent), { not: 'a list' })
+test('a non-array result and a service without getAll are passed through safely', () => {
+  const { tools } = registryTools({ result: { not: 'a list' } })
+  installToolSurface({ tools, allowed: ALLOWED })
+  assert.deepEqual(tools.registrations.getAll(mainAgent), { not: 'a list' })
 
   const empty = installToolSurface({ tools: undefined, allowed: ALLOWED })
   assert.equal(typeof empty, 'function')
@@ -520,45 +701,157 @@ test('a non-array result and a service without definitions are passed through sa
   noMethod()
 })
 
+test('the removed 0.2.2 definitions() channel is no longer wrapped or treated as a registry', () => {
+  const seen = []
+  const definitions = (scope) => {
+    seen.push(scope)
+    return HOST_SURFACE.map((name) => ({ name }))
+  }
+  const tools = { definitions }
+  const dispose = installToolSurface({ tools, allowed: ALLOWED })
+  assert.equal(typeof dispose, 'function')
+  assert.deepEqual(namesOf(tools.definitions(mainAgent)), HOST_SURFACE)
+  assert.equal(tools.definitions, definitions, 'the legacy method is left untouched')
+  assert.equal(Object.hasOwn(tools, SURFACE), false)
+  assert.deepEqual(seen, [mainAgent])
+  dispose()
+})
+
 test('an unreadable view never breaks the filter', () => {
-  const service = {
-    definitions: () => HOST_SURFACE.map((name) => ({ name })),
+  const { tools } = registryTools({
     view: () => {
       throw new Error('view is gone')
     },
-  }
-  installToolSurface({ tools: service, allowed: ALLOWED })
-  assert.deepEqual(namesOf(service.definitions(mainAgent)), ALLOWED)
+  })
+  installToolSurface({ tools, allowed: ALLOWED })
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)), ALLOWED)
+  assert.equal(tools.registered('delegate', mainAgent)?.name, 'delegate')
 })
 
 test('definitions without a name survive the filter instead of crashing it', () => {
-  const service = {
-    definitions: () => [{ type: 'opaque' }, { name: 'edit' }, { name: 'todo_write' }],
+  const entries = [{ type: 'opaque' }, { name: 'edit' }, { name: 'todo_write' }]
+  const tools = {
+    getAll: () => entries,
+    get: (name) => entries.find((entry) => entry.name === name),
   }
-  installToolSurface({ tools: service, allowed: ALLOWED })
-  assert.deepEqual(namesOf(service.definitions(mainAgent)), [undefined, 'todo_write'])
+  installToolSurface({ tools, allowed: ALLOWED })
+  assert.deepEqual(namesOf(tools.getAll(mainAgent)), [undefined, 'todo_write'])
 })
 
-// From alpha.3, a root includes the same live source for both native entries and
-// PTC bindings. A step admits a call only when the resolved object is identical.
-function registryTools() {
-  const entries = new Map(HOST_SURFACE.map((name) => [name, { name }]))
-  entries.set('delegate', { name: 'delegate', parameters: { properties: { readOnly: {} } } })
-  const tools = {
-    registered: (name) => entries.get(name),
-    names: () => ({ known: new Set(['restricted']) }),
-    registrations: {
-      get: (name, agent) => tools.registered(name, agent),
-      getAll: () => [...entries.values()],
-    },
-    getAll: (agent) => tools.registrations.getAll(agent),
-    get: (name, agent) => tools.registrations.get(name, agent),
+test('O1: registered() returns the original definition for guidance while registrations.get returns the shared projection', () => {
+  const rawDelegate = { name: DELEGATE_TOOL, description: 'raw delegate', parameters: { properties: { readOnly: {}, prompt: {} } } }
+  const rawOrchestrate = { name: ORCHESTRATE_TOOL, description: 'raw orchestrate', parameters: { properties: { readOnly: {}, items: {} } } }
+  const rawStatus = { name: DELEGATE_STATUS_TOOL_NAME, description: 'raw status', parameters: { properties: { readOnly: {}, action: {} } } }
+  const { tools, entries } = registryTools({
+    raw: { [DELEGATE_TOOL]: rawDelegate, [ORCHESTRATE_TOOL]: rawOrchestrate, [DELEGATE_STATUS_TOOL_NAME]: rawStatus },
+  })
+  let readOnly = false
+  const policy = { childReusePolicy: 'adaptive', mainAgentCollaborationEnabled: false }
+  const dispose = installToolSurface({
+    tools,
+    allowed: ALLOWED,
+    resolveSessionConfig: () => policy,
+    readOnlyEnabled: () => readOnly,
+    describeDelegate: () => 'scoped delegate',
+    describeOrchestrate: () => 'scoped orchestrate',
+  })
+  const step = tools.getAll(mainAgent)
+  for (const name of [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME]) {
+    const raw = entries.get(name)
+    const projected = step.find((entry) => entry.name === name)
+    assert.ok(projected, name + ' is visible')
+    assert.notEqual(projected, raw, name + ' declaration is a projected clone')
+    assert.equal(tools.registered(name, mainAgent), raw, name + ' registered() keeps the exact host object')
+    assert.equal(tools.registrations.get(name, mainAgent), projected, name + ' get matches getAll')
   }
-  return { tools, entries }
-}
+  for (const entry of step) {
+    assert.equal(tools.registrations.get(entry.name, mainAgent), entry, 'every declaration round-trips by identity')
+  }
+  assert.equal(tools.registered('edit', mainAgent), undefined, 'not whitelisted')
+  assert.equal(tools.registered('edit', childAgent), entries.get('edit'), 'raw non-projected tool passes through')
+  assert.equal(tools.registered('worktree_manage', childAgent), undefined, 'root-only is invisible')
+  assert.equal(tools.registered('delegate', childAgent), undefined, 'delegated child is masked')
+
+  const before = tools.registrations.get(DELEGATE_TOOL, mainAgent)
+  readOnly = true
+  const after = tools.registrations.get(DELEGATE_TOOL, mainAgent)
+  assert.notEqual(after, before, 'a policy change rotates the projection')
+  assert.ok(after.parameters.properties.readOnly)
+  assert.equal(after, tools.registrations.getAll(mainAgent).find((entry) => entry.name === DELEGATE_TOOL))
+  assert.equal(tools.registered(DELEGATE_TOOL, mainAgent), rawDelegate, 'projection never leaks into registered()')
+
+  entries.set(DELEGATE_TOOL, { ...rawDelegate })
+  assert.equal(tools.registered(DELEGATE_TOOL, mainAgent), entries.get(DELEGATE_TOOL))
+  assert.equal(
+    tools.registrations.get(DELEGATE_TOOL, mainAgent),
+    tools.registrations.getAll(mainAgent).find((entry) => entry.name === DELEGATE_TOOL),
+  )
+  dispose()
+})
+
+test('O1: registered() hides shadowed official tools without calling getAll', () => {
+  const { tools, entries } = registryTools()
+  entries.set('ops_inspect_local_file', { name: 'ops_inspect_local_file' })
+  let getAllCalls = 0
+  const baseGetAll = tools.registrations.getAll
+  const counting = (scope, ...args) => {
+    getAllCalls++
+    return baseGetAll(scope, ...args)
+  }
+  tools.registrations.getAll = counting
+  const dispose = installToolSurface({ tools, allowed: ALLOWED })
+  assert.equal(getAllCalls, 0)
+  assert.equal(tools.registered('read', childAgent), undefined, 'official read is shadowed by its ops replacement')
+  assert.equal(tools.registered('glob', childAgent), entries.get('glob'), 'unshadowed official stays raw')
+  assert.equal(getAllCalls, 0, 'registered() never re-enters getAll')
+  assert.equal(tools.registrations.get('read', childAgent), undefined)
+  assert.equal(getAllCalls, 0, 'hidden get also stays O(1)')
+  const projected = tools.registrations.get('glob', childAgent)
+  assert.equal(projected, entries.get('glob'))
+  assert.equal(getAllCalls, 1, 'visible get reuses the cached projection pass')
+  dispose()
+  assert.equal(tools.registrations.getAll, counting)
+})
+
+test('extraDeny hides names from mainSurface and registered() per scope and restores dynamically', () => {
+  const { tools, entries } = registryTools()
+  let extra = []
+  const dispose = installToolSurface({
+    tools,
+    allowed: ALLOWED,
+    describeDelegate: () => 'scoped delegate',
+    describeOrchestrate: () => 'scoped orchestrate',
+    extraDeny: (scope) => (scope === mainAgent ? extra : undefined),
+  })
+  assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
+  extra = ['delegate_status', 'delegate']
+  const names = namesOf(tools.registrations.getAll(mainAgent))
+  assert.equal(names.includes('delegate_status'), false)
+  assert.equal(names.includes('delegate'), false)
+  assert.equal(names.includes('orchestrate'), true)
+  assert.equal(tools.registered('delegate', mainAgent), undefined)
+  assert.equal(tools.registered('delegate_status', mainAgent), undefined)
+  assert.equal(tools.registered('orchestrate', mainAgent), entries.get('orchestrate'))
+  assert.equal(tools.registrations.get('delegate', mainAgent), undefined)
+  assert.equal(tools.registrations.get('delegate_status', mainAgent), undefined)
+  assert.equal(
+    tools.registrations.get('orchestrate', mainAgent),
+    tools.registrations.getAll(mainAgent).find((entry) => entry.name === 'orchestrate'),
+  )
+  assert.equal(tools.registered('edit', childAgent), entries.get('edit'), 'the hook scoped to main leaves the child untouched')
+  extra = []
+  assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
+  assert.equal(namesOf(tools.registrations.getAll(mainAgent)).includes('delegate'), true)
+  assert.equal(
+    tools.registrations.get('delegate', mainAgent),
+    tools.registrations.getAll(mainAgent).find((entry) => entry.name === 'delegate'),
+  )
+  dispose()
+})
 
 test('registry lookup preserves step identity, not stale registrations or another session’s schema', () => {
   const { tools, entries } = registryTools()
+  entries.set('delegate', { name: 'delegate', parameters: { properties: { readOnly: {} } } })
   let readOnly = false
   const other = { id: 'other', options: {} }
   const original = tools.registered
@@ -578,6 +871,7 @@ test('registry lookup preserves step identity, not stale registrations or anothe
   assert.equal(declared.parameters.properties.readOnly, undefined)
   assert.ok(tools.get('delegate', other).parameters.properties.readOnly)
   assert.equal(tools.get('delegate', mainAgent), declared)
+  assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
   readOnly = true
   const next = tools.get('delegate', mainAgent)
   assert.notEqual(next, declared)
@@ -630,4 +924,63 @@ test('a plain registry restores both methods on failed installation or third-par
   dispose()
   assert.equal(registry.getAll, outer)
   assert.deepEqual(namesOf(outer(mainAgent)), HOST_SURFACE)
+})
+
+test('a lightweight getAll/get registry keeps get and getAll projection identity and live policy', () => {
+  const tools = plainRegistry({ names: ['delegate', 'orchestrate', 'edit'] })
+  let enabled = true
+  const dispose = installToolSurface({
+    tools,
+    allowed: ['delegate', 'orchestrate', 'edit'],
+    enabled: () => enabled,
+    describeDelegate: () => 'delegate body',
+    describeOrchestrate: () => 'orchestrate body',
+  })
+  const step = tools.getAll(mainAgent)
+  assert.equal(step.length, 3)
+  for (const entry of step) assert.equal(tools.get(entry.name, mainAgent), entry)
+  assert.equal(tools.get('delegate', mainAgent), step[0])
+  assert.equal(step[0], tools.getAll(mainAgent)[0], 'a new call keeps the same cached projection')
+  enabled = false
+  assert.equal(tools.get('delegate', mainAgent), undefined)
+  assert.deepEqual(namesOf(tools.getAll(mainAgent)), ['edit'])
+  assert.equal(tools.get('edit', mainAgent), tools.getAll(mainAgent)[0])
+  dispose()
+})
+
+test('O1: registered() keeps the main run_code exception, Team gating and disabled-scope policy aligned with getAll', () => {
+  const { tools, entries } = registryTools({ names: [...HOST_SURFACE, 'run_code'] })
+  const rawRunCode = { name: 'run_code', description: 'PTC transport' }
+  entries.set('run_code', rawRunCode)
+  entries.set('team_task_create', { name: 'team_task_create', description: 'host Team creation' })
+  let allowTeam = true
+  let enabled = true
+  const dispose = installToolSurface({
+    tools,
+    allowed: ['delegate', 'team_task_create'],
+    enabled: () => enabled,
+    allowAgentTeam: () => allowTeam,
+    shadow: [['run_code', 'ops_run_code']],
+  })
+  assert.equal(tools.registered('run_code', mainAgent), rawRunCode)
+  assert.deepEqual(namesOf(tools.registrations.getAll(mainAgent)).sort(), ['delegate', 'run_code', 'team_task_create'])
+  assert.equal(tools.registrations.get('run_code', mainAgent), rawRunCode)
+  assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
+  assert.equal(tools.registered('team_task_create', mainAgent), entries.get('team_task_create'))
+
+  allowTeam = false
+  assert.equal(tools.registered('team_task_create', mainAgent), undefined)
+  assert.equal(tools.registrations.get('team_task_create', mainAgent), undefined)
+  assert.equal(namesOf(tools.registrations.getAll(mainAgent)).includes('team_task_create'), false)
+
+  allowTeam = true
+  enabled = false
+  assert.equal(tools.registered('delegate', mainAgent), undefined)
+  assert.equal(tools.registered('run_code', mainAgent), rawRunCode)
+  assert.equal(tools.registered('team_task_create', mainAgent), entries.get('team_task_create'))
+  assert.equal(tools.registered('edit', mainAgent), entries.get('edit'))
+  assert.equal(tools.registered('edit', childAgent), entries.get('edit'))
+  assert.equal(tools.registered('worktree_manage', childAgent), undefined)
+  assert.equal(tools.registrations.get('run_code', mainAgent), rawRunCode)
+  dispose()
 })

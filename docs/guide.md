@@ -1,0 +1,90 @@
+# Using dispatch mode
+
+[Home](../README.md) · [简体中文](guide.zh.md) · [Configuration](configuration.md) · [Tool reference](tools.md)
+
+## Try it in one session
+
+1. Open **Dispatch** beside the message box. Turn on **Only for this session** first. This copies the current settings into the session and keeps later edits local.
+2. Choose which tools the main agent can use. To let it browse source without editing files or running commands, enable `read`, `glob` and `grep`.
+3. Select a default subagent model on the left. Choose **Follow parent model (default)** to use the main agent’s model.
+4. Tell the main agent which files may change, how to verify the result and whether to wait for review before merging.
+
+To pause dispatch, turn off **Enable dispatch mode**. **Only for this session** is a different switch. Turning it off and confirming clears the entire session snapshot and restores global defaults. Cancel or press `Esc` to keep the snapshot.
+
+You can also edit global settings on the installed plugin’s page. When session storage is unavailable, only global settings are editable. An unknown tool origin does not affect permissions.
+
+## Use different models for design and review
+
+Open **Scenario & fallback routing** and add two scenarios. Describe when each applies, then choose a model and reasoning effort.
+
+| Label | Example description |
+| --- | --- |
+| Visual design | Use for layout, color or motion. Skip changes that only affect logic. |
+| Review | After implementation, reproduce the issue against the acceptance criteria and report any steps that still fail. |
+
+The main agent sees the **description**. The label is for display only. The agent judges whether a scenario fits rather than matching keywords. An explicit model request in the current message takes priority. Otherwise, unmatched tasks use the default subagent. Changes apply to the next dispatch.
+
+Each route has its own switch. An independent Agent Preset starts a fresh subagent without history, even when inheritance is on. Include the current goal in the task instead of saying “do what we discussed.”
+
+Saving a custom scenario stores its description and label for this site only. Applying it leaves the model, effort and preset unchanged. Deleting the route keeps the copy; clearing site data removes it.
+
+## Adjust checks and reuse
+
+Open **Subagent behavior**. If you plan to iterate with the same subagent, check the idle timeout. It defaults to 5 minutes from the end of the last run. Setting it to `0` prevents future automatic archiving but does not restore archived subagents.
+
+<details>
+<summary>Example settings for a long task (not the defaults)</summary>
+
+<img src="images/v2/behavior.png" width="500" alt="Adaptive reuse, zero-minute idle timeout, checks every 300 seconds with no limit">
+
+This example checks every 300 seconds with unlimited notices. The defaults are 600 seconds and up to 3 notices per subagent.
+
+</details>
+
+Checks cover `delegate` tasks only and do not interrupt the subagent. A repeated-tool warning from DSH can trigger an earlier check. A busy main agent, a pending notice or an exhausted budget may delay or prevent delivery.
+
+Reading and summarizing logs does not call a model. The main agent’s response and any corrective messages can incur costs. The cache sample in the panel does not establish a provider’s cache lifetime.
+
+## Read subagent details
+
+Hover over a subagent in the session status panel. Check the final outcome first, then the retry history and reuse status.
+
+<p align="center">
+  <img src="images/v2/child.png" width="290" alt="Completed task with one PI_AI_ERROR retry, no fallback, a discarded worktree and retired reuse status">
+</p>
+
+- **Completed** means the task ultimately succeeded. The last failure describes an earlier attempt.
+- **Retries 1 / 2, fallback 0** means one of two same-model retries was used. The model never changed.
+- **Reuse status `retired`** means the plugin will no longer reuse this subagent. Start a new delegation even if the host indicates the conversation can continue.
+
+Narrow panels prioritize the model name and reasoning effort. Hover over a shortened value to see it in full.
+
+<details>
+<summary>Where do I set retries and backup models?</summary>
+
+Open **Scenario & fallback routing → Default fallback**. Same-model retries and model switching have separate switches.
+
+<img src="images/v2/retry.png" width="700" alt="Same-model retries limited to two, model fallback disabled">
+
+Authentication failures, context overflow, content refusal and explicit cancellation do not trigger automatic retries or model changes.
+
+</details>
+
+## Send work back to the original subagent
+
+| Current state | What to ask the main agent |
+| --- | --- |
+| Running | “Add one constraint: keep the existing keyboard controls.” |
+| Delivered but not merged | “Inspect the diff and ask the original subagent to add the missing validation.” |
+| Merged with a `synced` worktree | “If the original subagent is still eligible, have it add regression tests.” |
+| Archived or retired | “Start a new delegation with the previous commit and outstanding acceptance criteria.” |
+
+`synced` describes the worktree at merge time. The plugin checks it again before waking the subagent. If it has uncommitted changes or unmerged commits, inspect the diff before cleaning up.
+
+When no more revisions are needed, ask the main agent to clean up the retained worktree. To delete it after every merge, enable **More → Delete worktree automatically after merge**. [See merge and cleanup options](tools.md#worktree-management)
+
+## Project and community
+
+[Glossary (Chinese)](GLOSSARY.md) · [Releases](https://github.com/SShiRkiT/dsh-orchestrator/releases) · [Support](https://github.com/SShiRkiT/dsh-orchestrator/blob/main/.github/SUPPORT.md) · [Contributing](https://github.com/SShiRkiT/dsh-orchestrator/blob/main/.github/CONTRIBUTING.md)
+
+[Code of conduct](https://github.com/SShiRkiT/dsh-orchestrator/blob/main/.github/CODE_OF_CONDUCT.md) · [Security](https://github.com/SShiRkiT/dsh-orchestrator/blob/main/.github/SECURITY.md) · [Accessibility](https://github.com/SShiRkiT/dsh-orchestrator/blob/main/.github/ACCESSIBILITY.md) · [MIT](../LICENSE) © 2026 [SShiRkiT](https://github.com/SShiRkiT)

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { TOOL_GUIDANCE_SECTION_PREFIX, WORKTREE_MANAGE_TOOL } from '../lib/api.js'
+import { toolGuidanceFor } from '../lib/rules.js'
 import { createDispatchTimeline } from '../lib/timeline.js'
 import { createWorktreeManager } from '../lib/worktree.js'
 import { createWorktreeManageTool } from '../lib/worktree-manage.js'
@@ -101,10 +103,32 @@ test('管理工具使用宿主定义及参数默认值，不允许以参数选�
   assert.equal(tool.parameters.maxDiffChars.default, 12000)
   assert.equal(tool.parameters.maxCommits.default, 20)
   assert.equal(tool.parameters.strategy.default, 'merge')
-  assert.equal(tool.parameters.deleteAfterMerge.default, true)
+  // A static `true` default would make the host force cleanup for every call and hide the
+  // session policy; an omitted deleteAfterMerge is resolved at execution time instead.
+  assert.equal(tool.parameters.deleteAfterMerge.type, 'boolean')
+  assert.equal(Object.hasOwn(tool.parameters.deleteAfterMerge, 'default'), false)
+  assert.match(tool.parameters.deleteAfterMerge.description, /默认关闭.*原位对齐.*最终交付收尾时可显式传 true/)
   assert.equal(tool.parameters.parentId, undefined)
   assert.equal(tool.isConcurrencySafe(), false)
   assert.equal(createWorktreeManageTool({ toolName: 'review' }).name, 'review')
+})
+
+test('O1: 工作树管理工具附带静态 guidance，非标准工具名不附加', () => {
+  const tool = createWorktreeManageTool({})
+  const guidance = tool.guidance
+  const expected = toolGuidanceFor(WORKTREE_MANAGE_TOOL)
+  assert.equal(guidance, expected)
+  assert.equal(guidance.section, TOOL_GUIDANCE_SECTION_PREFIX + WORKTREE_MANAGE_TOOL)
+  assert.equal(guidance.section, 'tool:worktree_manage')
+  assert.equal(guidance.order, 'TOOL_SUBAGENT')
+  assert.equal(typeof guidance.text, 'string')
+  assert.ok(guidance.text.trim().length > 0)
+  assert.equal(typeof guidance.retirement, 'string')
+  assert.ok(guidance.retirement.trim().length > 0)
+  assert.ok(Object.isFrozen(guidance))
+  const custom = createWorktreeManageTool({ toolName: 'review' })
+  assert.equal(custom.name, 'review')
+  assert.equal('guidance' in custom, false)
 })
 
 test('list 默认不含已关闭项，并对返回记录做归属校验', async () => {
@@ -177,7 +201,7 @@ test('merge 成功传递策略和变更选项，时间线记录合回提交并�
     commitMessage: '合回交付', autoStageDirty: true, deleteAfterMerge: false })
   assert.deepEqual(calls, [
     ['getByWorktreeOrChild', 'child-1'],
-    ['merge', 'wt-1', { strategy: 'squash', commitMessage: '合回交付', autoStageDirty: true, deleteAfterMerge: false }],
+    ['merge', 'wt-1', { strategy: 'squash', commitMessage: '合回交付', autoStageDirty: true, deleteAfterMerge: false, keepReusable: true, callerCwd: '/repo' }],
   ])
   assert.equal(result.details.ok, true)
   assert.deepEqual(result.details.worktree.childIds, STAGE_IDS)
@@ -194,7 +218,7 @@ test('merge 冲突保留文件清单与现场，工作树不锁定', async () =>
     conflictFiles, rollbackError: 'Git 回退失败',
   }) })
   const result = await run({ action: 'merge', worktreeId: 'wt-1' })
-  assert.deepEqual(calls[1], ['merge', 'wt-1', { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: true }])
+  assert.deepEqual(calls[1], ['merge', 'wt-1', { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: true, callerCwd: '/repo' }])
   assert.equal(result.details.ok, false)
   assert.deepEqual(result.details.conflictFiles, conflictFiles)
   assert.deepEqual(result.details.worktree.conflictFiles, conflictFiles)
@@ -473,4 +497,174 @@ test('物理 root 支持 realpath 与 Windows 大小写，同时兼容旧式全�
   assert.equal(overlaps(tree, adjacent), false)
   assert.equal(overlaps({ kind: 'root', path: '.', key: '.' }, otherDrive), true)
   assert.equal(overlaps(adjacent, { kind: 'root' }), true)
+})
+
+test('merge 与 prune 优先使用宿主实时工作目录而非旧会话 cwd 快照', async () => {
+  const lookups = []
+  const { run, calls } = fixture({}, (dependencies) => createWorktreeManageTool({
+    ...dependencies, resolveWorkingDirectory: (exec) => { lookups.push(exec); return '/live/source' },
+  }))
+  const preview = await run({ action: 'prune', cwd: '/another-repo', dryRun: true })
+  assert.match(text(preview), /清理预览/)
+  const merged = await run({ action: 'merge', worktreeId: 'wt-1', strategy: 'squash',
+    commitMessage: '合回交付', autoStageDirty: true, deleteAfterMerge: false })
+  assert.equal(merged.details.ok, true)
+  assert.deepEqual(calls, [
+    ['prune', { repoRoot: '/live/source', dryRun: true }],
+    ['getByWorktreeOrChild', 'wt-1'],
+    ['merge', 'wt-1', { strategy: 'squash', commitMessage: '合回交付', autoStageDirty: true, deleteAfterMerge: false, keepReusable: true, callerCwd: '/live/source' }],
+  ])
+  assert.deepEqual(lookups, [ROOT, ROOT])
+})
+
+test('resolveWorkingDirectory 服务按会话查询，结果优先于执行上下文中的目录', async () => {
+  const seen = []
+  const exec = { ...ROOT, cwd: '/stale/exec', agent: { ...ROOT.agent, cwd: '/stale/agent' },
+    workingDirectory: { get(session) { seen.push(['exec', session]); return '/stale/exec-service' } } }
+  const tool = createWorktreeManageTool({
+    isRootAgent: (caller) => caller === exec,
+    resolveWorkingDirectory: { get(session) { seen.push(['resolver', session]); return ' /live/source ' } },
+    worktrees: {
+      getByWorktreeOrChild(id) { seen.push(['getByWorktreeOrChild', id]); return TREE },
+      merge(id, options) {
+        seen.push(['merge', id, options])
+        return { ok: false, code: 'source-cwd-mismatch', message: '当前会话目录与工作树创建源目录不一致。', worktree: TREE }
+      },
+      prune(options) {
+        seen.push(['prune', options])
+        return { ok: false, code: 'source-repo-missing', message: '工作树创建源目录已不存在。' }
+      },
+    },
+  })
+  const merged = await tool.execute({ action: 'merge', worktreeId: 'wt-1' }, exec)
+  assert.equal(text(merged), '当前会话目录与工作树创建源目录不一致。')
+  assert.equal(merged.details.code, 'source-cwd-mismatch')
+  const pruned = await tool.execute({ action: 'prune' }, exec)
+  assert.equal(text(pruned), '清理失败：工作树创建源目录已不存在。')
+  assert.equal(pruned.details.code, 'source-repo-missing')
+  assert.deepEqual(seen, [
+    ['getByWorktreeOrChild', 'wt-1'],
+    ['resolver', exec.agent.session],
+    ['exec', exec.agent.session],
+    ['merge', 'wt-1', { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: true, callerCwd: '/live/source' }],
+    ['resolver', exec.agent.session],
+    ['exec', exec.agent.session],
+    ['prune', { repoRoot: '/live/source', dryRun: false }],
+  ])
+})
+
+test('没有可用调用目录时 merge 不透传伪造的 callerCwd，由管理器保留校验职责', async () => {
+  const exec = { agent: { id: 'root' } }
+  const calls = []
+  const tool = createWorktreeManageTool({
+    isRootAgent: (caller) => caller === exec,
+    worktrees: {
+      getByWorktreeOrChild(id) { calls.push(['getByWorktreeOrChild', id]); return TREE },
+      merge(...args) {
+        calls.push(['merge', ...args])
+        return { ok: false, code: 'source-cwd-mismatch', message: '无法确认当前会话目录。', worktree: TREE }
+      },
+    },
+  })
+  const result = await tool.execute({ action: 'merge', worktreeId: 'wt-1' }, exec)
+  assert.equal(text(result), '无法确认当前会话目录。')
+  assert.deepEqual(calls, [
+    ['getByWorktreeOrChild', 'wt-1'],
+    ['merge', 'wt-1', { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: true }],
+  ])
+  assert.equal(Object.hasOwn(calls[1][2], 'callerCwd'), false)
+})
+
+test('merge 直接返回源目录、分支和目录锚点的中文失败原因，不覆盖为通用进度文案', async () => {
+  for (const [code, expected] of [
+    ['source-branch-changed', '工作树创建源仓库当前检出分支已漂移，请切回原分支后再合回。'],
+    ['source-cwd-mismatch', '当前会话工作目录已偏离工作树创建源目录，请先切回创建源工作树后再合回。'],
+    ['source-repo-missing', '工作树创建源目录已不存在，无法执行该操作。'],
+    ['source-repo-mismatch', '工作树创建源目录不再匹配原 Git 仓库，拒绝操作。'],
+  ]) {
+    const { run, timeline } = fixture({ merge: () => ({ ok: false, code, worktree: worktreeSnapshot() }) })
+    const result = await run({ action: 'merge', worktreeId: 'wt-1' })
+    assert.equal(result.details.ok, false)
+    assert.equal(result.details.code, code)
+    assert.equal(text(result), expected)
+    assert.equal(timeline.get('root', 'child-1').worktree.state, 'ready_for_review')
+  }
+  const explanation = '工作树创建源仓库当前检出分支（release）已偏离原分支（main），请先切回原分支后再合回。'
+  const { run } = fixture({ merge: () => ({ ok: false, code: 'source-branch-changed', message: explanation, worktree: worktreeSnapshot() }) })
+  assert.equal(text(await run({ action: 'merge', worktreeId: 'wt-1' })), explanation)
+})
+
+test('deleteAfterMerge 省略时跟随调度回调：默认关闭保留可复用，显式 true 仍可清理', async () => {
+  const seen = []
+  const synced = worktreeSnapshot({ state: 'synced', mergeCommit: 'combined' })
+  const closed = worktreeSnapshot({ state: 'merged', mergeCommit: 'combined', cleaned: true })
+  const build = (policy) => fixture({ merge: () => ({ ok: true, merged: true, cleaned: false, reusable: true,
+    mergeCommit: 'combined', worktree: synced }) }, (dependencies) => createWorktreeManageTool({
+    ...dependencies,
+    ...(policy === 'omit' ? {} : {
+      resolveDeleteAfterMerge(exec) { seen.push(exec); return typeof policy === 'function' ? policy(exec) : policy },
+    }),
+  }))
+  for (const policy of [false, () => false, () => undefined]) {
+    const { run, calls } = build(policy)
+    const result = await run({ action: 'merge', worktreeId: 'wt-1', strategy: 'squash' })
+    assert.equal(result.details.ok, true)
+    assert.deepEqual(calls[1], ['merge', 'wt-1',
+      { strategy: 'squash', autoStageDirty: false, deleteAfterMerge: false, keepReusable: true, callerCwd: '/repo' }])
+  }
+  assert.deepEqual(seen, [ROOT, ROOT, ROOT], 'the live policy receives the execution context')
+
+  // Without a callback the historical default (true) still applies to direct callers.
+  const legacy = build('omit')
+  await legacy.run({ action: 'merge', worktreeId: 'wt-1' })
+  assert.deepEqual(legacy.calls[1], ['merge', 'wt-1',
+    { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: true, callerCwd: '/repo' }])
+
+  const allowed = build(true)
+  const merged = await allowed.run({ action: 'merge', worktreeId: 'wt-1' })
+  assert.deepEqual(allowed.calls[1], ['merge', 'wt-1',
+    { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: true, callerCwd: '/repo' }])
+  assert.equal(merged.details.ok, true)
+
+  const overridden = build(false)
+  await overridden.run({ action: 'merge', worktreeId: 'wt-1', deleteAfterMerge: true })
+  assert.deepEqual(overridden.calls[1], ['merge', 'wt-1',
+    { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: true, callerCwd: '/repo' }])
+
+  const kept = build(false)
+  const explicitKeep = await kept.run({ action: 'merge', worktreeId: 'wt-1', deleteAfterMerge: false })
+  assert.equal(explicitKeep.details.worktree.state, 'synced')
+  const keptOverridden = build(true)
+  await keptOverridden.run({ action: 'merge', worktreeId: 'wt-1', deleteAfterMerge: false })
+  assert.deepEqual(keptOverridden.calls[1], ['merge', 'wt-1',
+    { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: false, keepReusable: true, callerCwd: '/repo' }])
+
+  // Batch worktrees are never reusable, even when cleanup is disabled.
+  const batch = fixture({ getByWorktreeOrChild: () => ({ ...TREE, batchId: 'batch-1' }),
+    merge: () => ({ ok: true, merged: true, mergeCommit: 'combined', worktree: closed }) }, (dependencies) =>
+    createWorktreeManageTool({ ...dependencies, resolveDeleteAfterMerge: () => false }))
+  await batch.run({ action: 'merge', worktreeId: 'wt-1' })
+  assert.deepEqual(batch.calls[1], ['merge', 'wt-1',
+    { strategy: 'merge', autoStageDirty: false, deleteAfterMerge: false, callerCwd: '/repo' }])
+})
+
+test('merge 对 synced 工作树返回原位对齐可复用回执，且不视为关闭', async () => {
+  const events = []
+  const synced = worktreeSnapshot({ state: 'synced', mergeCommit: 'realigned-sha', cleaned: false })
+  const { run, timeline } = fixture({ merge: () => ({ ok: true, merged: true, cleaned: false, reusable: true,
+    mergeCommit: 'realigned-sha', worktree: synced }) }, (dependencies) => createWorktreeManageTool({
+    ...dependencies, resolveDeleteAfterMerge: () => false,
+    onClosed: (record) => events.push(record.id),
+  }))
+  const result = await run({ action: 'merge', childId: 'child-1' })
+  assert.equal(result.details.ok, true)
+  assert.equal(result.details.worktree.state, 'synced')
+  assert.equal(result.details.reusable, true)
+  assert.match(text(result), /工作树 `wt-1` 已合回（提交 `realigned-sha`），并已原位对齐主线最新提交且保留可复用/)
+  assert.match(text(result), /继续迭代可直接用 `?send_message`? 唤醒原代理/)
+  assert.match(text(result), /最终交付收尾后请清理该工作树/)
+  assert.doesNotMatch(text(result), /discard, force: true/)
+  const { state, mergeCommit, locked } = timeline.get('root', 'child-1').worktree
+  assert.deepEqual({ state, mergeCommit, locked }, { state: 'synced', mergeCommit: 'realigned-sha', locked: false })
+  assert.deepEqual(events, [], 'a synced worktree is still bound; cleanup happens later via discard')
 })

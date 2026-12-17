@@ -5,6 +5,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { encodeRecordKey } from '../lib/state-store.js'
 
 const hostModules = {
   '@deepseek-ai/schemastery': `
@@ -72,6 +73,13 @@ function persistentFacility({ beforePut } = {}) {
   }
   return {
     rows, calls,
+    /** Test-only: rewrite one durable row in the current document while the domain is closed. */
+    seed(name, row) {
+      const document = documents.values().next().value
+      assert.ok(document?.tables[name], '存储域尚未打开或表不存在：' + name)
+      const keyField = name === 'delegates' ? 'childId' : name === 'actions' ? 'key' : 'id'
+      document.tables[name].set(encodeRecordKey(row[keyField]), structuredClone(row))
+    },
     holdClose() { closingGate = deferred(); return closingGate.resolve },
     async open(spec) {
       assert.equal(spec.name, 'dsh_orchestrator_state')
@@ -197,8 +205,8 @@ function host(t, cwd, { storageDomain, queryMode = 'available', config = {} } = 
       },
       tools: {
         register(spec) { tools.set(spec.name, spec); return () => tools.delete(spec.name) },
-        definitions: () => DEFAULT_ALLOWED_TOOLS.map((name) => ({ name })),
-        view: () => ({ knownNames: DEFAULT_ALLOWED_TOOLS }),
+        names: () => ({ known: new Set(DEFAULT_ALLOWED_TOOLS) }),
+        getAll: () => DEFAULT_ALLOWED_TOOLS.map((name) => ({ name })),
       },
       subagents: service,
       agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
@@ -707,7 +715,7 @@ test('尚未收到激活回执的并发派发不会被当成可复用的闲置�
   assert.equal(runtime.starts.length, 2)
 })
 
-test('编辑拒绝跨根、运行中、宿主仍活跃、只读禁用、冲突及已回收工作树', async (t) => {
+test('编辑校验跨根、运行中实时扩域与禁切只读、宿主仍活跃、只读禁用、冲突及已回收工作树', async (t) => {
   const cwd = repository(t)
   const facility = persistentFacility()
   const runtime = host(t, cwd, { storageDomain: facility })
@@ -718,9 +726,19 @@ test('编辑拒绝跨根、运行中、宿主仍活跃、只读禁用、冲突�
   const next = { writeScope: ['other.txt'] }
   const original = only(facility.rows('leases'))
   await assert.rejects(current.edit(row.id, next, rootB), /只能编辑当前根会话直接委派/)
-  await assert.rejects(current.edit(row.id, next), /尚未结算或正在唤醒/)
+  await assert.rejects(current.edit(row.id, { readOnly: true }), /运行中的子代理不支持切换 readOnly/)
   assert.deepEqual(facility.rows('leases'), [original])
+  const expanded = await current.edit(row.id, { writeScope: ['live-extra.txt'] })
+  assert.equal(expanded.appliedLive, true)
+  assert.deepEqual(expanded.writeScope, [target, 'live-extra.txt'])
+  const expandedLease = only(facility.rows('leases'))
+  assert.equal(expandedLease.leaseId, original.leaseId)
+  assert.deepEqual(expandedLease.entries.map(({ path: entry }) => path.basename(entry)).toSorted(),
+    [target, 'live-extra.txt'].toSorted())
+  const liveRow = facility.rows('delegates').find(({ childId }) => childId === row.id)
+  assert.deepEqual(liveRow.writeScope, [target, 'live-extra.txt'])
   await runtime.end(row)
+  assert.deepEqual(facility.rows('leases'), [])
   runtime.activate(row)
   await assert.rejects(current.edit(row.id, next), /不处于可编辑的闲置状态/)
   runtime.pause(row)
@@ -736,7 +754,11 @@ test('编辑拒绝跨根、运行中、宿主仍活跃、只读禁用、冲突�
   git(treeWorker.cwd, 'add', '--', target)
   git(treeWorker.cwd, 'commit', '-m', 'Delivery')
   await runtime.end(treeWorker)
-  assert.equal((await current.manage({ action: 'merge', worktreeId: isolated.worktree.id, strategy: 'ff-only' })).ok, true)
+  // This case covers an already-recycled worktree, so it opts into the explicit
+  // cleanup path; the reusable default (kept and synced) is covered by the closed-loop tests.
+  const merged = await current.manage({ action: 'merge', worktreeId: isolated.worktree.id, strategy: 'ff-only', deleteAfterMerge: true })
+  assert.equal(merged.ok, true)
+  assert.equal(merged.worktree.state, 'merged')
   await assert.rejects(current.edit(treeWorker.id, next), /worktree-child-locked/)
 })
 
@@ -859,4 +881,228 @@ test('冷重挂后自动重试沿用手工续跑已生效的写域', async (t) =
   assert.deepEqual(retried.writeScope, ['edited.txt'])
   assert.equal(retried.attemptSeq, 3)
   assert.equal(retried.leaseState, 'held')
+})
+
+test('冷重启自愈：已推进到 run-2 的终态委派清空历史 accepted 的 run-1 唤醒，动作标 done 且主代理可再次唤醒', async (t) => {
+  const cwd = repository(t)
+  const facility = persistentFacility()
+  const runtime = host(t, cwd, { storageDomain: facility })
+  const first = runtime.mount()
+  await first.delegate({ isolation: 'shared' })
+  const row = runtime.start()
+  await runtime.end(row)
+  await first.dispose()
+  runtime.coldStop(row, 'completed')
+
+  // Reproduce the historical stuck shape: the delegate already settled on run-2 while
+  // its durable wake action still reserves run-1 and remains accepted.
+  const key = 'resume:root-a:' + row.id + ':run-1'
+  const now = Date.now()
+  const delegate = only(facility.rows('delegates'))
+  assert.equal(delegate.wakeActionKey, null)
+  facility.seed('delegates', {
+    ...delegate, dispatchState: 'ended', leaseState: 'released', runId: row.id + '-run-2',
+    wakeActionKey: key, endedAt: now, updatedAt: now,
+  })
+  facility.seed('actions', {
+    key, kind: 'resume', phase: 'accepted', runId: row.runId, attemptSeq: 1,
+    rootSessionId: 'root-a', parentId: 'root-a', childId: row.id,
+    createdAt: now, updatedAt: now,
+  })
+  assert.equal(facility.rows('actions').find((action) => action.key === key).phase, 'accepted')
+
+  const current = runtime.mount()
+  const summary = await current.summary({ childId: row.id })
+  assert.equal(summary.counts.awaitingRun, 0)
+  assert.equal(summary.counts.ended, 1)
+  assert.equal(summary.items[0].state, 'ended')
+  const healed = only(facility.rows('delegates'))
+  assert.equal(healed.wakeActionKey, null)
+  assert.equal(healed.dispatchState, 'ended')
+  assert.equal(healed.runId, row.id + '-run-2')
+  assert.equal(facility.rows('actions').find((action) => action.key === key).phase, 'done')
+  assert.deepEqual(facility.rows('leases'), [])
+  assert.equal(runtime.warnings.some((line) => /恢复保护状态失败|无法结算/.test(line)), false)
+
+  assert.equal((await current.preMessage(row.name)).kind, 'continue')
+  const receipt = await current.sendMessage(row.name, async () => {
+    const inFlight = await statusRow(current, row.id)
+    assert.equal(inFlight.dispatchState, 'running')
+    assert.equal(inFlight.leaseState, 'held')
+    assert.equal(inFlight.attemptSeq, 2)
+    assert.equal(inFlight.runId, null, 'the new wake has not been claimed by a host run yet')
+    assert.equal(only(facility.rows('leases')).ownerId, row.id)
+    return { isError: false, value: { messageId: 'p0-3-wake' } }
+  })
+  assert.equal(receipt.value.messageId, 'p0-3-wake')
+  const wake = facility.rows('actions').find((action) => action.kind === 'resume' && action.runId === row.id + '-run-2')
+  assert.equal(wake?.key, 'resume:root-a:' + row.id + ':' + row.id + '-run-2')
+  assert.equal(wake.phase, 'accepted')
+})
+
+// ---- Leaf W2: real Git end-to-end closed loop for reusable worktrees ----------------
+
+test('Leaf W2 真实 Git 闭环：默认合回保留 synced，主线前进后直接 send_message 原位对齐复用同一子代理，第二轮 merge+deleteAfterMerge 干净清理', async (t) => {
+  const cwd = repository(t)
+  const facility = persistentFacility()
+  const runtime = host(t, cwd, { storageDomain: facility })
+  const current = runtime.mount()
+  const first = await current.delegate({ isolation: 'worktree' })
+  const row = runtime.start(0)
+  assert.equal(first.subagentId, row.id)
+  assert.equal(fs.existsSync(first.worktree.path), true)
+
+  // Round 1: the child writes and commits inside its isolated checkout.
+  fs.writeFileSync(path.join(row.cwd, target), '第一轮交付\n')
+  git(row.cwd, 'add', '--', target)
+  git(row.cwd, 'commit', '-m', 'Round one delivery')
+  await runtime.end(row)
+  const ready = await statusRow(current, row.id)
+  assert.equal(ready.worktree.state, 'ready_for_review')
+  assert.equal(ready.leaseState, 'released')
+
+  // Default policy: session config omits the field => false => keep + sync in place.
+  const merged = await current.manage({ action: 'merge', worktreeId: first.worktree.id, strategy: 'squash' })
+  assert.equal(merged.ok, true, JSON.stringify(merged))
+  assert.equal(merged.merged, true)
+  assert.equal(merged.cleaned, false)
+  const firstMain = git(cwd, 'rev-parse', 'HEAD')
+  assert.equal(fs.readFileSync(path.join(cwd, target), 'utf8'), '第一轮交付\n')
+  assert.equal(merged.worktree.state, 'synced')
+  assert.equal(merged.worktree.cleaned, false)
+  assert.equal(merged.worktree.baseCommit, firstMain)
+  assert.equal(merged.worktree.mergeCommit, firstMain)
+  assert.equal(fs.existsSync(first.worktree.path), true, 'the checkout directory is retained')
+  assert.equal(git(cwd, 'rev-parse', first.worktree.branch), firstMain, 'the original branch is realigned to mainline HEAD')
+  assert.equal(git(cwd, 'rev-parse', first.worktree.branch), git(row.cwd, 'rev-parse', 'HEAD'))
+  assert.equal(git(row.cwd, 'branch', '--show-current'), first.worktree.branch)
+  assert.equal(git(cwd, 'status', '--porcelain'), '')
+  assert.equal(git(row.cwd, 'status', '--porcelain'), '')
+  const inspectedSync = await current.manage({ action: 'inspect', worktreeId: first.worktree.id })
+  assert.equal(inspectedSync.worktree.state, 'synced')
+  assert.equal(inspectedSync.dirty, false)
+  assert.equal(inspectedSync.aheadCount, 0)
+
+  // Mainline advances with an unrelated commit after the merge.
+  fs.writeFileSync(path.join(cwd, 'main-advance.txt'), 'mainline advance\n')
+  git(cwd, 'add', '--', 'main-advance.txt')
+  git(cwd, 'commit', '-m', 'main-advance')
+  const mainAdvance = git(cwd, 'rev-parse', 'HEAD')
+  assert.notEqual(mainAdvance, firstMain)
+  assert.equal(git(row.cwd, 'rev-parse', 'HEAD'), firstMain, 'not synced until the wake happens')
+
+  // Preflight no longer refuses the synced child: no recheckout and no worktree-child-locked.
+  const pre = await current.preMessage(row.name)
+  assert.equal(pre.kind, 'continue')
+  assert.doesNotMatch(pre.reason ?? '', /worktree-child-locked/)
+
+  // The main agent directly wakes the SAME child; alignment happens before host delivery.
+  let headAtDelivery, baseAtDelivery
+  let resumed
+  let deliveries = 0
+  const receipt = await current.sendMessage(row.name, async () => {
+    deliveries += 1
+    headAtDelivery = git(row.cwd, 'rev-parse', 'HEAD')
+    baseAtDelivery = facility.rows('worktrees').find((tree) => tree.id === first.worktree.id).baseCommit
+    resumed = await runtime.resume(row)
+    return { isError: false, value: { messageId: 'w2-resume' } }
+  })
+  assert.equal(receipt.value.messageId, 'w2-resume')
+  assert.equal(headAtDelivery, mainAdvance, 'syncToHead fast-forwarded the retained checkout before the host delivered')
+  assert.equal(baseAtDelivery, mainAdvance, 'the synced base commit was persisted before delivery')
+  assert.equal(git(row.cwd, 'rev-parse', 'HEAD'), mainAdvance)
+  assert.equal(git(cwd, 'rev-parse', first.worktree.branch), mainAdvance, 'the original branch followed in place')
+  assert.equal(git(row.cwd, 'status', '--porcelain'), '')
+  assert.ok(fs.existsSync(path.join(row.cwd, 'main-advance.txt')), 'the retained tree now contains the mainline advance')
+  assert.equal(runtime.starts.length, 1, 'same child resumed; no new activation or recheckout')
+  assert.equal(deliveries, 1, 'the host received exactly one resume delivery for the same child')
+  assert.equal(resumed.runId, row.id + '-run-2')
+  const active = await statusRow(current, row.id)
+  assert.equal(active.childId, row.id)
+  assert.equal(active.dispatchState, 'running')
+  assert.equal(active.attemptSeq, 2)
+  assert.equal(active.runId, row.id + '-run-2')
+  assert.equal(active.worktree.state, 'active', 'the synced tree reopened in place when the child started')
+  assert.equal(active.worktree.id, first.worktree.id)
+  assert.equal(fs.existsSync(first.worktree.path), true)
+
+  // Round 2: the child edits the now-current checkout and commits on top of main-advance.
+  fs.writeFileSync(path.join(row.cwd, target), '第二轮交付\n')
+  fs.writeFileSync(path.join(row.cwd, 'second-round.txt'), 'extra from round two\n')
+  git(row.cwd, 'add', '--', target, 'second-round.txt')
+  git(row.cwd, 'commit', '-m', 'Round two delivery')
+  await runtime.end(resumed)
+  const readyAgain = await statusRow(current, row.id)
+  assert.equal(readyAgain.worktree.state, 'ready_for_review')
+  assert.equal(readyAgain.leaseState, 'released')
+  assert.equal(readyAgain.worktree.id, first.worktree.id)
+  const beforeSecond = await current.manage({ action: 'inspect', worktreeId: first.worktree.id })
+  assert.equal(beforeSecond.aheadCount, 1, 'round two is exactly one commit ahead of the realigned mainline base')
+  assert.equal(beforeSecond.dirty, false)
+
+  // Final cleanup: an explicit merge (not squash) + deleteAfterMerge: true deletes both directory and branch cleanly.
+  const final = await current.manage({ action: 'merge', worktreeId: first.worktree.id, strategy: 'merge', deleteAfterMerge: true })
+  assert.equal(final.ok, true, JSON.stringify(final))
+  assert.equal(final.merged, true)
+  assert.equal(final.cleaned, true)
+  assert.equal(final.worktree.state, 'merged')
+  assert.deepEqual(final.conflictFiles ?? [], [])
+  assert.equal(git(cwd, 'rev-parse', 'HEAD'), final.mergeCommit)
+  assert.equal(git(cwd, 'rev-parse', 'HEAD^1'), mainAdvance, 'the second round merged on top of the advanced mainline, not the stale base')
+  assert.equal(fs.readFileSync(path.join(cwd, target), 'utf8'), '第二轮交付\n')
+  assert.equal(fs.readFileSync(path.join(cwd, 'second-round.txt'), 'utf8'), 'extra from round two\n')
+  assert.equal(fs.readFileSync(path.join(cwd, 'main-advance.txt'), 'utf8'), 'mainline advance\n')
+  assert.equal(fs.existsSync(first.worktree.path), false, 'the retained directory was deleted on final cleanup')
+  assert.equal(git(cwd, 'branch', '--list', first.worktree.branch), '', 'the original branch was deleted on final cleanup')
+  assert.equal(git(cwd, 'status', '--porcelain'), '')
+})
+
+test('Leaf W2 真实 Git 负例：synced 工作树被改脏后直接 send_message 被 worktree-dirty 拒绝且不建租约、不覆盖改动', async (t) => {
+  const cwd = repository(t)
+  const facility = persistentFacility()
+  const runtime = host(t, cwd, { storageDomain: facility })
+  const current = runtime.mount()
+  const first = await current.delegate({ isolation: 'worktree' })
+  const row = runtime.start(0)
+  fs.writeFileSync(path.join(row.cwd, target), '已提交交付\n')
+  git(row.cwd, 'add', '--', target)
+  git(row.cwd, 'commit', '-m', 'Committed delivery')
+  await runtime.end(row)
+  const merged = await current.manage({ action: 'merge', worktreeId: first.worktree.id, strategy: 'squash' })
+  assert.equal(merged.ok, true, JSON.stringify(merged))
+  assert.equal(merged.worktree.state, 'synced')
+  const syncedHead = git(row.cwd, 'rev-parse', 'HEAD')
+  const beforeStatus = await statusRow(current, row.id)
+  const beforeTrees = facility.rows('worktrees')
+  const beforeLeases = facility.rows('leases')
+  const beforeActions = facility.rows('actions')
+  assert.equal(beforeLeases.length, 0)
+
+  // An accidental local edit inside the retained checkout: the wake must refuse and never overwrite it.
+  fs.writeFileSync(path.join(row.cwd, target), '未提交的本地改动\n')
+  fs.writeFileSync(path.join(row.cwd, 'scratch-untracked.txt'), '未跟踪草稿\n')
+  let delivered = 0
+  await assert.rejects(
+    current.sendMessage(row.name, async () => { delivered += 1; return { isError: false, value: { messageId: 'never' } } }),
+    (error) => /worktree-dirty|未提交改动/.test(String(error?.message ?? error)),
+  )
+  assert.equal(delivered, 0, 'the host was never asked to deliver')
+  assert.equal(runtime.prompts.length, 0, 'no prompt reached the child')
+  assert.equal(runtime.starts.length, 1, 'no new activation was created')
+  assert.equal(fs.readFileSync(path.join(row.cwd, target), 'utf8'), '未提交的本地改动\n', 'the dirty edit is preserved untouched')
+  assert.equal(fs.readFileSync(path.join(row.cwd, 'scratch-untracked.txt'), 'utf8'), '未跟踪草稿\n')
+  assert.equal(git(row.cwd, 'rev-parse', 'HEAD'), syncedHead, 'HEAD was never moved')
+  assert.deepEqual(git(row.cwd, 'status', '--porcelain').split('\n').sort(), ['M ' + target, '?? scratch-untracked.txt'].sort())
+  assert.deepEqual(facility.rows('leases'), beforeLeases, 'no write lease was created')
+  assert.deepEqual(facility.rows('worktrees'), beforeTrees, 'the synced worktree record is untouched')
+  assert.deepEqual(facility.rows('actions'), beforeActions, 'no resume action was recorded')
+  const afterStatus = await statusRow(current, row.id)
+  assert.equal(afterStatus.dispatchState, beforeStatus.dispatchState)
+  assert.equal(afterStatus.attemptSeq, beforeStatus.attemptSeq)
+  assert.equal(afterStatus.leaseState, beforeStatus.leaseState)
+  assert.equal(afterStatus.worktree.state, 'synced')
+  const inspectedDirty = await current.manage({ action: 'inspect', worktreeId: first.worktree.id })
+  assert.equal(inspectedDirty.dirty, true)
+  assert.equal(inspectedDirty.worktree.state, 'synced')
+  assert.equal(inspectedDirty.worktree.baseCommit, syncedHead)
 })

@@ -18,8 +18,16 @@ const HOST = [...BASE, ...TEAM, ...BLOCKED, 'run_code', 'run_workflow']
 
 function setup(options = {}, names = HOST) {
   let guard
+  const entries = names.map((name) => ({ name }))
+  const byName = (name) => entries.find((entry) => entry.name === name)
   const tools = {
-    definitions: () => names.map((name) => ({ name })),
+    registered: (name) => byName(name),
+    registrations: {
+      getAll: (_scope) => entries,
+      get: (name, _scope) => byName(name),
+    },
+    getAll: (scope) => tools.registrations.getAll(scope),
+    get: (name, scope) => tools.registrations.get(name, scope),
     guard(callback) {
       guard = callback
     },
@@ -29,7 +37,13 @@ function setup(options = {}, names = HOST) {
   const gate = installGate({ agent: root, ...options })
   assert.equal(gate.guardError, undefined)
   surface.installToolSurface({ tools, ...options })
-  return { root, child, guard, namesOf: (scope) => tools.definitions(scope).map(({ name }) => name) }
+  return {
+    tools,
+    root,
+    child,
+    guard,
+    namesOf: (scope) => tools.registrations.getAll(scope).map(({ name }) => name),
+  }
 }
 
 function assertNativeDenial(name, reason) {
@@ -64,9 +78,15 @@ test('未传基础白名单时，独立工具面与守卫都只放行 Team 及 P
 
 test('入口提供基础白名单时，工具面与守卫放行基础工具及宿主已注册的 Team 工具', () => {
   const defaults = surface.DEFAULT_ALLOWED_TOOLS
-  assert.equal(defaults.length, 8)
+  assert.equal(defaults.length, 10)
   assert.ok(!defaults.includes('compress'))
-  assert.equal(defaults[defaults.indexOf('delegate_status') + 1], 'worktree_manage')
+  const worktreeManageIndex = defaults.indexOf('delegate_status') + 1
+  assert.equal(defaults[worktreeManageIndex], 'worktree_manage')
+  assert.ok(worktreeManageIndex > defaults.indexOf('delegate_status'), 'worktree_manage stays after delegate_status')
+  const enterIndex = defaults.indexOf('enter_worktree')
+  const exitIndex = defaults.indexOf('exit_worktree')
+  assert.ok(enterIndex > worktreeManageIndex, 'enter_worktree stays after worktree_manage')
+  assert.equal(exitIndex, enterIndex + 1, 'enter_worktree and exit_worktree ship as an adjacent pair')
   const availableTools = [...defaults, TEAM[0], ...BLOCKED, 'compress', 'run_code']
   const allowed = () => resolveEffectiveAllowedTools(undefined, { defaults, availableTools })
   const { root, guard, namesOf } = setup({ allowed }, availableTools)

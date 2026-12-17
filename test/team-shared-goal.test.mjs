@@ -57,6 +57,17 @@ function declarations(t, { agentTeams, sessionStorage = false } = {}) {
       },
     })
   }
+  const tools = {
+    register: (spec) => { registered.set(spec.name, spec) },
+    registered: (name) => registered.get(name),
+    registrations: {
+      getAll: (_scope, toolSet) => [...registered.values()]
+        .filter(({ name }) => toolSet?.has(name) ?? true),
+      get: (name, _scope) => registered.get(name),
+    },
+    getAll: (scope, toolSet) => tools.registrations.getAll(scope, toolSet),
+    get: (name, scope) => tools.registrations.get(name, scope),
+  }
   const ctx = {
     get: (name) => services.get(name),
     provide(name, service) {
@@ -67,12 +78,7 @@ function declarations(t, { agentTeams, sessionStorage = false } = {}) {
     sessions: { get: (id) => agents.get(id)?.session },
     sessionProjections: {},
     subagents: {},
-    tools: {
-      register: (spec) => { registered.set(spec.name, spec) },
-      view: () => ({ knownNames: [...registered.keys()] }),
-      definitions: (_scope, toolSet) => [...registered.values()]
-        .filter(({ name }) => toolSet?.has(name) ?? true),
-    },
+    tools,
     effect: (setup) => disposers.push(setup()),
     on() {},
     logger: { info() {}, warn() {} },
@@ -83,7 +89,7 @@ function declarations(t, { agentTeams, sessionStorage = false } = {}) {
       if (typeof dispose === 'function') await dispose()
     }
   })
-  const description = (name, scope, toolSet) => ctx.tools.definitions(scope, toolSet)
+  const description = (name, scope, toolSet) => ctx.tools.registrations.getAll(scope, toolSet)
     .find((tool) => tool.name === name)?.description
   return { config, root, other, description, remote: services.get(SESSION_TOOLS_NAMESPACE) }
 }

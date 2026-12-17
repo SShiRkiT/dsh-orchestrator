@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
+  MAX_FALLBACK_ROUTES,
   MAX_SCENARIO_ROUTING_ENTRIES,
   WORKSPACE_MODEL_FILE,
   WORKSPACE_MODEL_MARKER_RE,
@@ -13,12 +14,18 @@ import {
   formatScenarioRoutingPrompt,
   formatWorkspaceModelFile,
   formatWorkspaceRoutingPrompt,
+  isScenarioEntryEnabled,
+  migrateLegacyScenarioSwitch,
+  parseFallbackRoute,
+  parseFallbackRoutes,
   parseScenarioRoutingEntries,
   parseWorkspaceModelFile,
   parseWorkspaceRoutingConfig,
   parseWorkspaceRoutingEntry,
   parseWorkspaceRoutingResult,
+  resolveBoundFallbackChain,
   resolveSessionWorkspaceRoot,
+  sanitizeFallbackRoutes,
   sanitizeScenarioRoutingEntries,
 } from '../lib/workspace-model-routing.js'
 
@@ -388,7 +395,7 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
     logger: { warn() {}, info() {} },
     tools: {
       register: () => () => {},
-      definitions: () => toolNames.map((name) => ({ name })),
+      getAll: () => toolNames.map((name) => ({ name })),
     },
     provide(name, service) {
       assert.equal(name, 'orchestratorSession')
@@ -447,7 +454,6 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
   assert.match(base.text({ agent: root }), /面板子代理情形路由表/)
   const native = { agent: root, declarations: [{ name: 'delegate' }] }
   assert.equal(base.text({ agent: root, toolStep: native }), '', '优先使用步骤快照而非变更后的注册表')
-  delete ctx.tools.definitions
   ctx.tools.getAll = (scope) => scope === root ? native.declarations : []
   assert.equal(base.text({ agent: root }), '', '没有步骤快照时读取新版根工具')
   assert.equal(routing.text({ agent: child }), '')
@@ -562,4 +568,227 @@ test('scenario routing parses optional agentPreset and conditionally renders the
       { ...entry, agentPreset: '__inherit__' },
     ],
   )
+})
+test('resolveSessionWorkspaceRoot 优先实时 workingDirectory.get，空值回退旧 header 并支持注入', async (t) => {
+  const stale = await workspace(t)
+  const live = await workspace(t)
+  const liveAgent = agent('live-agent', stale)
+  const blankAgent = agent('blank-agent', stale)
+  const seen = []
+  const service = {
+    get(value) {
+      seen.push(value)
+      if (value === liveAgent.session) return '  ' + live + '  '
+      if (value === blankAgent.session) return '   '
+      return undefined
+    },
+  }
+  const ctx = {
+    agents: new Map([['live-agent', liveAgent], ['blank-agent', blankAgent]]),
+    get(name) {
+      if (name === 'workingDirectory') return service
+      return undefined
+    },
+  }
+  assert.equal(await resolveSessionWorkspaceRoot(ctx, 'live-agent'), live)
+  assert.equal(await resolveSessionWorkspaceRoot(ctx, 'blank-agent'), stale)
+  assert.ok(seen.includes(liveAgent.session))
+  const injectedRoot = await workspace(t)
+  const only = { agents: new Map([['only', agent('only', stale)]]) }
+  assert.equal(await resolveSessionWorkspaceRoot(only, 'only', { get: () => injectedRoot }), injectedRoot)
+  const viaProperty = await workspace(t)
+  assert.equal(await resolveSessionWorkspaceRoot({
+    agents: only.agents,
+    workspaceDirectory: { get: () => viaProperty },
+  }, 'only'), viaProperty)
+})
+
+test('控制器 promptForAgent、get、set 透传实时 workingDirectory 并兼容 ctx.get 注入', async (t) => {
+  const stale = await workspace(t)
+  const live = await workspace(t)
+  const liveAgent = agent('live', stale)
+  const blankAgent = agent('fallback', stale)
+  const service = {
+    get(value) {
+      if (value === liveAgent.session) return '  ' + live + '  '
+      return '   '
+    },
+  }
+  const ctx = { agents: new Map([['live', liveAgent], ['fallback', blankAgent]]) }
+  const routing = createWorkspaceModelRouting({ ctx, workingDirectory: service })
+  await fs.promises.writeFile(path.join(live, WORKSPACE_MODEL_FILE), formatWorkspaceModelFile(config))
+  const staleConfig = { ...config, entries: [{ ...entry, model: 'stale-model' }] }
+  await fs.promises.writeFile(path.join(stale, WORKSPACE_MODEL_FILE), formatWorkspaceModelFile(staleConfig))
+  assert.match(routing.promptForAgent(liveAgent), /model-a/)
+  assert.match(routing.promptForAgent(blankAgent), /stale-model/)
+  assert.match(routing.promptForAgent(liveAgent, { get: () => stale }), /stale-model/)
+  assert.deepEqual(await routing.get('live'),
+    routeResult('live', live, { ...config, fileExists: true }))
+  assert.deepEqual(await routing.get('fallback'),
+    routeResult('fallback', stale, { ...staleConfig, fileExists: true }))
+  const updated = { ...config, enabled: false }
+  assert.deepEqual(await routing.set('live', updated),
+    routeResult('live', live, { ...updated, fileExists: true }))
+  assert.match(await fs.promises.readFile(path.join(live, WORKSPACE_MODEL_FILE), 'utf8'), /enabled=false/)
+
+  const ctxLive = await workspace(t)
+  await fs.promises.writeFile(path.join(ctxLive, WORKSPACE_MODEL_FILE), formatWorkspaceModelFile(config))
+  const viaCtx = createWorkspaceModelRouting({ ctx: {
+    agents: new Map([['live', liveAgent]]),
+    get(name) {
+      return name === 'workingDirectory' ? { get: () => ctxLive } : undefined
+    },
+  } })
+  assert.match(viaCtx.promptForAgent(liveAgent), /model-a/)
+  assert.deepEqual(await viaCtx.get('live'), routeResult('live', ctxLive, { ...config, fileExists: true }))
+})
+
+test('回退路由严格校验，只保留 provider/model/reasoningEffort 并规范化', () => {
+  assert.equal(MAX_FALLBACK_ROUTES, 16)
+  const input = { provider: ' p ', model: ' m ', reasoningEffort: ' High ', extra: true }
+  assert.deepEqual(parseFallbackRoute({ provider: ' p ', model: ' m ', reasoningEffort: ' High ' }),
+    { provider: 'p', model: 'm', reasoningEffort: 'High' })
+  assert.deepEqual(parseFallbackRoute({ provider: 'p', model: 'm', reasoningEffort: 'off' }), { provider: 'p', model: 'm' })
+  assert.deepEqual(parseFallbackRoute({ provider: 'p', model: 'm', reasoningEffort: ' OFF ' }), { provider: 'p', model: 'm' })
+  assert.deepEqual(parseFallbackRoute({ provider: 'p', model: 'm', reasoningEffort: '  ' }), { provider: 'p', model: 'm' })
+  assert.deepEqual(parseFallbackRoute({ provider: 'p', model: 'm', reasoningEffort: undefined }), { provider: 'p', model: 'm' })
+  assert.equal(input.extra, true)
+  for (const bad of [null, [], {}, { provider: 'p' }, { provider: ' ', model: 'm' }, { provider: 'p', model: '' },
+    { ...input }, { provider: 'p', model: 'm', reasoningEffort: null },
+    { provider: 'p', model: 'm', reasoningEffort: 1 }, Object.create({ provider: 'p', model: 'm' })]) {
+    assert.throws(() => parseFallbackRoute(bad), TypeError, JSON.stringify(bad))
+  }
+  assert.deepEqual(parseFallbackRoutes([]), [])
+  const sixteen = Array.from({ length: 16 }, (_, i) => ({ provider: ' p ', model: ` m${i} ` }))
+  assert.equal(parseFallbackRoutes(sixteen).length, 16)
+  assert.equal(parseFallbackRoutes(sixteen)[15].model, 'm15')
+  for (const bad of [null, {}, 'x', sixteen.concat(sixteen[0])]) assert.throws(() => parseFallbackRoutes(bad), TypeError)
+  assert.throws(() => parseFallbackRoutes([{ provider: 'p', model: '' }], 'chain'), /chain\[0\]\.model/)
+})
+
+test('容错回退链跳过损坏条目并在 16 条上限处停止', () => {
+  assert.deepEqual(sanitizeFallbackRoutes(undefined), [])
+  assert.deepEqual(sanitizeFallbackRoutes({ provider: 'p', model: 'm' }), [])
+  const mixed = []
+  for (let i = 0; i < 20; i += 1) mixed.push(null, { provider: 'p', model: `m${i}`, reasoningEffort: i === 0 ? 'off' : ' low ' })
+  const routes = sanitizeFallbackRoutes(mixed)
+  assert.equal(routes.length, 16)
+  assert.deepEqual(routes[0], { provider: 'p', model: 'm0' })
+  assert.deepEqual(routes[15], { provider: 'p', model: 'm15', reasoningEffort: 'low' })
+})
+
+test('单条路由的可选 enabled/fallbackRoutes 仅在显式提供时出现在结果中', () => {
+  const base = { scenario: ' 审查 ', provider: ' p ', model: ' m ' }
+  const plain = parseWorkspaceRoutingEntry(base)
+  assert.deepEqual(plain, { scenario: '审查', provider: 'p', model: 'm' })
+  assert.equal(Object.hasOwn(plain, 'enabled'), false)
+  assert.equal(Object.hasOwn(plain, 'fallbackRoutes'), false)
+  assert.deepEqual(parseWorkspaceRoutingEntry({ ...base, enabled: undefined, fallbackRoutes: undefined }), plain)
+  assert.deepEqual(parseWorkspaceRoutingEntry({ ...plain, enabled: false }), { ...plain, enabled: false })
+  assert.deepEqual(parseWorkspaceRoutingEntry({ ...plain, enabled: true }), { ...plain, enabled: true })
+  assert.deepEqual(parseWorkspaceRoutingEntry({ ...plain, fallbackRoutes: [] }), { ...plain, fallbackRoutes: [] })
+  const routes = [{ provider: ' p2 ', model: ' m2 ', reasoningEffort: ' low ' }]
+  assert.deepEqual(parseWorkspaceRoutingEntry({ ...plain, fallbackRoutes: routes }),
+    { ...plain, fallbackRoutes: [{ provider: 'p2', model: 'm2', reasoningEffort: 'low' }] })
+  for (const enabled of ['false', 1, null]) assert.throws(() => parseWorkspaceRoutingEntry({ ...plain, enabled }), TypeError)
+  for (const fallbackRoutes of [null, {}, 'x', [{ provider: 'p', model: 'm', extra: 1 }], sixteenOrMore()]) {
+    assert.throws(() => parseWorkspaceRoutingEntry({ ...plain, fallbackRoutes }), TypeError)
+  }
+})
+
+function sixteenOrMore() { return Array.from({ length: 17 }, () => ({ provider: 'p', model: 'm' })) }
+
+test('migrateLegacyScenarioSwitch 无损迁移旧总开关，不修改输入也不丢条目', () => {
+  const routes = [{ provider: 'p2', model: 'm2' }]
+  const entries = [
+    { ...entry },
+    { ...entry, scenario: '保留启用', enabled: true },
+    { ...entry, scenario: '保留禁用', enabled: false },
+    { scenario: '带链', provider: 'p', model: 'm', agentPreset: 'preset', fallbackRoutes: routes },
+  ]
+  const migrated = migrateLegacyScenarioSwitch(entries, false)
+  assert.equal(migrated.length, entries.length)
+  assert.deepEqual(migrated.map((row) => row.scenario), entries.map((row) => row.scenario))
+  assert.deepEqual(migrated[0], { ...entry, enabled: false })
+  assert.equal(migrated[1].enabled, true)
+  assert.equal(migrated[2].enabled, false)
+  assert.deepEqual(migrated[3], { ...entries[3], enabled: false })
+  for (let i = 0; i < entries.length; i += 1) assert.notEqual(migrated[i], entries[i])
+  assert.equal(Object.hasOwn(entries[0], 'enabled'), false)
+  assert.equal(Object.hasOwn(entries[3], 'enabled'), false)
+  migrated[0].scenario = 'changed'
+  assert.equal(entries[0].scenario, entry.scenario)
+  const enabled = migrateLegacyScenarioSwitch(entries, true)
+  assert.deepEqual(enabled[0], entry)
+  assert.equal(Object.hasOwn(enabled[0], 'enabled'), false)
+  assert.deepEqual(enabled[3], entries[3])
+  for (let i = 0; i < entries.length; i += 1) assert.notEqual(enabled[i], entries[i])
+})
+
+test('isScenarioEntryEnabled 显式单条开关优先于总开关', () => {
+  assert.equal(isScenarioEntryEnabled({ enabled: true }, false), true)
+  assert.equal(isScenarioEntryEnabled({ enabled: false }, true), false)
+  assert.equal(isScenarioEntryEnabled({}, false), false)
+  assert.equal(isScenarioEntryEnabled({}, true), true)
+  assert.equal(isScenarioEntryEnabled({ enabled: undefined }), true)
+  assert.equal(isScenarioEntryEnabled({ enabled: 'false' }, false), false)
+  assert.equal(isScenarioEntryEnabled(null), true)
+  assert.equal(isScenarioEntryEnabled(undefined, false), false)
+})
+
+test('resolveBoundFallbackChain 区分关闭、默认、继承、独立定制与显式禁用', () => {
+  const d1 = { provider: 'dp1', model: 'dm1', reasoningEffort: 'high' }
+  const d2 = { provider: 'dp2', model: 'dm2' }
+  const r1 = { provider: ' sp ', model: ' sm ', reasoningEffort: ' low ' }
+  const r2 = { provider: 'sp2', model: 'sm2' }
+  const defaults = [d1, { provider: '', model: 'bad' }, d2]
+  assert.deepEqual(resolveBoundFallbackChain({ workerFallbackEnabled: false, sourceKind: 'default', defaultFallbackRoutes: defaults }),
+    { enabled: false, mode: 'disabled', routes: [], matchedScenario: null })
+  assert.deepEqual(resolveBoundFallbackChain({ workerFallbackEnabled: true, sourceKind: 'ad-hoc', defaultFallbackRoutes: defaults }),
+    { enabled: true, mode: 'none', routes: [], matchedScenario: null })
+  assert.deepEqual(resolveBoundFallbackChain({ workerFallbackEnabled: true, defaultFallbackRoutes: defaults }),
+    { enabled: true, mode: 'default', routes: [d1, d2], matchedScenario: null })
+  const entries = [
+    { scenario: '审查', provider: 'p', model: 'm' },
+    { scenario: 'review', scenarioLabel: ' 代码检查 ', provider: 'p', model: 'm' },
+    { scenario: 'none', provider: 'p', model: 'm', fallbackRoutes: [] },
+    { scenario: 'custom', provider: 'p', model: 'm', fallbackRoutes: [r1, { provider: ' ' }, r2] },
+  ]
+  const inherit = resolveBoundFallbackChain({ workerFallbackEnabled: true, sourceKind: 'scenario', scenarioKey: '  审查  ', entries, defaultFallbackRoutes: defaults })
+  assert.deepEqual(inherit, { enabled: true, mode: 'inherit', routes: [d1, d2], matchedScenario: '审查' })
+  assert.deepEqual(resolveBoundFallbackChain({ workerFallbackEnabled: true, sourceKind: 'scenario', scenarioKey: '代码检查', entries, defaultFallbackRoutes: defaults }),
+    { enabled: true, mode: 'inherit', routes: [d1, d2], matchedScenario: 'review' })
+  assert.deepEqual(resolveBoundFallbackChain({ workerFallbackEnabled: true, sourceKind: 'scenario', scenarioKey: 'missing', entries, defaultFallbackRoutes: defaults }),
+    { enabled: true, mode: 'inherit', routes: [d1, d2], matchedScenario: null })
+  assert.deepEqual(resolveBoundFallbackChain({ workerFallbackEnabled: true, sourceKind: 'scenario', scenarioKey: 'none', entries, defaultFallbackRoutes: defaults }),
+    { enabled: true, mode: 'none', routes: [], matchedScenario: 'none' })
+  const custom = resolveBoundFallbackChain({ workerFallbackEnabled: true, sourceKind: 'scenario', scenarioKey: ' custom ', entries, defaultFallbackRoutes: defaults })
+  assert.deepEqual(custom, { enabled: true, mode: 'custom', matchedScenario: 'custom',
+    routes: [{ provider: 'sp', model: 'sm', reasoningEffort: 'low' }, r2] })
+  // 独立链只包含自身条目，绝不把默认链拼到前面或后面。
+  assert.equal(custom.routes.some((route) => route.provider === 'dp1' || route.provider === 'dp2'), false)
+  // 每次调用实时读取传入配置。
+  const live = { workerFallbackEnabled: true, sourceKind: 'scenario', scenarioKey: '审查', entries: [{ ...entries[0], fallbackRoutes: [r2] }], defaultFallbackRoutes: defaults }
+  assert.deepEqual(resolveBoundFallbackChain(live), { enabled: true, mode: 'custom', routes: [r2], matchedScenario: '审查' })
+  live.entries[0].fallbackRoutes = []
+  assert.equal(resolveBoundFallbackChain(live).mode, 'none')
+  live.entries[0].fallbackRoutes = undefined
+  assert.equal(resolveBoundFallbackChain(live).mode, 'inherit')
+})
+
+test('场景路由表按单条 enabled 过滤：禁用条目不渲染，显式启用可覆盖旧总开关', () => {
+  const a = { scenario: '启用A', provider: 'pa', model: 'ma', enabled: true }
+  const b = { scenario: '禁用B', provider: 'pb', model: 'mb', enabled: false }
+  const c = { scenario: '跟随C', provider: 'pc', model: 'mc' }
+  const off = formatScenarioRoutingPrompt({ enabled: false, entries: [a, b, c] })
+  assert.match(off, /启用A/)
+  assert.doesNotMatch(off, /禁用B|跟随C/)
+  const on = formatScenarioRoutingPrompt({ enabled: true, entries: [a, b, c] })
+  assert.match(on, /启用A/)
+  assert.match(on, /跟随C/)
+  assert.doesNotMatch(on, /禁用B/)
+  assert.equal(formatScenarioRoutingPrompt({ enabled: true, entries: [b] }), '')
+  assert.equal(formatScenarioRoutingPrompt({ enabled: false, entries: [c] }), '')
+  assert.notEqual(formatWorkspaceRoutingPrompt({ enabled: true, entries: [a, b, c] }), '')
+  assert.match(formatWorkspaceRoutingPrompt({ enabled: true, entries: [a, b, c] }), /启用A/)
 })

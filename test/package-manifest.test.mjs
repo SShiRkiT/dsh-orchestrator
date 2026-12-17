@@ -4,22 +4,23 @@ import test from 'node:test'
 
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 // DSH includes prereleases across patch versions. Exclude even the first 0.4.0 prerelease.
-const hostRange = '>=0.2.2-rc.2 <0.2.3-0 || >=0.2.3-alpha.1 <0.2.3-beta || >=0.3.0-0 <0.4.0-0'
+const hostRange = '>=0.3.0-rc.1 <0.4.0-0'
 
-test('peer dependencies support standalone and desktop package versions', () => {
-  assert.equal(
-    manifest.peerDependencies['@deepseek-ai/dsh-tools'],
-    `>=0.0.1-rc.1 <0.1.0 || ${hostRange}`,
-  )
-  assert.equal(
-    manifest.peerDependencies['@deepseek-ai/dsh-llm'],
-    `>=0.0.1-rc.5 <0.1.0 || ${hostRange}`,
-  )
+test('the manifest is the 2.0.0 release line for DSH 0.3.0-rc.1 and later', () => {
+  assert.equal(manifest.version, '2.0.0')
+  assert.equal(manifest.engines.dsh, hostRange)
 })
 
-test('the manifest keeps host compatibility and optional peer metadata strict', () => {
-  assert.equal(manifest.peerDependencies['@deepseek-ai/schemastery'], '>=3.18.5 <4.0.0 || >=3.20.0-alpha.1 <3.20.0-beta')
-  assert.deepEqual(manifest.peerDependenciesMeta['@deepseek-ai/dsh-llm'], { optional: true })
+test('peer dependencies are tightened to the DSH 0.3.0 line and Schemastery 3.20', () => {
+  assert.deepEqual(manifest.peerDependencies, {
+    '@deepseek-ai/schemastery': '>=3.20.0-alpha.1 <4.0.0',
+    '@deepseek-ai/dsh-tools': hostRange,
+    '@deepseek-ai/dsh-llm': hostRange,
+  })
+})
+
+test('the manifest keeps the optional LLM peer and supports Node 22 and newer', () => {
+  assert.deepEqual(manifest.peerDependenciesMeta, { '@deepseek-ai/dsh-llm': { optional: true } })
+  assert.equal(manifest.peerDependenciesMeta['@deepseek-ai/dsh-llm'].optional, true)
   assert.equal(manifest.engines.node, '>=22')
-  assert.equal(manifest.engines.dsh, hostRange)
 })

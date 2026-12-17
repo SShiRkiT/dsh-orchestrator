@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { classifyProgress, composeNotice, createSupervisor, summarize } from '../lib/supervise.js'
+import {
+  REPEAT_TOOL_REMINDER_SOURCE_KIND,
+  classifyProgress,
+  composeNotice,
+  createSupervisor,
+  summarize,
+} from '../lib/supervise.js'
 import { normalizeScope } from '../lib/write-scope.js'
 
 const event = (seq, type, data = {}, time = seq * 1_000) => ({ seq, type, data, time })
@@ -233,4 +239,84 @@ test('a cold-resumed worker does not carry pre-interruption diagnostics forward'
   assert.equal(rows.length, 1)
   assert.equal(rows[0].semantic.status, 'advancing')
   assert.equal(rows[0].semantic.metrics.toolCallsInWindow, 1)
+})
+
+test('summarize recognises host repeat-tool-reminder notices through both wrappers and reports the latest summary', () => {
+  assert.equal(REPEAT_TOOL_REMINDER_SOURCE_KIND, 'repeat-tool-reminder')
+  const nested = (seq, source, text) => event(seq, 'user/message', {
+    message: { role: 'user', content: [{ type: 'text', text }], source },
+  })
+  const events = [
+    event(1, 'turn/start'),
+    nested(2, { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, form: 'notice', summary: 'read × 3' }, 'gentle reminder'),
+    event(3, 'user/message', {
+      role: 'user',
+      content: [{ type: 'text', text: 'ignored because a summary is present' }],
+      source: { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, form: 'notice', summary: 'grep × 4' },
+    }),
+    nested(4, { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, form: 'notice' }, 'write × 5\nsecond line is not part of the summary'),
+    event(5, 'user/message', {
+      role: 'user',
+      content: [{ type: 'text', text: 'ordinary user text' }],
+      source: { kind: 'user' },
+    }),
+  ]
+
+  const summary = summarize(events)
+  assert.equal(summary.hostRepeatReminders, 3)
+  assert.equal(summary.lastHostRepeatSummary, 'write × 5')
+  assert.equal(summary.semantic.status, 'tool_loop')
+  assert.equal(summary.semantic.reason, '宿主重复工具调用提醒已触发（write × 5）')
+
+  // Direct classification sees the same high-confidence host signal.
+  const semantic = classifyProgress(events)
+  assert.equal(semantic.status, 'tool_loop')
+  assert.equal(semantic.reason, summary.semantic.reason)
+
+  // Only reminders after sinceSeq are counted; older host evidence never lingers.
+  const newer = summarize(events, { sinceSeq: 3 })
+  assert.equal(newer.hostRepeatReminders, 1)
+  assert.equal(newer.lastHostRepeatSummary, 'write × 5')
+  const stale = summarize(events, { sinceSeq: 4 })
+  assert.equal(stale.hostRepeatReminders, 0)
+  assert.equal(stale.lastHostRepeatSummary, undefined)
+  assert.equal(stale.semantic.status, 'advancing')
+})
+
+test('a host repeat reminder supersedes self-detected repeats so a notice shows one loop warning', () => {
+  const events = [
+    call(1, 'read', { path: 'a' }),
+    call(2, 'read', { path: 'a' }),
+    call(3, 'read', { path: 'a' }),
+    event(4, 'user/message', {
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text: 'You are repeating the exact same tool call with identical arguments.' }],
+        source: { kind: REPEAT_TOOL_REMINDER_SOURCE_KIND, form: 'notice', summary: 'read × 3' },
+      },
+    }),
+  ]
+  const summary = summarize(events)
+  assert.equal(summary.repeated, 3, 'the local streak is still counted for metadata')
+  assert.equal(summary.hostRepeatReminders, 1)
+  assert.equal(summary.semantic.status, 'tool_loop')
+  assert.equal(summary.semantic.reason, '宿主重复工具调用提醒已触发（read × 3）')
+  assert.equal(summary.semantic.reason.includes('检测到同一工具调用连续重复'), false)
+
+  // Without the host notice the existing self-check warning is unchanged.
+  const selfOnly = summarize(events.slice(0, 3))
+  assert.equal(selfOnly.hostRepeatReminders, 0)
+  assert.equal(selfOnly.semantic.status, 'tool_loop')
+  assert.match(selfOnly.semantic.reason, /检测到同一工具调用连续重复 3 次/)
+
+  const row = {
+    childId: 'c1', label: '核对实现', startedAt: 0, turns: 1, steps: 2, toolCalls: 3,
+    lastTool: 'read', lastText: '', repeated: summary.repeated, newEvents: 4, semantic: summary.semantic,
+  }
+  const text = composeNotice([row], { now: 10_000, index: 1, max: 3 })
+  assert.equal((text.match(/语义诊断：/g) ?? []).length, 1)
+  assert.equal((text.match(/原地打转/g) ?? []).length, 1)
+  assert.equal((text.match(/重复工具调用提醒已触发/g) ?? []).length, 1)
+  assert.equal(text.includes('检测到同一工具调用连续重复'), false)
+  assert.match(text, /语义诊断：\[原地打转\] 宿主重复工具调用提醒已触发（read × 3）/)
 })

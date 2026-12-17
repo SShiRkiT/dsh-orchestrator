@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DEFAULT_DELEGATE_STATUS_TOOL_NAME, createDelegateStatusTool } from '../lib/delegate-status.js'
+import { TOOL_GUIDANCE_SECTION_PREFIX } from '../lib/api.js'
+import { DEFAULT_DELEGATE_STATUS_TOOL_NAME, createDelegateStatusTool, describeDelegateStatus } from '../lib/delegate-status.js'
+import { toolGuidanceFor } from '../lib/rules.js'
 import { createDispatchTimeline } from '../lib/timeline.js'
 
 const ROOT = { id: 'root', session: { id: 'elsewhere' } }
@@ -108,7 +110,8 @@ test('工具定义可通过宿主构建函数，schema 不暴露 parentId', () =
   assert.equal(tool.name, 'delegate_status')
   assert.match(tool.description, /查询.*写租约.*edit/)
   assert.equal(tool.isConcurrencySafe(), false)
-  assert.deepEqual(Object.keys(tool.parameters), ['action', 'childId', 'includeCompleted', 'limit', 'writeScope', 'readOnly'])
+  assert.deepEqual(Object.keys(tool.parameters), ['action', 'childId', 'includeCompleted', 'limit', 'writeScope', 'readOnly',
+    'provider', 'model', 'reasoning_effort', 'retire'])
   assert.match(tool.description, /query\/summary 为只读查询，请勿传 writeScope 或 readOnly/)
   assert.match(tool.description, /edit 必填 childId.*send_message/)
   assert.match(tool.parameters.action.description, /query 查状态.*summary.*edit.*闲置子代理下一轮配置/)
@@ -120,6 +123,18 @@ test('工具定义可通过宿主构建函数，schema 不暴露 parentId', () =
     assert.match(tool.parameters[name].description, /仅 edit/)
     assert.match(tool.parameters[name].description, /query\/summary 必须省略/)
   }
+  for (const name of ['provider', 'model', 'reasoning_effort']) {
+    assert.equal(tool.parameters[name].type, 'string')
+    assert.match(tool.parameters[name].description, /仅 edit/)
+    assert.match(tool.parameters[name].description, /query\/summary 必须省略/)
+  }
+  assert.equal(tool.parameters.retire.type, 'boolean')
+  assert.match(tool.parameters.retire.description, /仅 edit/)
+  assert.match(tool.parameters.retire.description, /query\/summary 必须省略/)
+  assert.match(tool.parameters.retire.description, /worktree_manage/)
+  assert.match(tool.description, /白名单/)
+  assert.match(tool.description, /retire: true.*退出复用池/)
+  assert.match(tool.description, /既有 Worktree 仍需显式用 worktree_manage/)
   assert.match(tool.parameters.readOnly.description, /不支持按此筛选/)
   assert.equal(tool.parameters.childId.type, 'string')
   assert.equal(tool.parameters.includeCompleted.type, 'boolean')
@@ -128,6 +143,58 @@ test('工具定义可通过宿主构建函数，schema 不暴露 parentId', () =
   assert.equal(tool.parameters.limit.default, 20)
   assert.deepEqual(tool.parameters.limit.enum, Array.from({ length: 64 }, (_, index) => index + 1))
   assert.equal(createDelegateStatusTool({ timeline, toolName: 'check' }).name, 'check')
+})
+
+test('O1: delegate_status 附带静态 guidance，非标准工具名不附加', () => {
+  const timeline = createDispatchTimeline()
+  const tool = createDelegateStatusTool({ timeline })
+  const guidance = tool.guidance
+  const expected = toolGuidanceFor(DEFAULT_DELEGATE_STATUS_TOOL_NAME)
+  assert.equal(guidance, expected)
+  assert.equal(guidance.section, TOOL_GUIDANCE_SECTION_PREFIX + DEFAULT_DELEGATE_STATUS_TOOL_NAME)
+  assert.equal(guidance.section, 'tool:delegate_status')
+  assert.equal(guidance.order, 'TOOL_SUBAGENT')
+  assert.equal(typeof guidance.text, 'string')
+  assert.ok(guidance.text.trim().length > 0)
+  assert.equal(typeof guidance.retirement, 'string')
+  assert.ok(guidance.retirement.trim().length > 0)
+  assert.ok(Object.isFrozen(guidance))
+  const custom = createDelegateStatusTool({ timeline, toolName: 'check' })
+  assert.equal(custom.name, 'check')
+  assert.equal('guidance' in custom, false)
+})
+
+test('工具描述区分闲置下一轮编辑与运行中可写子代理实时增量扩展', () => {
+  for (const childReusePolicy of [undefined, 'adaptive', 'strict', 'independent']) {
+    const description = describeDelegateStatus({ childReusePolicy })
+    assert.match(description, /闲置.*(下一轮配置|续跑)/)
+    assert.match(description, /运行中的可写子代理.*实时增量扩展.*合并取并集.*不收窄.*冲突.*拒绝.*send_message.*补充/)
+    assert.match(description, /运行中.*不支持.*readOnly/)
+  }
+  const tool = createDelegateStatusTool({ timeline: createDispatchTimeline() })
+  assert.match(tool.description, /保存闲置子代理的下一轮配置（替换原范围或切为只读/)
+  assert.match(tool.parameters.writeScope.description, /闲置子代理替换下一轮写路径/)
+  assert.match(tool.parameters.writeScope.description, /运行中可写子代理实时增量扩展.*合并取并集.*不收窄.*冲突.*拒绝.*send_message.*补充/)
+  assert.match(tool.parameters.writeScope.description, /切只读时省略或传空数组/)
+  assert.match(tool.parameters.action.description, /运行中可写子代理实时增量扩展 writeScope/)
+})
+
+test('运行中实时扩域回执列出当前并集并提示紧接着用 send_message 补充要求', async () => {
+  const signal = new AbortController().signal
+  const calls = []
+  const saved = {
+    childId: 'child', parentId: ROOT.id, appliedLive: true, readOnly: false,
+    writeScope: ['src/a.js', 'extra.js'], addedWriteScope: ['extra.js'], leaseId: 'lease-child',
+  }
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(),
+    async editNextTurn(...args) { calls.push(args); return saved },
+  })
+  const result = await tool.execute({ action: 'edit', childId: ' child ', writeScope: ['extra.js'] }, { agent: ROOT, signal })
+  assert.deepEqual(calls, [[ROOT, 'child', { writeScope: ['extra.js'], readOnly: undefined }, signal]])
+  assert.deepEqual(result.details, { action: 'edit', ...saved })
+  assert.equal(result.content[0].text,
+    '已为运行中子代理 child 实时扩展写作用域（当前生效：src/a.js、extra.js）。请紧接着用 send_message 向该子代理补充新任务要求。')
 })
 
 test('返回中文总览、执行和租约状态和结构化详情', async () => {
@@ -403,4 +470,229 @@ test('透出工作树交付摘要并在分页前统计待评审和冲突项', as
   assert.equal(merged.details.counts.worktreePendingReview, 0)
   assert.equal((await execute({ includeCompleted: false }, exec)).details.counts.worktreePendingReview, 0)
   assert.equal((await execute({ childId: 'settled' }, exec)).details.items[0].worktree, null)
+})
+
+test('edit 白名单换模型：规范化路由、透传 signal 并提示唤醒同一子代理', async () => {
+  const calls = []
+  const signal = new AbortController().signal
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(),
+    editNextTurn: () => assert.fail('只换模型不应写入下一轮写域配置'),
+    retireChild: () => assert.fail('只换模型不应退役'),
+    async switchModel(...args) {
+      calls.push(args)
+      return { activeRoute: args[2], switched: true }
+    },
+  })
+  const result = await tool.execute({ action: 'edit', childId: ' child ', provider: ' p ', model: ' m ', reasoning_effort: ' High ' }, { agent: ROOT, signal })
+  assert.deepEqual(calls, [[ROOT, 'child', { provider: 'p', model: 'm', reasoningEffort: 'High' }, signal]])
+  assert.deepEqual(result.details, { action: 'edit', activeRoute: { provider: 'p', model: 'm', reasoningEffort: 'High' }, switched: true })
+  assert.match(result.content[0].text, /切换为 p\/m/)
+  assert.match(result.content[0].text, /send_message/)
+  assert.equal(Object.hasOwn(result.details, 'ignoredParams'), false)
+  for (const effort of [' off ', 'OFF', '   ']) {
+    await tool.execute({ action: 'edit', childId: 'child', provider: 'p', model: 'm', reasoning_effort: effort }, { agent: ROOT })
+    assert.deepEqual(calls.at(-1)[2], { provider: 'p', model: 'm' }, JSON.stringify(effort))
+    assert.equal(Object.hasOwn(calls.at(-1)[2], 'reasoningEffort'), false)
+  }
+})
+
+test('换模型必须成对提供非空 provider/model，并拒绝错误类型与缺失回调', async () => {
+  for (const wrong of [{ provider: 1, model: 'm' }, { provider: 'p', model: 2 }, { provider: 'p', model: 'm', reasoning_effort: 3 }]) {
+    const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), switchModel: () => assert.fail('非法类型不能换模型') })
+    await assert.rejects(() => tool.execute({ action: 'edit', childId: 'c', ...wrong }, { agent: ROOT }),
+      new RegExp(`${Object.keys(wrong).find((key) => typeof wrong[key] !== 'string')} 必须是字符串`))
+  }
+  for (const partial of [{ provider: 'p' }, { model: 'm' }, { reasoning_effort: 'high' }, { provider: ' ', model: 'm' },
+    { provider: 'p', model: '   ' }, { provider: '', model: 'm', reasoning_effort: 'high' }]) {
+    const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), switchModel: () => assert.fail('半空路由不能换模型') })
+    await assert.rejects(() => tool.execute({ action: 'edit', childId: 'c', ...partial }, { agent: ROOT }),
+      /切换模型必须成对提供非空字符串 provider 与 model/)
+  }
+  const missing = createDelegateStatusTool({ timeline: createUntouchableTimeline() })
+  await assert.rejects(() => missing.execute({ action: 'edit', childId: 'c', provider: 'p', model: 'm' }, { agent: ROOT }),
+    /当前环境不支持受控切换子代理模型/)
+  await assert.rejects(() => missing.execute({ action: 'edit', childId: 'c' }, { agent: ROOT }),
+    /edit 至少需要提供 writeScope 或 readOnly/)
+  await assert.rejects(() => missing.execute({ action: 'edit', childId: 'c', retire: false }, { agent: ROOT }),
+    /retire 仅支持传 true/)
+})
+
+test('edit 可在同一调用中保存写域配置并换模型，合并细节与回执', async () => {
+  const order = []
+  const signal = new AbortController().signal
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(),
+    async editNextTurn(...args) {
+      order.push('write')
+      assert.deepEqual(args, [ROOT, 'child', { writeScope: [' src/a.js '], readOnly: false }, signal])
+      return { pendingNextTurn: { writeScope: [' src/a.js '], readOnly: false } }
+    },
+    async switchModel(...args) {
+      order.push('switch')
+      assert.deepEqual(args, [ROOT, 'child', { provider: 'p2', model: 'm2' }, signal])
+      return { activeRoute: { provider: 'p2', model: 'm2' } }
+    },
+  })
+  const result = await tool.execute({ action: 'edit', childId: ' child ', writeScope: [' src/a.js '], readOnly: false,
+    provider: ' p2 ', model: ' m2 ', reasoning_effort: 'off' }, { agent: ROOT, signal })
+  assert.deepEqual(order, ['write', 'switch'])
+  assert.deepEqual(result.details, { action: 'edit', pendingNextTurn: { writeScope: [' src/a.js '], readOnly: false },
+    activeRoute: { provider: 'p2', model: 'm2' } })
+  assert.match(result.content[0].text, /^已保存 child 的下一轮配置，并将子代理模型切换为 p2\/m2。.*send_message/)
+})
+
+test('edit retire:true 调用退役回调并保留 Worktree 人工评审提醒', async () => {
+  const calls = []
+  const signal = new AbortController().signal
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(),
+    switchModel: () => assert.fail('退役不能换模型'),
+    editNextTurn: () => assert.fail('退役不能写配置'),
+    async retireChild(...args) {
+      calls.push(args)
+      return { retiredAt: 123, wasRunning: true, stoppedRunId: 'run-1' }
+    },
+  })
+  const result = await tool.execute({ action: 'edit', childId: ' worker ', retire: true }, { agent: ROOT, signal })
+  assert.deepEqual(calls, [[ROOT, 'worker', signal]])
+  assert.deepEqual(result.details, { action: 'edit', childId: 'worker', retired: true, retiredAt: 123, wasRunning: true, stoppedRunId: 'run-1' })
+  assert.match(result.content[0].text, /已退役 worker.*退出复用池.*delegate.*干净重派/)
+  assert.match(result.content[0].text, /既有 Worktree 仍需显式调用 worktree_manage 评审或丢弃/)
+  assert.equal(Object.hasOwn(result.details, 'ignoredParams'), false)
+  const missing = createDelegateStatusTool({ timeline: createUntouchableTimeline() })
+  await assert.rejects(() => missing.execute({ action: 'edit', childId: 'worker', retire: true }, { agent: ROOT }),
+    /当前环境不支持退役子代理/)
+  await assert.rejects(() => missing.execute({ action: 'edit', childId: 'worker', retire: 'true' }, { agent: ROOT }),
+    /retire 必须是布尔值/)
+})
+
+test('edit retire:true surfaces the retained synced worktree and its explicit discard hint', async () => {
+  const retainedWorktree = { id: 'wt-synced-7', state: 'synced', branch: 'dsh-wt/wt-synced-7' }
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(),
+    async retireChild() {
+      return { childId: 'worker', parentId: ROOT.id, retiredAt: 456, retainedWorktree }
+    },
+  })
+  const result = await tool.execute({ action: 'edit', childId: ' worker ', retire: true }, { agent: ROOT })
+  assert.deepEqual(result.details, {
+    action: 'edit', childId: 'worker', retired: true,
+    parentId: ROOT.id, retiredAt: 456, retainedWorktree,
+  })
+  const text = result.content[0].text
+  assert.match(text, /已退役 worker.*退出复用池/)
+  assert.ok(text.includes('该子代理仍保留已同步工作树 wt-synced-7（state: synced），确认不再需要后可调用 worktree_manage(action: "discard", worktreeId: "wt-synced-7") 清理。'))
+  assert.ok(text.split('\n').includes('该子代理仍保留已同步工作树 wt-synced-7（state: synced），确认不再需要后可调用 worktree_manage(action: "discard", worktreeId: "wt-synced-7") 清理。'))
+})
+
+test('edit retire:true omits the cleanup hint when no reusable worktree was retained', async () => {
+  for (const retired of [
+    { retiredAt: 1 },
+    { retiredAt: 1, retainedWorktree: null },
+    { retiredAt: 1, retainedWorktree: { state: 'merged', branch: null } },
+  ]) {
+    const tool = createDelegateStatusTool({
+      timeline: createUntouchableTimeline(),
+      async retireChild() { return retired },
+    })
+    const result = await tool.execute({ action: 'edit', childId: 'worker', retire: true }, { agent: ROOT })
+    assert.doesNotMatch(result.content[0].text, /已同步工作树|state: synced|action: "discard"/)
+    assert.match(result.content[0].text, /既有 Worktree 仍需显式调用 worktree_manage 评审或丢弃。/)
+  }
+})
+
+test('edit retire:true 禁止与写配置或换模型参数混传，不触碰回调', async () => {
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(),
+    retireChild: () => assert.fail('混传不能退役'),
+    switchModel: () => assert.fail('混传不能换模型'),
+    editNextTurn: () => assert.fail('混传不能写配置'),
+  })
+  for (const extras of [{ writeScope: [] }, { readOnly: false }, { provider: 'p' }, { model: 'm' },
+    { provider: 'p', model: 'm', reasoning_effort: 'high' }, { writeScope: ['a'], readOnly: true }]) {
+    await assert.rejects(() => tool.execute({ action: 'edit', childId: 'worker', retire: true, ...extras }, { agent: ROOT }),
+      /retire: true 不能与 .* 同时使用；请分两次调用 edit。/)
+  }
+})
+
+test('query/summary/默认查询在触碰状态库前拒绝换模型与退役参数', async () => {
+  for (const action of ['query', 'summary']) {
+    for (const params of [{ provider: 'p' }, { model: 'm' }, { reasoning_effort: 'high' }, { retire: false }]) {
+      const field = Object.keys(params)[0]
+      const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), switchModel: () => assert.fail('只读查询不能换模型'),
+        retireChild: () => assert.fail('只读查询不能退役') })
+      await assert.rejects(() => tool.execute({ action, ...params }, { agent: ROOT }), (error) => {
+        assert.ok(error.message.includes(`action="${action}" 为只读查询，不接受仅用于 edit 的参数：${field}`))
+        assert.match(error.message, /换模型或退役/)
+        return true
+      })
+    }
+    const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), switchModel: () => assert.fail('不能在查询中换模型') })
+    await assert.rejects(() => tool.execute({ action, retire: false, model: 'm', provider: 'p', reasoning_effort: '' }, { agent: ROOT }),
+      /不接受仅用于 edit 的参数：provider、model、reasoning_effort、retire。.*换模型或退役子代理/)
+  }
+  const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), switchModel: () => assert.fail('默认查询不能换模型') })
+  await assert.rejects(() => tool.execute({ provider: 'p', model: 'm' }, { agent: ROOT }),
+    /未指定 action（默认只读 query），不接受仅用于 edit 的参数：provider、model。.*换模型或退役子代理/)
+})
+
+test('query/summary 将退役标为 retired 且优先于 archived，旧归档仍保持 archived', async () => {
+  const timeline = createDispatchTimeline({ now: () => 100 })
+  timeline.hydrateEntries([
+    { parentId: ROOT.id, childId: 'retired', dispatchState: 'ended', startedAt: 1, endedAt: 2, reuseExpiresAt: 3, updatedAt: 4, retiredAt: 4, label: '已退役' },
+    { parentId: ROOT.id, childId: 'archived', dispatchState: 'ended', startedAt: 1, endedAt: 2, reuseExpiresAt: 3, updatedAt: 3, label: '旧归档' },
+  ])
+  const tool = createDelegateStatusTool({ timeline, now: () => 100 })
+  for (const action of ['query', 'summary']) {
+    const result = await tool.execute({ action }, { agent: ROOT })
+    assert.equal(result.details.items.find(row => row.childId === 'retired').reuseStatus, 'retired')
+    assert.equal(result.details.items.find(row => row.childId === 'archived').reuseStatus, 'archived')
+    assert.doesNotMatch(result.content[0].text, /已闲置超时归档，不再复用，请新建子代理：retired(?:。|、|$)/)
+    if (action === 'query') assert.match(result.content[0].text, /【retired】.*诊断：已退役，不再复用。/)
+  }
+})
+
+test('fallbackWhitelistFor 仅给对应条目附加非空白名单，空值或回调异常不破坏查询', async () => {
+  const { timeline } = makeFixture()
+  const whitelist = [{ provider: ' p2 ', model: 'm2', reasoningEffort: 'low' }]
+  const seen = []
+  const tool = createDelegateStatusTool({ timeline, now: () => 100, fallbackWhitelistFor(parent, item) {
+    assert.equal(parent, ROOT)
+    seen.push(item.childId)
+    if (item.childId === 'waiting') return whitelist
+    if (item.childId === 'reader') throw new Error('broken whitelist source')
+    return []
+  } })
+  const allowed = await tool.execute({ childId: 'waiting' }, { agent: ROOT })
+  assert.deepEqual(allowed.details.items[0].fallbackWhitelist, whitelist)
+  assert.notEqual(allowed.details.items[0].fallbackWhitelist, whitelist)
+  assert.notEqual(allowed.details.items[0].fallbackWhitelist[0], whitelist[0])
+  assert.equal(allowed.details.items[0].reuseStatus, undefined)
+  for (const childId of ['reader', 'running']) {
+    const result = await tool.execute({ childId }, { agent: ROOT })
+    assert.equal(Object.hasOwn(result.details.items[0], 'fallbackWhitelist'), false)
+  }
+  assert.deepEqual(seen, ['waiting', 'reader', 'running'])
+  const summary = await tool.execute({ action: 'summary', childId: 'waiting' }, { agent: ROOT })
+  assert.deepEqual(summary.details.items[0].fallbackWhitelist, whitelist)
+})
+
+test('renderStatus 仅在存在诊断信息时追加精简后缀，旧输出保持原样', async () => {
+  const { timeline } = makeFixture()
+  const tool = createDelegateStatusTool({ timeline })
+  const legacy = await tool.execute({ childId: 'running' }, { agent: ROOT })
+  assert.doesNotMatch(legacy.content[0].text, /诊断：/)
+  assert.match(legacy.content[0].text, /【running】任务 running：执行 running，租约 held。$/)
+  timeline.recordDiagnostic({ parentId: ROOT.id, childId: 'running', activeRoute: { provider: 'p', model: 'm', reasoningEffort: 'high' },
+    retryCount: 2, maxRetries: 3, fallbackCount: 1, lastFailureCode: 'RATE_LIMIT', lastFailureStatus: 429,
+    lastRetryReason: 'RATE_LIMIT', lastRetriedAt: 250, at: 260 })
+  const diagnosed = await tool.execute({ childId: 'running' }, { agent: ROOT })
+  assert.ok(diagnosed.content[0].text.includes(' 诊断：当前模型 p/m（推理强度 high）；同模型自动重试 2/3 次；自动回退 1 次；最近失败 RATE_LIMIT / HTTP 429；最近重试原因 RATE_LIMIT。'))
+  assert.equal(diagnosed.details.items[0].activeRoute.model, 'm')
+  assert.equal(diagnosed.details.items[0].lastFailureStatus, 429)
+  timeline.recordDiagnostic({ parentId: ROOT.id, childId: 'running', activeRoute: null, retryCount: 0, maxRetries: null,
+    fallbackCount: 0, lastFailureCode: null, lastFailureStatus: null, lastRetryReason: null, at: 270 })
+  const cleared = await tool.execute({ childId: 'running' }, { agent: ROOT })
+  assert.doesNotMatch(cleared.content[0].text, /诊断：/)
 })

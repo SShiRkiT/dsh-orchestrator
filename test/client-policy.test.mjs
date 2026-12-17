@@ -27,6 +27,23 @@ test('default collaboration never broadens an explicit list or grants arbitrary 
   }
 })
 
+test('the bundled default policy grants worktree entry and exit as a pair beside management', () => {
+  const expected = [
+    'delegate', 'orchestrate', 'delegate_status', 'worktree_manage',
+    'enter_worktree', 'exit_worktree', 'send_message', 'interrupt_agent',
+    'todo_write', 'ask_user_question',
+  ]
+  assert.deepEqual([...client.DEFAULT_ALLOWED_TOOLS], expected)
+  assert.deepEqual([...client.DEFAULT_ALLOWED_TOOLS].slice(3, 6), ['worktree_manage', 'enter_worktree', 'exit_worktree'])
+  // The effective default used by the settings panel contains both tools, not just the raw constant.
+  for (const value of [{}, { mainAgentCollaborationEnabled: false }, { allowAgentTeam: false, toolCatalog: ['team_task_create'] }]) {
+    const allowed = client.allowedSetOf(value)
+    assert.deepEqual([...allowed], expected)
+    assert.equal(allowed.has('enter_worktree'), true)
+    assert.equal(allowed.has('exit_worktree'), true)
+  }
+})
+
 test('old full session snapshot gains typed policy defaults, patches stay strict', () => {
   const methods = client.createSessionToolsDescriptors()
   const parse = methods.find(({ method }) => method === 'setConfig').parameters[1].codec.create().parse
@@ -139,6 +156,29 @@ test('testing badge stays visible in all three detail modes', () => {
       badge: t('collaboration.badge'), hint: t('collaboration.hint') })
     assert.equal(view.children[0].children[0].children[1].children[0], '测试中')
   }
+  assert.match(t('collaboration.hint'), /默认关闭时仅通过「纯工具回执近因提醒」在工具返回结果末尾顺带提醒一句主代理交接后静默等待，没有其他额外拦截机制，不保证完全拦截主代理发散行为/)
   assert.match(t('collaboration.hint'), /不保证/)
+  assert.match(t('collaboration.hint'), /不保证完全拦截主代理发散行为/)
+  assert.match(t('collaboration.hint'), /开启后仍优先派发子代理，主代理也可按权限读写文件、执行命令/)
+  assert.match(client.en['collaboration.hint'], /recency reminder/)
+  assert.match(client.en['collaboration.hint'], /no guarantee/)
+  assert.match(client.en['collaboration.hint'], /implemented purely via a recency reminder appended to the tool receipt/)
+  assert.match(client.en['collaboration.hint'], /no other interception mechanism and no guarantee of completely blocking main-agent drift/)
+  assert.equal(client.en['collaboration.hint'], 'When off (default), post-dispatch waiting is implemented purely via a recency reminder appended to the tool receipt, with no other interception mechanism and no guarantee of completely blocking main-agent drift. When enabled, delegation is still prioritized while the main agent may read, write, and run commands as permitted; collaboration may increase model costs and write conflicts without guaranteeing higher efficiency.')
   assert.match(t('peerReadOnlyConsult.hint'), /Token.*不保证/)
+})
+
+test('DOM-free script and motion stylesheet use optional host globals and GPU-safe properties', () => {
+  assert.equal(client.docOf(null), undefined)
+  const ownerDocument = { defaultView: {} }
+  assert.equal(client.docOf({ ownerDocument }), ownerDocument)
+  assert.equal(client.winOf({ ownerDocument }), ownerDocument.defaultView)
+  assert.doesNotThrow(() => client.ensurePluginPageStyles())
+  const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  assert.doesNotThrow(() => vm.runInNewContext(source, {}))
+  assert.match(client.MOTION_CSS, /prefers-reduced-motion: reduce/)
+  assert.doesNotMatch(source, /#[0-9a-f]{6}\b|rgba?\(/i)
+  for (const [, value] of source.matchAll(/transition: '?([^';}]+)/g)) {
+    for (const property of value.split(/,\s+(?=[a-z])/)) assert.match(property, /^(?:opacity|transform|none)\b/)
+  }
 })

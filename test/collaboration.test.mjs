@@ -49,3 +49,40 @@ test('logical overlap with isolated work warns without blocking', () => {
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /wt/)
 })
+test('协同写入实时 workingDirectory.get 覆盖旧 header 与执行上下文', () => {
+  const cwd = process.cwd()
+  const tree = { id: 'wt', repoRoot: cwd, worktreePath: path.join(cwd, 'wt') }
+  const writeLeases = createWriteLeases()
+  const session = { header: { cwd: tree.worktreePath } }
+  const exec = {
+    name: 'write',
+    arguments: { file_path: 'free.js' },
+    cwd: tree.worktreePath,
+    agent: { cwd: tree.worktreePath, session },
+  }
+  let seenSession
+  const live = {
+    get(value) {
+      seenSession = value
+      return '  ' + cwd + '  '
+    },
+  }
+  const options = {
+    worktrees: { list: () => [tree] },
+    writeLeases,
+    warn: () => {},
+  }
+  assert.equal(checkCollaborationWrite(exec, { ...options, resolveWorkingDirectory: live }), undefined)
+  assert.equal(seenSession, session)
+  assert.match(checkCollaborationWrite(exec, options), /工作树/)
+
+  let liveSeen
+  const liveInTree = { get: () => tree.worktreePath }
+  const staleAllowedExec = { ...exec, cwd, agent: { cwd, session: { header: { cwd } } } }
+  assert.match(checkCollaborationWrite(staleAllowedExec, {
+    ...options,
+    resolveWorkingDirectory: liveInTree,
+    warn: (message) => { liveSeen = message },
+  }), /工作树/)
+  assert.equal(liveSeen, undefined)
+})

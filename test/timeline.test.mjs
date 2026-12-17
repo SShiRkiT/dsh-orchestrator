@@ -35,6 +35,9 @@ test('登记派发并分别记录运行、销毁、结束和租约释放', () =>
     dispatchState: 'running', leaseState: 'held', leaseId: 'lease-1',
     startedAt: 10, endedAt: null, disposedAt: null, releasedAt: null,
     updatedAt: 10, stopReason: null, worktree: null, pendingNextTurn: null,
+    activeRoute: null, routeSource: null, lastTurnEndKind: null, lastFailureCode: null,
+    lastFailureStatus: null, lastCancelCause: null, retryCount: 0, maxRetries: null,
+    fallbackCount: 0, lastRetryReason: null, lastRetriedAt: null, retiredAt: null,
   })
   assert.equal(timeline.recordRunStarted({ childId: 'worker', parentId: 'root', runId: 'run-1' }), true)
   assert.equal(timeline.recordDisposed({ childId: 'worker', at: 11 }), true)
@@ -215,4 +218,142 @@ test('工作树登记只保留约定字段，评审状态可渐进更新', () =>
   assert.deepEqual(timeline.get('root', 'worker').worktree, {
     ...WORKTREE, state: 'merged', mergeCommit: 'integrated', conflictFiles: [], locked: true,
   })
+})
+
+test('synced 工作树状态可记录与往返，且不计入 worktreePendingReview', () => {
+  const timeline = makeTimeline()
+  dispatch(timeline, 'synced-worker', { worktree: WORKTREE })
+  timeline.recordEnded({ childId: 'synced-worker' })
+  assert.equal(timeline.recordWorktreeState('synced-worker', {
+    id: WORKTREE.id, state: 'synced', mergeCommit: 'realigned-sha', conflictFiles: [], locked: false,
+  }), true)
+  assert.equal(timeline.get('root', 'synced-worker').worktree.state, 'synced')
+  dispatch(timeline, 'review-worker', { worktree: { ...WORKTREE, id: 'wt-2' } })
+  timeline.recordEnded({ childId: 'review-worker' })
+  timeline.recordWorktreeState('review-worker', { id: 'wt-2', state: 'ready_for_review' })
+  dispatch(timeline, 'conflict-worker', { worktree: { ...WORKTREE, id: 'wt-3' } })
+  timeline.recordEnded({ childId: 'conflict-worker' })
+  timeline.recordWorktreeState('conflict-worker', { id: 'wt-3', state: 'merge_conflict' })
+  const report = timeline.queryParent('root')
+  assert.equal(report.counts.worktreePendingReview, 2, 'only ready_for_review and merge_conflict need review')
+  assert.equal(report.items.find(({ childId }) => childId === 'synced-worker').worktree.state, 'synced')
+
+  const restored = makeTimeline()
+  assert.equal(restored.hydrateEntries(JSON.parse(JSON.stringify(timeline.exportEntries()))).restored, 3)
+  assert.deepEqual(restored.get('root', 'synced-worker').worktree, {
+    ...WORKTREE, state: 'synced', mergeCommit: 'realigned-sha', conflictFiles: [], locked: false,
+    commits: 0, dirty: false,
+  })
+  assert.equal(restored.queryParent('root').counts.worktreePendingReview, 2)
+})
+
+test('派发可携带模型路由与重试预算，未传时保持旧默认', () => {
+  const timeline = makeTimeline()
+  const route = { provider: 'p', model: 'm', reasoningEffort: 'high' }
+  const source = { kind: 'scenario', scenarioKey: '审查' }
+  dispatch(timeline, 'worker', { activeRoute: route, routeSource: source, maxRetries: 3 })
+  route.model = 'mutated'
+  source.scenarioKey = 'mutated'
+  const entry = timeline.get('root', 'worker')
+  assert.deepEqual(entry.activeRoute, { provider: 'p', model: 'm', reasoningEffort: 'high' })
+  assert.deepEqual(entry.routeSource, { kind: 'scenario', scenarioKey: '审查' })
+  assert.equal(entry.maxRetries, 3)
+  assert.equal(entry.retryCount, 0)
+  assert.equal(entry.fallbackCount, 0)
+})
+
+test('recordDiagnostic 只做增量更新、隔离路由对象并刷新更新时间', () => {
+  const timeline = makeTimeline()
+  dispatch(timeline, 'worker')
+  const route = { provider: 'p', model: 'm' }
+  assert.equal(timeline.recordDiagnostic({ parentId: 'root', childId: 'worker', activeRoute: route,
+    routeSource: { kind: 'default' }, lastTurnEndKind: 'error', lastFailureCode: 'TIMEOUT',
+    lastFailureStatus: 503, lastCancelCause: 'parent', retryCount: 1, maxRetries: 3,
+    fallbackCount: 0, lastRetryReason: 'TIMEOUT', lastRetriedAt: 400, at: 500 }), true)
+  route.model = 'mutated'
+  let entry = timeline.get('root', 'worker')
+  assert.deepEqual(entry.activeRoute, { provider: 'p', model: 'm' })
+  assert.equal(entry.lastFailureCode, 'TIMEOUT')
+  assert.equal(entry.updatedAt, 500)
+  assert.equal(timeline.recordDiagnostic({ parentId: 'root', childId: 'worker', lastFailureCode: null, fallbackCount: 2, at: 600 }), true)
+  entry = timeline.get('root', 'worker')
+  assert.equal(entry.lastFailureCode, null)
+  assert.equal(entry.lastFailureStatus, 503)
+  assert.equal(entry.activeRoute.model, 'm')
+  assert.equal(entry.fallbackCount, 2)
+  assert.equal(timeline.recordDiagnostic({ parentId: 'root', childId: 'missing', retryCount: 9 }), false)
+})
+
+test('recordRetired 写入退役时间、作废待应用配置并被后续重试保留', () => {
+  const timeline = makeTimeline()
+  dispatch(timeline, 'worker', { activeRoute: { provider: 'p', model: 'm' }, maxRetries: 2 })
+  timeline.recordRetry({ childId: 'worker', parentId: 'root', pendingNextTurn: { writeScope: ['x'] } })
+  assert.deepEqual(timeline.get('root', 'worker').pendingNextTurn, { writeScope: ['x'] })
+  assert.equal(timeline.recordRetired({ parentId: 'root', childId: 'worker', at: 77 }), true)
+  let entry = timeline.get('root', 'worker')
+  assert.equal(entry.retiredAt, 77)
+  assert.equal(entry.pendingNextTurn, null)
+  timeline.recordRetry({ childId: 'worker', parentId: 'root', startedAt: 80 })
+  entry = timeline.get('root', 'worker')
+  assert.equal(entry.retiredAt, 77)
+  assert.equal(entry.activeRoute.model, 'm')
+  assert.equal(entry.maxRetries, 2)
+  assert.equal(timeline.recordRetired({ parentId: 'root', childId: 'missing' }), false)
+})
+
+test('recordScopeExpanded 更新生效写域与更新时间，保留其他字段并返回新记录', () => {
+  const timeline = makeTimeline()
+  dispatch(timeline, 'worker', { startedAt: 10, activeRoute: { provider: 'p', model: 'm' }, maxRetries: 2 })
+  timeline.recordRunStarted({ childId: 'worker', parentId: 'root', runId: 'run-1' })
+  timeline.recordDiagnostic({ parentId: 'root', childId: 'worker', retryCount: 2, at: 20 })
+  const before = timeline.get('root', 'worker')
+  const returned = timeline.recordScopeExpanded({
+    parentId: 'root', childId: 'worker', writeScope: ['src/a.js', 'extra.js'], at: 30,
+  })
+  const expected = { ...before, writeScope: ['src/a.js', 'extra.js'], updatedAt: 30 }
+  assert.deepEqual(returned, expected)
+  assert.deepEqual(timeline.get('root', 'worker'), expected)
+  assert.equal(timeline.recordScopeExpanded({ parentId: 'root', childId: 'missing', writeScope: ['x.js'], at: 40 }), undefined)
+  assert.equal(timeline.recordScopeExpanded({ parentId: 'other', childId: 'worker', writeScope: ['x.js'], at: 40 }), undefined)
+  const source = ['only.js']
+  const copied = timeline.recordScopeExpanded({ parentId: 'root', childId: 'worker', writeScope: source, at: 50 })
+  source.push('poison.js')
+  copied.writeScope.push('poison-return.js')
+  assert.deepEqual(timeline.get('root', 'worker').writeScope, ['only.js'])
+})
+test('诊断字段随导出恢复往返，并同时透出查询与交付摘要', () => {
+  const timeline = makeTimeline()
+  dispatch(timeline, 'worker', { activeRoute: { provider: 'p', model: 'm' }, routeSource: { kind: 'default' }, maxRetries: 3 })
+  timeline.recordDiagnostic({ parentId: 'root', childId: 'worker', lastTurnEndKind: 'error',
+    lastFailureCode: 'RATE_LIMIT', lastFailureStatus: 429, lastCancelCause: 'parent', retryCount: 2,
+    fallbackCount: 1, lastRetryReason: 'RATE_LIMIT', lastRetriedAt: 900, at: 1000 })
+  timeline.recordRetired({ parentId: 'root', childId: 'worker', at: 1100 })
+  const restored = makeTimeline()
+  assert.equal(restored.hydrateEntries(JSON.parse(JSON.stringify(timeline.exportEntries()))).restored, 1)
+  const entry = restored.get('root', 'worker')
+  for (const [key, value] of Object.entries({ retryCount: 2, fallbackCount: 1, lastRetriedAt: 900, retiredAt: 1100,
+    maxRetries: 3, lastFailureCode: 'RATE_LIMIT', lastFailureStatus: 429, lastTurnEndKind: 'error', lastRetryReason: 'RATE_LIMIT' })) {
+    assert.equal(entry[key], value, key)
+  }
+  const parentItem = restored.queryParent('root').items[0]
+  const deliveryItem = restored.queryDelivery('root', { includeCompleted: true, limit: 20 }).items.find((item) => item.childId === 'worker')
+  for (const item of [parentItem, deliveryItem]) {
+    assert.equal(item.lastFailureCode, 'RATE_LIMIT')
+    assert.equal(item.lastFailureStatus, 429)
+    assert.equal(item.retryCount, 2)
+    assert.equal(item.retiredAt, 1100)
+    assert.deepEqual(item.activeRoute, { provider: 'p', model: 'm' })
+  }
+})
+
+test('旧持久化记录缺少诊断字段时恢复为安全默认值', () => {
+  const timeline = makeTimeline()
+  timeline.hydrateEntries([{ parentId: 'root', childId: 'legacy', dispatchState: 'ended', startedAt: 10, endedAt: 20 }])
+  const entry = timeline.get('root', 'legacy')
+  for (const key of ['activeRoute', 'routeSource', 'lastTurnEndKind', 'lastFailureCode', 'lastFailureStatus',
+    'lastCancelCause', 'maxRetries', 'lastRetryReason', 'lastRetriedAt', 'retiredAt']) {
+    assert.equal(entry[key], null, key)
+  }
+  assert.equal(entry.retryCount, 0)
+  assert.equal(entry.fallbackCount, 0)
 })
