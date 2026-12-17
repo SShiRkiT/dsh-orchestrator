@@ -157,14 +157,14 @@ Each batch supports up to 64 items and 8 stages. Concurrency defaults to 3 and c
 </div>
 
 > [!IMPORTANT]
-> **Plugin v2.0.0 does not support DSH 0.2.x.** It requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 22 or later. If you’re staying on DSH `0.2.2-rc.5`, keep plugin v1.2.3.
+> **Plugin v2.0.1 does not support DSH 0.2.x.** It requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 22 or later. If you’re staying on DSH `0.2.2-rc.5`, keep plugin v1.2.3.
 
 <details>
 <summary>View plugin and DSH version compatibility</summary>
 
 | Plugin | DSH range |
 | --- | --- |
-| v2.0.0 | `>=0.3.0-rc.1 <0.4.0-0` |
+| v2.0.0–v2.0.1 | `>=0.3.0-rc.1 <0.4.0-0` |
 | v1.2.1–v1.2.3 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `>=0.3.0-0 <0.4.0-0` |
 | v1.1.5–v1.2.0 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `0.3.0-alpha.1` |
 | v1.0.0–v1.1.4 | `>=0.2.2-rc.2 <0.2.3-0` |

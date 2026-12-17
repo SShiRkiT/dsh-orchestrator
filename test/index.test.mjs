@@ -1213,6 +1213,74 @@ test('the enable switch flips the surface and rules in the open session through 
   assert.equal(main.guards[0]({ name: 'delegate' }), undefined)
 })
 
+test('CUA: only the live program on this root lends its permission to its private binding', async () => {
+  const main = fakeAgent()
+  const other = fakeAgent({ id: 'other' })
+  const { created, ctx, handlers, state } = start({
+    allowed: ['cua_run_code'], catalogNames: ['cua', 'cua_run_code', 'bash'],
+  })
+  for (const { agent } of [main, other]) created({ agent, source: 'create' })
+  const execute = handlers.get('tools/execute')
+  const guard = main.guards[0]
+  const token = Symbol('dsh.tool.execution')
+  const program = { agent: main.agent, name: 'cua_run_code', token }
+  const nested = { agent: main.agent, name: 'cua', parent: { token } }
+  const denied = /not available to the main agent/
+
+  assert.deepEqual(namesOf(ctx.tools.getAll(main.agent)), ['cua_run_code'])
+  assert.equal(guard(program), undefined)
+  assert.match(guard(nested), denied)
+  const result = await execute(program, async () => {
+    await Promise.resolve()
+    assert.equal(guard(nested), undefined)
+    assert.match(guard({ ...nested, name: 'bash' }), denied)
+    assert.match(guard({ ...nested, parent: undefined, arguments: { parent: { token } } }), denied)
+    assert.match(guard({ ...nested, parent: { token: Symbol('dsh.tool.execution') } }), denied)
+    assert.match(other.guards[0]({ ...nested, agent: other.agent }), denied)
+    assert.match(guard({ ...nested, agent: other.agent }), denied)
+    state.allowed = []
+    assert.match(guard(program), denied)
+    assert.match(guard(nested), denied, 'revocation takes effect within a running program')
+    state.allowed = ['cua_run_code']
+    return 'host result'
+  })
+  assert.equal(result, 'host result')
+  assert.match(guard(nested), denied)
+  state.enabled = false
+  assert.equal(guard(nested), undefined)
+})
+
+test('CUA: ordinary PTC cannot lend access, concurrent transports clean up independently on error', async () => {
+  const { agent, guards } = fakeAgent()
+  const { created, handlers } = start({ allowed: ['run_code', 'cua_run_code'] })
+  created({ agent, source: 'create' })
+  const execute = handlers.get('tools/execute')
+  const check = (token) => guards[0]({ agent, name: 'cua', parent: { token } })
+  const a = Symbol('dsh.tool.execution')
+  const b = Symbol('dsh.tool.execution')
+  const denied = /not available to the main agent/
+  await execute({ agent, name: 'run_code', token: a }, async () => {
+    assert.match(check(a), denied)
+    await execute({ agent, name: 'cua_run_code', token: b, parent: { token: a } }, async () => {
+      assert.equal(check(b), undefined)
+      assert.match(check(a), denied)
+    })
+  })
+  for (const token of [undefined, 'not-a-host-token']) {
+    await execute({ agent, name: 'cua_run_code', token }, async () => assert.match(check(token), denied))
+  }
+  await execute({ agent, name: 'cua_run_code', token: a }, async () => {
+    await assert.rejects(execute({ agent, name: 'cua_run_code', token: b }, async () => {
+      assert.equal(check(a), undefined)
+      assert.equal(check(b), undefined)
+      throw new Error('host cancelled')
+    }), /host cancelled/)
+    assert.match(check(b), denied)
+    assert.equal(check(a), undefined)
+  })
+  assert.match(check(a), denied)
+})
+
 test('a disposed agent drops its guard, and a later write reinstalls nothing', () => {
   const main = fakeAgent()
   const live = [main.agent]
