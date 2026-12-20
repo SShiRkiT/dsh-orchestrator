@@ -54,6 +54,8 @@ function makeTool({ leases, failStart = false, ...options } = {}) {
     config,
     leases,
     ...options,
+    ...(options.getWorkspaceRoot === undefined && options.resolveWorkingDirectory === undefined
+      ? { getWorkspaceRoot: () => 'C:/repo' } : {}),
   })
   return { tool, started }
 }
@@ -83,6 +85,8 @@ function makeOrchestrator({ leases, gate, ...options } = {}) {
     config,
     leases,
     ...options,
+    ...(options.getWorkspaceRoot === undefined && options.resolveWorkingDirectory === undefined
+      ? { getWorkspaceRoot: () => 'C:/repo' } : {}),
   })
   return { tool, started }
 }
@@ -289,7 +293,7 @@ test('a batch without writeScope is refused and starts no worker', async () => {
   leases.releaseByChild(held.subagentId)
 })
 
-test('2A and live cwd across both tools: resolver outranks getWorkspaceRoot, shared escapes reserve nothing, authorized roots keep lease exclusion', async (t) => {
+test('live cwd wins for both tools; external targets keep lease exclusion', async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-write-scope-2a-integration-'))
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const root = fs.realpathSync.native(base)
@@ -304,7 +308,6 @@ test('2A and live cwd across both tools: resolver outranks getWorkspaceRoot, sha
   const options = {
     getWorkspaceRoot: () => stale,
     resolveWorkingDirectory: (target) => target?.agent?.session === session ? workspace : undefined,
-    getAllowedExternalCwdRoots: (parent) => { assert.equal(parent.id, 'main-1'); return [external] },
   }
   const delegate = makeTool({ leases, ...options })
   const orchestrator = makeOrchestrator({ leases, ...options })
@@ -317,27 +320,6 @@ test('2A and live cwd across both tools: resolver outranks getWorkspaceRoot, sha
   assert.equal(path.resolve(first.writeScope.scope[0]), path.join(workspace, 'src', 'a.js'))
   assert.equal(leases.size, 1)
 
-  const refusedDelegate = [
-    [task({ isolation: 'shared', cwd: '../unapproved/job', writeScope: ['x.txt'] }), 'cwd-outside-workspace'],
-    [task({ isolation: 'shared', cwd: 'src', writeScope: ['../../unapproved/escape.txt'] }), 'write-scope-outside-workspace'],
-    [task({ isolation: 'shared', writeScope: [path.join(unapproved, 'absolute.txt')], cwd: 'src' }), 'write-scope-outside-workspace'],
-  ]
-  for (const [args, code] of refusedDelegate) {
-    await assert.rejects(() => delegate.tool.execute(args, execFor()), (error) => error?.code === code, code)
-  }
-  assert.equal(delegate.started.length, 1, 'refused delegate calls never start a child')
-  const refusedBatch = [
-    [batchArgs({ isolation: 'shared', cwd: '../unapproved/job', writeScope: ['x.txt'] }), 'cwd-outside-workspace'],
-    [batchArgs({ isolation: 'shared', cwd: 'src', writeScope: ['../../unapproved/escape.txt'] }), 'write-scope-outside-workspace'],
-    [batchArgs({ isolation: 'shared', cwd: 'src', writeScope: [path.join(unapproved, 'absolute.txt')] }), 'write-scope-outside-workspace'],
-  ]
-  for (const [args, code] of refusedBatch) {
-    await assert.rejects(() => orchestrator.tool.execute(args, execFor()), (error) => error?.code === code, code)
-  }
-  assert.equal(orchestrator.started.length, 0, 'a refused shared batch never reaches the host')
-  assert.equal(leases.size, 1, 'refusals do not disturb the existing delegate lease')
-  assert.equal(leases.list()[0].childId, 'child-1')
-
   // Inside the live workspace the shared batch is authorized, then meets the existing lease.
   await assert.rejects(
     () => orchestrator.tool.execute(batchArgs({ isolation: 'shared', cwd: 'src', writeScope: ['a.js'] }), execFor()),
@@ -346,7 +328,6 @@ test('2A and live cwd across both tools: resolver outranks getWorkspaceRoot, sha
   assert.equal(orchestrator.started.length, 0)
   assert.equal(leases.size, 1)
 
-  // An explicitly configured external root is allowed for the same shared batch path.
   const batchResult = await orchestrator.tool.execute(
     batchArgs({ isolation: 'shared', cwd: path.join(external, 'job'), writeScope: ['result.txt'] }), execFor(),
   )
@@ -358,13 +339,11 @@ test('2A and live cwd across both tools: resolver outranks getWorkspaceRoot, sha
   assert.equal(prompt.includes(stale.toLowerCase()), false, 'the stale header never appears in worker scope')
   assert.equal(leases.size, 1, 'the settled external batch released its own lease')
 
-  // The external root is authorized without widening to its sibling directory.
-  await assert.rejects(
-    () => delegate.tool.execute(task({ isolation: 'shared', cwd: path.join(unapproved, 'job'), writeScope: ['x.txt'] }), execFor()),
-    (error) => error?.code === WRITE_SCOPE_TOOL_CODES.cwdOutsideWorkspace,
-  )
-  assert.equal(delegate.started.length, 1)
-  assert.equal(leases.size, 1)
+  const sibling = { isolation: 'shared', cwd: path.join(unapproved, 'job'), writeScope: ['x.txt'] }
+  const second = await delegate.tool.execute(task(sibling), execFor())
+  assert.equal(leases.size, 2)
+  await assert.rejects(() => orchestrator.tool.execute(batchArgs(sibling), execFor()), isConflict)
+  leases.releaseByChild(second.subagentId)
   leases.releaseByChild(first.subagentId)
   assert.equal(leases.size, 0)
 })

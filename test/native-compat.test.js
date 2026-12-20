@@ -113,12 +113,12 @@ test('关闭调度后，根代理禁用四个调度与治理工具，子代理�
 
 test('调度规则说明写租约、默认独立树和显式评审，并按白名单提示管理工具', () => {
   const rule = mainAgentRule(surface.DEFAULT_ALLOWED_TOOLS)
-  assert.match(rule, /写任务默认在独立 Git Worktree 中执行，Worktree 不自动合回/)
+  assert.match(rule, /Git 写任务默认独立 Worktree.*不自动合回/)
   assert.match(rule, /须用 worktree_manage 评审后显式合回或丢弃/)
   assert.match(rule, /无关任务直接新建/)
   assert.doesNotMatch(rule, /allowNewReason/)
   const strict = mainAgentRule(surface.DEFAULT_ALLOWED_TOOLS, { childReusePolicy: 'strict' })
-  assert.match(strict, /确需新建时用 allowNewReason/)
+  assert.match(strict, /优先 send_message 复用闲置子代理.*例外新建须填 allowNewReason/)
   assert.match(rule, /写任务每轮重取租约，冲突或锁树时停止，结束后释放租约/)
   assert.match(mainAgentRule([]), /须评审后显式合回或丢弃/)
   assert.doesNotMatch(mainAgentRule([]), /worktree_manage/, '不要求调用白名单之外的工具')

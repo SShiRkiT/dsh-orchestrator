@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { PEER_CONSULT_SOURCE_KIND } from '../lib/read-index.js'
-import { SESSION_TOOLS_DOMAIN, SESSION_TOOLS_NAMESPACE } from '../lib/session-tools.js'
+import { SESSION_TOOLS_DOMAIN, SESSION_TOOLS_NAMESPACE, SESSION_TOOLS_TABLE } from '../lib/session-tools.js'
 import { encodeRecordKey } from '../lib/state-store.js'
 import { NATIVE_TEAM_TOOLS } from '../lib/tool-surface.js'
 
@@ -223,8 +223,8 @@ test('phase 1: installed gate and definitions follow native Team catalog and liv
     assert.ok(!h.definitions().includes(name))
     assert.match(h.check(name), /ADR-0004 默认禁用/)
   }
-  assert.match(h.ctx.tools.getAll(h.parent).find(({ name }) => name === 'delegate').description,
-    /team_task_\* 仅用于共享任务板/)
+  assert.doesNotMatch(h.ctx.tools.getAll(h.parent).find(({ name }) => name === 'delegate').description,
+    /team_task_create|任务板/, 'the catalog alone does not enable Team mode')
   h.config.allowAgentTeam = false
   assert.ok(available.every((name) => !h.definitions().includes(name)))
   assert.match(h.check(available[0]), /allowAgentTeam: false/)
@@ -238,7 +238,21 @@ test('phase 1: installed gate and definitions follow native Team catalog and liv
 
 function sessionStorage(rows = new Map()) {
   const domains = new Set()
+  const documents = new Map()
   let remote
+  function documentFor(spec) {
+    let document = documents.get(spec.name)
+    if (!document) {
+      document = {
+        tables: new Map(Object.keys(spec.tables).map((name) => [name,
+          spec.name === SESSION_TOOLS_DOMAIN && name === SESSION_TOOLS_TABLE ? rows : new Map(),
+        ])),
+        global: structuredClone(spec.global?.initial),
+      }
+      documents.set(spec.name, document)
+    }
+    return document
+  }
   const host = {
     provide(name, service) {
       assert.equal(name, SESSION_TOOLS_NAMESPACE)
@@ -250,25 +264,35 @@ function sessionStorage(rows = new Map()) {
     storageDomain: {
       async open(spec) {
         domains.add(spec.name)
-        const tables = new Map(Object.keys(spec.tables).map((name) => [name,
-          spec.name === SESSION_TOOLS_DOMAIN ? rows : new Map(),
-        ]))
-        let global = spec.global?.initial
+        const document = documentFor(spec)
+        let closed = false
+        const checkOpen = () => assert.equal(closed, false, '不能在旧代 close 后继续读写')
+        const table = (name) => {
+          checkOpen()
+          const stored = document.tables.get(name)
+          if (!stored) throw new Error('domain declares no table: ' + name)
+          return {
+            get: (key) => { checkOpen(); return stored.get(key) },
+            entries: () => { checkOpen(); return stored.entries() },
+            keys: () => { checkOpen(); return stored.keys() },
+            get size() { checkOpen(); return stored.size },
+            async put(key, value) { checkOpen(); stored.set(key, value) },
+            async delete(key) { checkOpen(); return stored.delete(key) },
+            async deleteMany(keys) {
+              checkOpen()
+              let removed = 0
+              for (const key of new Set(keys)) if (stored.delete(key)) removed += 1
+              return removed
+            },
+          }
+        }
         return {
-          table(name) {
-            const stored = tables.get(name)
-            return {
-              entries: () => stored.entries(),
-              async put(key, value) { stored.set(key, value) },
-              async delete(key) { return stored.delete(key) },
-              async deleteMany(keys) { for (const key of keys) stored.delete(key) },
-            }
-          },
-          global: {
-            get: () => global,
-            async set(value) { global = value },
-          },
-          async close() {},
+          table,
+          ...(spec.layout === 'single' ? { global: {
+            get: () => { checkOpen(); return structuredClone(document.global) },
+            async set(value) { checkOpen(); document.global = structuredClone(value) },
+          } } : {}),
+          async close() { checkOpen(); closed = true },
         }
       },
     },
@@ -562,7 +586,7 @@ test('ADR-0009: scenario prompts isolate session overrides and immediately inher
   assert.equal(storage.rows.size, 0)
 })
 
-test('read-only dispatch is opt-in for the model schema, execution and guidance', async (t) => {
+test('read-only dispatch is declared by default and hidden again only when explicitly disabled', async (t) => {
   const h = harness(t)
   const declarations = () => h.ctx.tools.getAll(h.parent)
     .filter(({ name }) => name === 'delegate' || name === 'orchestrate')
@@ -572,17 +596,24 @@ test('read-only dispatch is opt-in for the model schema, execution and guidance'
     for (const { name, parameters, description } of definitions) {
       assert.equal(Object.hasOwn(parameters.properties ?? parameters, 'readOnly'), enabled, name)
       if (name === 'delegate') {
-        const sharedGuidance = /只读调研.*isolation: "shared".*不得修改文件/
-        if (enabled) assert.doesNotMatch(description, sharedGuidance)
-        else assert.match(description, sharedGuidance)
+        const oldSharedAdvice = /isolation: "shared"/
+        assert.doesNotMatch(description, oldSharedAdvice)
+        if (enabled) assert.match(description, /只读任务须显式传 readOnly: true.*不要用 shared 或空写域代替只读声明/)
+        else assert.match(description, /开启.*readOnlyEnabled.*后重试.*不要用 shared 或空写域代替只读声明/)
       } else {
-        assert.match(description, /主代理规则同 delegate/)
+        assert.doesNotMatch(description, /主代理规则同 delegate|readOnlyEnabled|主代理仅规划/)
       }
     }
   }
+  // Unconfigured means the B1 default: both tools expose readOnly and accept it.
+  assertSchema(true)
+  // Explicitly closing the switch restores the legacy hidden schema, guidance and refusal.
+  h.config.readOnlyEnabled = false
   assertSchema(false)
   for (const invoke of [h.delegate, h.batch]) {
-    await assert.rejects(invoke({ readOnly: true }), /readOnly 参数当前未启用.*isolation: "shared"/)
+    await assert.rejects(invoke({ readOnly: true }), (error) => error?.code === 'write-scope-invalid' &&
+      /readOnly 参数当前未启用.*开启「启用只读参数」（readOnlyEnabled）/.test(error.message) &&
+      !/isolation:\s*"shared"/.test(error.message))
   }
   assert.equal(h.starts.length, 0)
 

@@ -105,7 +105,7 @@ The main agent can send a correction or stop the task. Reading and summarizing l
 
 In a shared directory or a project without Git, subagents declare the paths they plan to change in `writeScope`. If two requests overlap, the plugin rejects the second request before the task starts.
 
-The main agent can extend a running task’s write scope without restarting it. The plugin checks path permissions and conflicts again. These checks coordinate declared paths. They do not provide a filesystem sandbox.
+The main agent can extend a running task’s write scope. The plugin checks lease conflicts. DSH controls file access and sandbox approval.
 
 ### Git worktree isolation and reuse
 
@@ -138,7 +138,7 @@ If host storage is unavailable, records live only in memory. **A full restart do
 
 ### Batch pipelines
 
-When many items need the same checks, edits and reviews, `orchestrate` can assign a different model and output format to each stage. Items progress independently. In isolation mode, each item keeps its own worktree across stages.
+When many items need the same checks, edits and reviews, `orchestrate` can assign a different model and output format to each stage. Items progress independently. In isolation mode, each item keeps its own worktree across stages; after the whole batch ends, eligible successful stages can also be reused under controls. See [Batch options and result pickup](docs/tools.md#batch-pipelines).
 
 ```mermaid
 flowchart LR
@@ -157,14 +157,14 @@ Each batch supports up to 64 items and 8 stages. Concurrency defaults to 3 and c
 </div>
 
 > [!IMPORTANT]
-> **Plugin v2.0.1 does not support DSH 0.2.x.** It requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 22 or later. If you’re staying on DSH `0.2.2-rc.5`, keep plugin v1.2.3.
+> **Plugin v2.0.2 does not support DSH 0.2.x.** It requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 22 or later. If you’re staying on DSH `0.2.2-rc.5`, keep plugin v1.2.3.
 
 <details>
 <summary>View plugin and DSH version compatibility</summary>
 
 | Plugin | DSH range |
 | --- | --- |
-| v2.0.0–v2.0.1 | `>=0.3.0-rc.1 <0.4.0-0` |
+| v2.0.0–v2.0.2 | `>=0.3.0-rc.1 <0.4.0-0` |
 | v1.2.1–v1.2.3 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `>=0.3.0-0 <0.4.0-0` |
 | v1.1.5–v1.2.0 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `0.3.0-alpha.1` |
 | v1.0.0–v1.1.4 | `>=0.2.2-rc.2 <0.2.3-0` |

@@ -329,6 +329,7 @@ test('context inheritance reaches only delegate descriptions for the current liv
   let enabled = true
   const dispose = installToolSurface({
     tools,
+    inlineRootRules: false,
     allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
     enabled: () => enabled,
     readOnlyEnabled: () => true,
@@ -380,6 +381,7 @@ test('delegate description options default to false and do not coerce truthy val
     const { tools } = registryTools({ names: [DELEGATE_TOOL] })
     const dispose = installToolSurface({
       tools,
+      inlineRootRules: false,
       allowed: [DELEGATE_TOOL],
       ...(value !== undefined && { delegateInheritContextEnabled: () => value }),
       describeDelegate(allowed, options) {
@@ -409,18 +411,18 @@ test('orchestrate-only descriptions never read or receive the delegate inheritan
   dispose()
 })
 
-test('O6: resolveCapacity projects the live capacity hint into delegate and orchestrate descriptions', () => {
-  const { tools } = registryTools({ names: [DELEGATE_TOOL, ORCHESTRATE_TOOL] })
+test('M13-59: tool descriptions never read or render live subagent capacity', () => {
+  const { tools, entries } = registryTools({ names: [DELEGATE_TOOL, ORCHESTRATE_TOOL] })
   const scope = { id: 'capacity-root', options: {}, session: { header: {} } }
-  const reading = { running: 1, limit: 4, available: 3 }
   const seen = { delegate: [], orchestrate: [], read: [] }
   const dispose = installToolSurface({
     tools,
     allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
     readOnlyEnabled: () => true,
+    // The old option is deliberately obsolete: passing it must no longer project a reading.
     resolveCapacity(subject) {
       seen.read.push(subject)
-      return reading
+      return { running: 1, limit: 4, available: 3 }
     },
     describeDelegate(allowed, options) {
       seen.delegate.push(options)
@@ -428,79 +430,125 @@ test('O6: resolveCapacity projects the live capacity hint into delegate and orch
     },
     describeOrchestrate(allowed, options) {
       seen.orchestrate.push(options)
-      return `orchestrate ${formatSubagentCapacityHint(options.capacity)}legacy body`
+      return `orchestrate ${mainAgentRule(allowed, options)}legacy body`
     },
   })
   const [delegate, orchestrate] = tools.registrations.getAll(scope)
-  assert.match(delegate.description, /当前子代理并发容量 1\/4（剩余 3），勿超额派发。/)
-  assert.match(orchestrate.description, /^orchestrate 当前子代理并发容量 1\/4（剩余 3），勿超额派发。legacy body$/)
-  assert.deepEqual(seen.delegate[0].capacity, reading)
-  assert.deepEqual(seen.orchestrate[0].capacity, reading)
-  assert.deepEqual(seen.read, [scope])
-  assert.equal(tools.registered(DELEGATE_TOOL, scope)?.description, undefined, 'registered keeps the raw host definition')
+  assert.equal(delegate.name, DELEGATE_TOOL)
+  assert.equal(orchestrate.name, ORCHESTRATE_TOOL)
+  assert.equal(Object.hasOwn(seen.delegate[0], 'capacity'), false)
+  assert.equal(Object.hasOwn(seen.orchestrate[0], 'capacity'), false)
+  assert.deepEqual(seen.delegate[0], { enabled: true, readOnlyEnabled: true, delegateInheritContextEnabled: false })
+  assert.deepEqual(seen.orchestrate[0], { enabled: true, readOnlyEnabled: true })
+  assert.match(delegate.description, /^主代理仅规划/)
+  assert.match(orchestrate.description, /^orchestrate 主代理仅规划/)
+  for (const tool of [delegate, orchestrate]) assert.doesNotMatch(tool.description, /子代理并发|并发上限/)
+  assert.deepEqual(seen.read, [], 'projecting a declaration never polls the live capacity')
+  assert.equal(tools.registered(DELEGATE_TOOL, scope), entries.get(DELEGATE_TOOL), 'registered keeps the raw host definition')
   assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), delegate, 'get shares the projected declaration')
   dispose()
 })
 
-test('O6: orchestrate-only projections render capacity in the prepended main-agent rule', () => {
+test('M13-59: an orchestrate-only projection does not consult or render live capacity', () => {
   const { tools } = registryTools({ names: [ORCHESTRATE_TOOL] })
   const scope = { id: 'orchestrate-only', options: {}, session: { header: {} } }
+  let reads = 0
   const dispose = installToolSurface({
     tools,
     allowed: [ORCHESTRATE_TOOL],
-    resolveCapacity: () => ({ running: 1, limit: 4, available: 3 }),
-    describeOrchestrate: () => 'orchestrate body',
+    resolveCapacity: () => {
+      reads += 1
+      return { running: 1, limit: 4, available: 3 }
+    },
+    describeOrchestrate(allowed, options) {
+      assert.equal(Object.hasOwn(options, 'capacity'), false)
+      return 'orchestrate body'
+    },
   })
   const [orchestrate] = tools.registrations.getAll(scope)
-  assert.match(orchestrate.description, /当前子代理并发容量 1\/4（剩余 3），勿超额派发。/)
+  assert.match(orchestrate.description, /^主代理仅规划/)
+  assert.doesNotMatch(orchestrate.description, /子代理并发|并发上限/)
   assert.match(orchestrate.description, /orchestrate body$/)
+  assert.equal(reads, 0)
+  assert.equal(tools.registrations.get(ORCHESTRATE_TOOL, scope), orchestrate)
   dispose()
 })
 
-test('O6: capacity-sensitive descriptions invalidate projections only when the reading changes', () => {
-  const { tools, entries } = registryTools({ names: [DELEGATE_TOOL, ORCHESTRATE_TOOL] })
+test('M13-59: only root capacity changes leave strict native and PTC references intact', () => {
+  const { tools, entries } = registryTools({ names: [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'read', 'run_code'] })
   const scope = { id: 'capacity-cache', options: {}, session: { header: {} } }
-  let running = 1
+  let reading = { running: 1, limit: 4, available: 3 }
+  let reads = 0
   const dispose = installToolSurface({
     tools,
-    allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
-    resolveCapacity: () => ({ running, limit: 4, available: 4 - running }),
-    describeDelegate: (allowed, options) => `delegate ${formatSubagentCapacityHint(options.capacity)}`,
-    describeOrchestrate: (allowed, options) => `orchestrate ${formatSubagentCapacityHint(options.capacity)}`,
+    allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'read', 'run_code'],
+    resolveCapacity() {
+      reads += 1
+      if (reading === 'throw') throw new Error('capacity read failed')
+      return reading
+    },
+    describeDelegate: (allowed, options) => mainAgentRule(allowed, options),
+    describeOrchestrate: (allowed, options) => `orchestrate ${mainAgentRule(allowed, options)}body`,
   })
-  const first = tools.registrations.getAll(scope)
-  const firstDelegate = first.find(({ name }) => name === DELEGATE_TOOL)
-  const firstOrchestrate = first.find(({ name }) => name === ORCHESTRATE_TOOL)
-  assert.match(firstDelegate.description, /delegate 当前子代理并发容量 1\/4（剩余 3），勿超额派发。/)
-  assert.match(firstOrchestrate.description, /orchestrate 当前子代理并发容量 1\/4（剩余 3），勿超额派发。/)
-
-  const steady = tools.registrations.getAll(scope)
-  assert.equal(steady.find(({ name }) => name === DELEGATE_TOOL), firstDelegate, 'unchanged delegate keeps its reference')
-  assert.equal(steady.find(({ name }) => name === ORCHESTRATE_TOOL), firstOrchestrate, 'unchanged orchestrate keeps its reference')
-  assert.equal(tools.registered(DELEGATE_TOOL, scope), entries.get(DELEGATE_TOOL), 'registered stays the raw identity')
-  assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), firstDelegate)
-
-  running = 2
-  const changed = tools.registrations.getAll(scope)
-  const changedDelegate = changed.find(({ name }) => name === DELEGATE_TOOL)
-  const changedOrchestrate = changed.find(({ name }) => name === ORCHESTRATE_TOOL)
-  assert.notEqual(changedDelegate, firstDelegate, 'a changed description rotates the delegate projection')
-  assert.notEqual(changedOrchestrate, firstOrchestrate, 'a changed description rotates the orchestrate projection')
-  assert.match(changedDelegate.description, /delegate 当前子代理并发容量 2\/4（剩余 2），勿超额派发。/)
-  assert.match(changedOrchestrate.description, /orchestrate 当前子代理并发容量 2\/4（剩余 2），勿超额派发。/)
-  assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), changedDelegate, 'get shares the refreshed projection')
-
-  const steadyAgain = tools.registrations.getAll(scope)
-  assert.equal(steadyAgain.find(({ name }) => name === DELEGATE_TOOL), changedDelegate)
-  assert.equal(steadyAgain.find(({ name }) => name === ORCHESTRATE_TOOL), changedOrchestrate)
+  // Capture the declarations first in one step. The two checks below are deliberately
+  // stricter than a name lookup: `includes` models native ToolStep.declares by reference,
+  // and the Map models PTC's stepBindings.get(name) === current check.
+  const declarations = tools.registrations.getAll(scope)
+  const bindings = new Map(declarations.map((definition) => [definition.name, definition]))
+  const delegate = declarations.find(({ name }) => name === DELEGATE_TOOL)
+  const orchestrate = declarations.find(({ name }) => name === ORCHESTRATE_TOOL)
+  const assertReferences = (label) => {
+    const fresh = tools.registrations.getAll(scope)
+    assert.deepEqual(namesOf(fresh), declarations.map(({ name }) => name), label + ': the tool table does not change')
+    for (const declared of declarations) {
+      const fromGet = tools.registrations.get(declared.name, scope)
+      const fromGetAll = fresh.find(({ name }) => name === declared.name)
+      assert.equal(fromGet, declared, `${label}: get(${declared.name}) kept the declared reference`)
+      assert.equal(fromGetAll, declared, `${label}: getAll kept the declared reference`)
+      assert.equal(declarations.includes(fromGet), true, `${label}: native ToolStep.declares accepts get(${declared.name})`)
+      assert.equal(declarations.includes(fromGetAll), true, `${label}: native ToolStep.declares accepts getAll(${declared.name})`)
+      assert.equal(bindings.get(declared.name) === fromGet, true, `${label}: PTC binding matches get(${declared.name})`)
+      assert.equal(bindings.get(declared.name) === fromGetAll, true, `${label}: PTC binding matches getAll(${declared.name})`)
+    }
+  }
+  assertReferences('initial')
+  const transitions = [
+    ['running increases', { running: 2, limit: 4, available: 2 }],
+    ['running decreases', { running: 0, limit: 4, available: 4 }],
+    ['over budget', { running: 5, limit: 4 }],
+    ['limit increases', { running: 2, limit: 6, available: 4 }],
+    ['limit decreases', { running: 2, limit: 3, available: 1 }],
+    ['running unknown', { running: null, limit: 3 }],
+    ['limit only', { limit: 5 }],
+    ['missing reading', null],
+    ['undefined reading', undefined],
+    ['empty reading', {}],
+    ['zero limit', { running: 0, limit: 0 }],
+    ['negative running', { running: -1, limit: 4 }],
+    ['non-numeric running', { running: '1', limit: 4 }],
+    ['non-object reading', 'unavailable'],
+    ['array reading', []],
+    ['throwing read', 'throw'],
+  ]
+  for (const [label, next] of transitions) {
+    reading = next
+    const readsBefore = reads
+    assertReferences(label)
+    assert.equal(reads, readsBefore, label + ': declaration lookups never read capacity')
+  }
+  assert.equal(reads, 0, 'an obsolete resolver is never called')
+  assert.doesNotMatch(delegate.description, /子代理并发|并发上限/)
+  assert.doesNotMatch(orchestrate.description, /子代理并发|并发上限/)
   assert.equal(entries.get(DELEGATE_TOOL).description, undefined, 'the registered host definition stays untouched')
+  assert.equal(entries.get(ORCHESTRATE_TOOL).description, undefined, 'the registered host definition stays untouched')
   dispose()
 })
 
-test('O6: absent, nullish, invalid or throwing capacity reads keep legacy projections and filtering', () => {
+test('M13-59: missing, invalid or throwing legacy capacity hooks cannot affect static projections', () => {
   const scope = { id: 'capacity-fallback', options: {}, session: { header: {} } }
   const cases = [
     ['omitted', undefined],
+    ['valid but obsolete', () => ({ running: 1, limit: 4, available: 3 })],
     ['null', () => null],
     ['undefined', () => undefined],
     ['non-object', () => 'unavailable'],
@@ -510,11 +558,14 @@ test('O6: absent, nullish, invalid or throwing capacity reads keep legacy projec
   for (const [label, resolveCapacity] of cases) {
     const { tools } = registryTools({ names: [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'edit'] })
     const seen = {}
+    let reads = 0
     const dispose = installToolSurface({
       tools,
       allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'edit'],
       readOnlyEnabled: () => true,
-      ...(resolveCapacity !== undefined && { resolveCapacity }),
+      ...(resolveCapacity !== undefined && {
+        resolveCapacity(subject) { reads += 1; return resolveCapacity(subject) },
+      }),
       describeDelegate(allowed, options) {
         seen.delegate = options
         return mainAgentRule(allowed, options)
@@ -532,13 +583,95 @@ test('O6: absent, nullish, invalid or throwing capacity reads keep legacy projec
     assert.equal(Object.hasOwn(seen.orchestrate, 'capacity'), false, label + ' orchestrate options')
     assert.deepEqual(seen.delegate, { enabled: true, readOnlyEnabled: true, delegateInheritContextEnabled: false }, label)
     assert.deepEqual(seen.orchestrate, { enabled: true, readOnlyEnabled: true }, label)
-    assert.doesNotMatch(delegate.description, /子代理并发/, label)
+    assert.doesNotMatch(delegate.description, /子代理并发|并发上限/, label)
     assert.equal(orchestrate.description, 'orchestrate legacy body', label)
     assert.equal(tools.registered(DELEGATE_TOOL, scope)?.name, DELEGATE_TOOL, label + ' registered remains readable')
     assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), delegate, label + ' get keeps projection identity')
-    assert.deepEqual(namesOf(list), [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'edit'], label + ' filtering survives')
+    assert.equal(reads, 0, label + ': the legacy hook is never invoked')
     dispose()
   }
+})
+
+test('M13-59: real re-registration and permission changes still invalidate strict references', () => {
+  const rawDelegate = { name: DELEGATE_TOOL, parameters: { properties: { readOnly: {}, prompt: {} } } }
+  const rawOrchestrate = { name: ORCHESTRATE_TOOL, parameters: { properties: { readOnly: {}, items: {} } } }
+  const { tools, entries } = registryTools({
+    names: [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'read'],
+    raw: { [DELEGATE_TOOL]: rawDelegate, [ORCHESTRATE_TOOL]: rawOrchestrate },
+  })
+  const scope = { id: 'strict-negative-control', options: {}, session: { header: {} } }
+  let readOnly = false
+  let allowed = [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'read']
+  const dispose = installToolSurface({
+    tools,
+    allowed: () => allowed,
+    readOnlyEnabled: () => readOnly,
+    describeDelegate: (list, options) => mainAgentRule(list, options),
+    // Match real orchestrate/rule composition: the tool-surface prepends mainAgentRule only
+    // when the descriptor omits the main-agent rule and delegate is not visible.
+    describeOrchestrate: () => 'orchestrate static body',
+  })
+  const capture = () => {
+    const declared = tools.registrations.getAll(scope)
+    return {
+      declared,
+      bindings: new Map(declared.map((definition) => [definition.name, definition])),
+      delegate: declared.find(({ name }) => name === DELEGATE_TOOL),
+      orchestrate: declared.find(({ name }) => name === ORCHESTRATE_TOOL),
+    }
+  }
+  const check = (step, label) => {
+    for (const previous of step.declared) {
+      const listed = tools.registrations.getAll(scope).find(({ name }) => name === previous.name)
+      const got = tools.registrations.get(previous.name, scope)
+      assert.equal(listed, step.bindings.get(previous.name), label + ': fresh declarations match the new step')
+      assert.equal(got, listed, label + ': get matches fresh getAll')
+      assert.equal(step.declared.includes(got), true, label + ': ToolStep.declares accepts get')
+      assert.equal(step.bindings.get(previous.name) === got, true, label + ': PTC binding matches current')
+    }
+  }
+  const first = capture()
+  assert.deepEqual(first.declared.map(({ name }) => name), allowed)
+  assert.equal(first.orchestrate.description, 'orchestrate static body')
+  check(first, 'initial')
+  readOnly = true
+  const restricted = capture()
+  assert.notEqual(restricted.delegate, first.delegate, 'the read-only permission rotates delegate')
+  assert.notEqual(restricted.orchestrate, first.orchestrate, 'the read-only permission rotates orchestrate')
+  assert.equal(restricted.delegate.parameters.properties.readOnly !== undefined, true)
+  assert.equal(restricted.orchestrate.parameters.properties.readOnly !== undefined, true)
+  assert.equal(first.declared.includes(tools.registrations.get(DELEGATE_TOOL, scope)), false)
+  assert.equal(first.bindings.get(DELEGATE_TOOL) === restricted.delegate, false)
+  assert.equal(restricted.declared.includes(first.orchestrate), false)
+  assert.equal(restricted.bindings.get(ORCHESTRATE_TOOL) === first.orchestrate, false)
+  check(restricted, 'read-only change')
+  entries.set(DELEGATE_TOOL, { ...entries.get(DELEGATE_TOOL), marker: 're-registered' })
+  const replaced = capture()
+  assert.notEqual(replaced.delegate, restricted.delegate, 'real re-registration rotates delegate')
+  assert.equal(replaced.delegate.marker, 're-registered')
+  assert.equal(replaced.orchestrate, restricted.orchestrate, 'unrelated tools keep their projection')
+  assert.equal(restricted.declared.includes(tools.registrations.get(DELEGATE_TOOL, scope)), false)
+  assert.equal(restricted.bindings.get(DELEGATE_TOOL) === replaced.delegate, false)
+  assert.equal(replaced.declared.includes(restricted.delegate), false)
+  assert.equal(tools.registered(DELEGATE_TOOL, scope), entries.get(DELEGATE_TOOL))
+  check(replaced, 're-registration')
+  allowed = [ORCHESTRATE_TOOL, 'read']
+  const orchestrateOnly = capture()
+  assert.deepEqual(orchestrateOnly.declared.map(({ name }) => name), allowed)
+  assert.equal(tools.registrations.get(DELEGATE_TOOL, scope), undefined)
+  assert.equal(tools.registered(DELEGATE_TOOL, scope), undefined)
+  // With delegate no longer visible, orchestrate gains the static root rule prefix.
+  assert.notEqual(orchestrateOnly.orchestrate, replaced.orchestrate)
+  assert.match(orchestrateOnly.orchestrate.description, /^主代理仅规划/)
+  check(orchestrateOnly, 'delegate removed from whitelist')
+  allowed = [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'read']
+  const restored = capture()
+  // A transient visibility change does not drop the definition's projection cache.
+  assert.equal(restored.delegate, replaced.delegate)
+  assert.notEqual(restored.orchestrate, orchestrateOnly.orchestrate)
+  assert.deepEqual(namesOf(restored.declared), allowed)
+  check(restored, 'whitelist restored')
+  dispose()
 })
 
 test('dispose restores the original methods and a second install is a no-op', () => {

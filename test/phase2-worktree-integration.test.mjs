@@ -324,7 +324,7 @@ test('phase 2: orchestrate isolates items, reuses each checkout across stages an
   return withHost(async (h) => {
     const result = await h.batch({
       ...claim, items: ['one', 'two'], maxConcurrency: 2,
-      stages: [{ name: 'first', prompt: 'write' }, { name: 'second', prompt: 'read and extend' }],
+      stages: [{ name: 'first', prompt: 'write' }, { name: 'second', prompt: 'read and extend', reuse: false }],
     })
     assert.equal(result.agentsStarted, 4)
     assert.deepEqual(result.errors, [])
@@ -345,11 +345,11 @@ test('phase 2: orchestrate isolates items, reuses each checkout across stages an
     assert.equal(dropped.details.ok, true, lineOf(dropped))
     assertReclaimed(h.cwd, item0)
     for (const key of ['1/1', '1/2']) await assertLocked(h, stages.get(key).id)
-    for (const key of ['2/1', '2/2']) {
-      const decision = await h.preMessage(stages.get(key).id)
-      assert.equal(decision.kind, 'deny')
-      assert.match(decision.reason, /编排阶段不能单独恢复/)
-    }
+    const historical = await h.preMessage(stages.get('2/1').id)
+    assert.equal(historical.kind, 'deny')
+    assert.match(historical.reason, /worktree-binding.*历史阶段/)
+    const current = await h.preMessage(stages.get('2/2').id)
+    assert.notEqual(current?.kind, 'deny', current?.reason)
     assert.equal((await rowOf(h, item1.worktreeId)).state, 'ready_for_review')
     assert.equal(status(h.cwd), '')
   }, { runStage })

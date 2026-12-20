@@ -20,6 +20,7 @@ import {
   mainAgentRule,
   toolGuidanceFor,
 } from '../lib/rules.js'
+import { createDelegateStatusTool } from '../lib/delegate-status.js'
 
 const GUIDED_TOOLS = [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL]
 const INVALID_INTEGERS = [null, undefined, '', '3', true, false, {}, [], NaN, Infinity, -Infinity, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]
@@ -253,11 +254,13 @@ test('mainAgentRule capacity support leaves every existing conditional clause an
   const hint = formatSubagentCapacityHint(capacity)
   assert.equal(hint, '当前子代理并发容量 0/2（剩余 2），勿超额派发。')
 
-  const planning = mainAgentRule(allowed, { capacity })
+  const planning = mainAgentRule(allowed, { capacity, readOnlyEnabled: false })
   assert.ok(planning.startsWith('主代理仅规划，执行工作默认交给子代理。'))
   assert.ok(planning.includes('先用 delegate_status(edit) 更新'))
   assert.ok(planning.includes('须用 worktree_manage 评审后显式合回或丢弃。'))
-  assert.ok(planning.includes('显式传 isolation: "shared"'))
+  assert.match(planning, /只读任务.*开启.*readOnlyEnabled.*勿虚构 writeScope/)
+  assert.match(planning, /不要用 shared 或空写域代替只读声明/)
+  assert.ok(!planning.includes('isolation: "shared"'))
   assert.ok(planning.includes('复用时沿用当前写作用域和只读声明。') === false)
 
   const collaborative = mainAgentRule([DELEGATE_TOOL], {
@@ -295,24 +298,56 @@ test('worktree_manage 指引说明迭代期默认保留原位对齐，最终交�
   assert.equal(rule.includes('deleteAfterMerge'), false, 'the root rule stays concise; the detail lives in tool guidance')
 })
 
-test('delegate_status 指引与派发规则说明运行中可写子代理实时增量扩写域并用 send_message 补充要求', () => {
-  const { text } = toolGuidanceFor(DELEGATE_STATUS_TOOL_NAME)
-  assert.match(text, /保存闲置子代理下一轮的写作用域与只读配置/)
-  assert.match(text, /运行中可写子代理.*实时增量扩展.*writeScope/)
-  assert.match(text, /合并取并集.*不收窄.*租约冲突时拒绝/)
-  assert.match(text, /随后用 send_message 补充新任务要求/)
-  assert.match(text, /运行中不支持切 readOnly/)
-  for (const childReusePolicy of ['adaptive', 'strict', 'independent']) {
-    const rule = dispatchRule({ childReusePolicy })
-    assert.match(rule, /运行中可写子代理可直接用 delegate_status\(action: "edit", childId, writeScope\) 实时增量扩展写作用域/)
-    assert.match(rule, /与原范围合并取并集、不收窄，租约冲突时拒绝/)
-    assert.match(rule, /再用 send_message 补充要求/)
-    assert.doesNotMatch(rule, /delegate_status\(edit\)/, 'existing mainAgentRule conditional regex stays untouched')
+test('static guidance identifies each dispatch tool once without a second parameter manual', () => {
+  for (const name of [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME]) {
+    const { text, retirement } = toolGuidanceFor(name)
+    assert.equal(text.split('。').length, 2)
+    assert.doesNotMatch(text, /writeScope|readOnly|batchId|nextOffset|provider|model|action|结束本回合/)
+    assert.match(retirement, /退役.*勿再调用/)
+    assert.ok(retirement.length <= 35)
   }
-  assert.doesNotMatch(dispatchRule({ delegateStatusAvailable: false }), /delegate_status/)
-  const allowed = ['delegate', DELEGATE_STATUS_TOOL_NAME]
-  const rule = mainAgentRule(allowed)
-  assert.ok(rule.includes('先用 delegate_status(edit) 更新，再用 send_message 唤醒。'))
-  assert.match(rule, /运行中可写子代理可直接用 delegate_status\(action: "edit", childId, writeScope\)/)
-  assert.doesNotMatch(mainAgentRule(['delegate']), /delegate_status/, 'no recommendation when the status tool is not on the live whitelist')
+})
+
+test('dispatch guidance separates independent parallel delegate work from repetitive multi-stage pipelines', () => {
+  const delegate = toolGuidanceFor(DELEGATE_TOOL)
+  const orchestrate = toolGuidanceFor(ORCHESTRATE_TOOL)
+  assert.equal(delegate.text, '独立任务用 delegate；异构任务可同轮多次调用，并行派发。')
+  assert.equal(orchestrate.text, '大量重复性操作用 orchestrate 做多阶段流水线派发。')
+  assert.match(delegate.text, /独立任务用 delegate/)
+  assert.match(delegate.text, /异构任务可同轮多次调用，并行派发/)
+  assert.match(orchestrate.text, /大量重复性操作.*多阶段流水线派发/)
+  assert.doesNotMatch(delegate.text + orchestrate.text, /同构|单项任务|单个任务|禁止|不得/)
+  assert.doesNotMatch(delegate.text, /多阶段流水线|大量重复性操作/)
+  assert.doesNotMatch(orchestrate.text, /独立任务|异构任务|同轮多次|并行/)
+})
+
+test('live expansion, saved results and cancellation live with their action, not in shared policy', () => {
+  const { description, parameters } = createDelegateStatusTool()
+  assert.match(parameters.writeScope.description, /运行中仅可写子代理.*取并集不收窄.*冲突则拒绝.*send_message 补充/)
+  assert.match(parameters.readOnly.description, /仅 edit 闲置时/)
+  assert.match(description, /完成、部分成功或中断通知后先用 result.*勿重做.*缺失且符合门禁/)
+  assert.match(parameters.batchId.description, /result\/cancel 必填/)
+  assert.match(parameters.offset.description, /nextOffset 续读至 null/)
+  assert.match(parameters.action.description, /cancel 停活动 Job，保留成果/)
+  assert.match(parameters.limit.description, /仅 query\/summary/)
+  const rule = mainAgentRule(['delegate', 'orchestrate', 'delegate_status'])
+  assert.match(rule, /先用 delegate_status\(edit\) 更新/)
+  assert.doesNotMatch(rule + dispatchRule(), /取并集|batchId|nextOffset/)
+  const batchOnly = mainAgentRule(['orchestrate'])
+  assert.doesNotMatch(batchOnly, /delegate_status/)
+  assert.match(batchOnly, /通知后先核对已存成果.*勿重做.*前台/)
+})
+
+test('root rule separates lease coordination from host permissions', () => {
+  const cases = [
+    ['default', mainAgentRule(['delegate', 'orchestrate', DELEGATE_STATUS_TOOL_NAME, 'worktree_manage'])],
+    ['readOnlyEnabled=false', mainAgentRule(['delegate', 'orchestrate'], { readOnlyEnabled: false })],
+    ['collaborative-independent', mainAgentRule(['delegate'], { mainAgentCollaborationEnabled: true, readOnlyEnabled: true, childReusePolicy: 'independent' })],
+  ]
+  for (const [label, rule] of cases) {
+    assert.match(rule, /writeScope 协调租约，非 OS ACL/, label)
+    assert.match(rule, /DSH 管理权限与审批/, label)
+    assert.match(rule, /情形路由表.*各 stage 选模/, label)
+    assert.doesNotMatch(rule, /最近 16|30 分钟|仅限点名文件/, label)
+  }
 })

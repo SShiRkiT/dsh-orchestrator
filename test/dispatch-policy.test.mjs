@@ -61,7 +61,7 @@ test('collaboration inherits only default tools and registered aliases, preservi
 test('effective preset override wins over raw inheritance in delegate guidance', () => {
   const tools = registryTools([{ name: 'delegate' }])
   const dispose = installToolSurface({
-    tools, allowed: ['delegate'],
+    tools, allowed: ['delegate'], inlineRootRules: false,
     resolveSessionConfig: () => ({ delegateInheritContextEnabled: true, workerAgentPreset: 'ptc' }),
     delegateInheritContextEnabled: () => false,
     describeDelegate: (_, options) => options.delegateInheritContextEnabled ? 'fork' : 'spawn',
@@ -76,7 +76,7 @@ test('DSH 0.3.0 registrations keep projection identity and refresh dispatch and 
   const tools = registryTools(entries)
   const scope = { id: 'a' }
   const policy = { childReusePolicy: 'strict' }
-  const dispose = installToolSurface({ tools, allowed: names, resolveSessionConfig: () => policy, describeDelegate: mainAgentRule })
+  const dispose = installToolSurface({ tools, allowed: names, resolveSessionConfig: () => policy })
   const initial = tools.registrations.getAll(scope)
   assert.deepEqual(initial.map(({ name }) => name), names)
   for (const [i, entry] of initial.entries()) {
@@ -86,20 +86,26 @@ test('DSH 0.3.0 registrations keep projection identity and refresh dispatch and 
     assert.equal(tools.get(entry.name, scope), entry)
     assert.equal(tools.registered(entry.name, scope), entries[i], 'registered() keeps the raw host definition')
   }
-  assert.match(initial[0].description, /allowNewReason.*整批成功交接/)
+  assert.match(initial[0].description, /allowNewReason.*全部成功交接.*勿轮询/)
   assert.match(initial[0].description, /闲置超时归档后不再复用/)
-  assert.match(initial[2].description, /勿轮询.*不算交接/)
+  assert.match(initial[2].description, /不算交接/)
   policy.childReusePolicy = 'adaptive'
   policy.mainAgentCollaborationEnabled = true
-  for (const item of tools.registrations.getAll(scope).slice(0, 2)) {
-    assert.match(item.description, /无关任务直接新建.*避免重复执行/)
-    assert.match(item.description, /路由或预设不同.*闲置超时归档后不再复用/)
-    assert.match(item.description, /没有独立工作时结束本回合，等待完成通知/)
-    assert.doesNotMatch(item.description, /allowNewReason|立即结束/)
-  }
+  const adaptive = tools.registrations.getAll(scope)
+  assert.notEqual(adaptive[0], initial[0])
+  assert.equal(adaptive[1], initial[1])
+  assert.equal(adaptive[2], initial[2])
+  assert.match(adaptive[0].description, /无关任务直接新建.*避免重复执行/)
+  assert.match(adaptive[0].description, /可主动换模，切换预设时新建.*闲置超时归档后不再复用/)
+  assert.match(adaptive[0].description, /没有独立工作时结束本回合，等待完成通知/)
+  assert.doesNotMatch(adaptive[0].description, /allowNewReason|立即结束/)
   policy.childReusePolicy = 'independent'
   const independent = tools.registrations.getAll(scope)
-  for (const item of independent) assert.match(item.description, /独立模式.*已结算/)
+  assert.match(independent[0].description, /独立模式.*已结算/)
+  assert.equal(independent[1], initial[1])
+  assert.notEqual(independent[2], adaptive[2])
+  assert.match(independent[2].description, /独立模式禁止编辑闲置/)
+  for (const entry of independent.slice(1)) assert.doesNotMatch(entry.description, /勿轮询|主代理/)
   for (const entry of independent) assert.equal(tools.registrations.get(entry.name, scope), entry)
   assert.equal(tools.registered('delegate', scope), entries[0], 'policy changes never leak into the raw lookup')
   dispose()

@@ -31,12 +31,13 @@ The tool list updates on the next model request. Permissions are checked again a
 | `childIdleTimeoutMinutes` | `5` | Archive after 0–525600 idle minutes. `0` stops new automatic archiving. |
 | `worktreeIsolationEnabled` | `true` | Use separate worktrees for Git writes in automatic mode. |
 | `deleteWorktreeAfterMerge` | `false` | Keep the directory and branch after merging. An explicit `deleteAfterMerge` takes priority. |
-| `allowedExternalCwdRoots` | `[]` | Absolute paths to authorized roots outside the workspace. |
-| `readOnlyEnabled` | `false` | Expose `readOnly` on dispatch tools. This is not a filesystem sandbox. |
+| `readOnlyEnabled` | `true` | Expose `readOnly` on dispatch tools by default; setting it to `false` (globally or per session) hides and rejects the parameter. It provides a plugin governance declaration only, not physical read-only protection or an OS ACL. |
 | `delegateInheritContextEnabled` | `false` | Copy completed main-session turns into newly delegated tasks. |
 | `peerReadOnlyConsultEnabled` | `false` | Allow sibling subagents to share an index of file locations and consult one another. |
 
 `strict` prioritizes idle subagents with compatible routes, presets and working environments. `independent` prevents manual reactivation after settlement but still lets you send updates to running tasks. Changing policy or extending the timeout does not restore archived subagents.
+
+The read-only parameter is on by default: `readOnly: true` must be passed explicitly, may omit `writeScope` or pass an empty array, takes no write lease and creates no worktree, but cannot be combined with a nonempty `writeScope` or forced `worktree`. Explicitly setting `readOnlyEnabled` to `false` globally or per session keeps the old hide-and-reject behavior. The main agent is then told to ask you to enable **Enable the read-only parameter**, not to use `shared` or a fake write scope as a substitute. This declaration is only a plugin governance convention, not a physical read-only mount, file attribute or OS ACL. Violating writes can still happen and must be reported by the rules, guards and checks.
 
 History inheritance sends completed turns to the subagent’s model provider and may increase input costs. An independent Agent Preset skips inheritance. If the host lacks `fork`, turn inheritance off and retry. This setting does not affect `send_message` or `orchestrate`.
 
@@ -59,7 +60,7 @@ Each entry requires `scenario`, `provider` and `model`. `scenarioLabel` is displ
 | --- | --- | --- |
 | `autoRetryEnabled` | `true` | Retry transient failures such as stream interruptions and timeouts that DSH did not resolve. |
 | `autoRetryMaxAttempts` | `2` | The panel offers 1–3 retries. Set `0` in configuration to disable plugin retries. |
-| `workerFallbackEnabled` | `false` | Allow switching to models on the bound fallback list. |
+| `workerFallbackEnabled` | `false` | Enable configured recovery routes. The main agent can select a model independently. |
 | `workerFallbackMode` | `manual` | `manual` lets the main agent choose. `auto` switches after a turn ends with an eligible error. |
 | `workerFallbackRoutes` | `[]` | Ordered choices with `provider`, `model` and optional `reasoningEffort`. |
 

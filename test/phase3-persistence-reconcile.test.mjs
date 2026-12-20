@@ -5,6 +5,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { BATCH_RESULTS_DOMAIN } from '../lib/batch-results.js'
 import { encodeRecordKey } from '../lib/state-store.js'
 
 const hostModules = {
@@ -31,7 +32,7 @@ test.after(() => importHook.deregister())
 
 const target = 'result.txt'
 const done = { stopReason: 'completed', output: [{ type: 'text', text: '已完成' }] }
-const plan = { items: [{ id: 1 }], stages: [{ name: '准备', prompt: '准备' }, { name: '校验', prompt: '校验' }] }
+const plan = { items: [{ id: 1 }], stages: [{ name: '准备', prompt: '准备' }, { name: '校验', prompt: '校验', reuse: false }] }
 const defaults = { provider: 'test', model: 'test', writeScope: [target] }
 const drain = () => new Promise((resolve) => setImmediate(resolve))
 
@@ -62,59 +63,103 @@ function repository(t) {
   return cwd
 }
 
+const STATE_DOMAIN = 'dsh_orchestrator_state'
+const STORAGE_CONTRACTS = {
+  [STATE_DOMAIN]: { layout: 'single', tables: ['actions', 'delegates', 'leases', 'worktrees'] },
+  [BATCH_RESULTS_DOMAIN]: { layout: 'per-record', tables: ['batches', 'chunks', 'stages'] },
+}
+const STORAGE_KEY_FIELDS = { delegates: 'childId', actions: 'key' }
+
 function persistentFacility({ beforePut } = {}) {
   const documents = new Map()
   const calls = []
-  let closingGate
-  let active = false
+  const active = new Set()
+  const closingGates = new Map()
+  function ownerOf(name) {
+    const owners = [...documents.entries()].filter(([, document]) => document.tables.has(name))
+    assert.equal(owners.length, 1, '表必须且只能属于一个已打开的存储域：' + name)
+    return owners[0]
+  }
   function rows(name) {
-    const table = documents.values().next().value?.tables[name]
-    return [...(table?.values() ?? [])].map((value) => structuredClone(value))
+    const [, document] = ownerOf(name)
+    return [...document.tables.get(name).values()].map((value) => structuredClone(value))
   }
   return {
     rows, calls,
-    /** Test-only: rewrite one durable row in the current document while the domain is closed. */
+    /** Test-only: rewrite one durable state row while the domain is open. */
     seed(name, row) {
-      const document = documents.values().next().value
-      assert.ok(document?.tables[name], '存储域尚未打开或表不存在：' + name)
-      const keyField = name === 'delegates' ? 'childId' : name === 'actions' ? 'key' : 'id'
-      document.tables[name].set(encodeRecordKey(row[keyField]), structuredClone(row))
+      const [domain, document] = ownerOf(name)
+      assert.equal(domain, STATE_DOMAIN, '只允许改写状态域夹具：' + name)
+      const keyField = STORAGE_KEY_FIELDS[name] ?? 'id'
+      document.tables.get(name).set(encodeRecordKey(row[keyField]), structuredClone(row))
     },
-    holdClose() { closingGate = deferred(); return closingGate.resolve },
+    holdClose(name = STATE_DOMAIN) {
+      assert.ok(Object.hasOwn(STORAGE_CONTRACTS, name), '未知存储域：' + name)
+      const gate = deferred()
+      closingGates.set(name, gate)
+      return gate.resolve
+    },
     async open(spec) {
-      assert.equal(spec.name, 'dsh_orchestrator_state')
-      assert.equal(spec.layout, 'single')
-      assert.equal(active, false, '上一代域未关闭，禁止双开')
-      active = true
+      const contract = STORAGE_CONTRACTS[spec?.name]
+      assert.ok(contract, '拒绝未知存储域：' + spec?.name)
+      assert.equal(spec.version, 1)
+      assert.equal(spec.layout, contract.layout)
+      assert.deepEqual(Object.keys(spec.tables).sort(), contract.tables)
+      for (const table of Object.values(spec.tables)) assert.equal(typeof table.valueSchema?.parse, 'function')
+      if (contract.layout === 'single') assert.equal(typeof spec.global?.schema?.parse, 'function')
+      else assert.equal(spec.global, undefined)
+      assert.equal(active.has(spec.name), false, '同一存储域上一代未关闭，禁止双开：' + spec.name)
+      active.add(spec.name)
       calls.push('open')
       if (!documents.has(spec.name)) {
-        documents.set(spec.name, { global: null, tables: Object.fromEntries(Object.keys(spec.tables).map((name) => [name, new Map()])) })
+        documents.set(spec.name, {
+          global: structuredClone(spec.global?.initial),
+          tables: new Map(Object.keys(spec.tables).map((name) => [name, new Map()])),
+        })
       }
       const document = documents.get(spec.name)
       let closed = false
       const checkOpen = () => assert.equal(closed, false, '不能在旧代 close 后继续写入')
       return {
         table(name) {
-          const table = document.tables[name]
+          checkOpen()
+          const table = document.tables.get(name)
+          if (!table) throw new Error('domain declares no table: ' + name)
           const parse = spec.tables[name].valueSchema.parse
           return {
-            entries: () => [...table.entries()].map(([key, value]) => [key, parse(structuredClone(value))]),
-            async put(key, value) { checkOpen(); beforePut?.(name, value); table.set(key, structuredClone(value)) },
-            async delete(key) { checkOpen(); table.delete(key) },
-            async deleteMany(keys) { for (const key of keys) { checkOpen(); table.delete(key) } },
+            get(key) {
+              checkOpen()
+              const raw = table.get(key)
+              return raw === undefined ? undefined : parse(structuredClone(raw))
+            },
+            entries() {
+              checkOpen()
+              return [...table.entries()].map(([key, value]) => [key, parse(structuredClone(value))])[Symbol.iterator]()
+            },
+            keys() { checkOpen(); return [...table.keys()][Symbol.iterator]() },
+            get size() { checkOpen(); return table.size },
+            async put(key, value) { checkOpen(); beforePut?.(name, value); checkOpen(); table.set(key, structuredClone(value)) },
+            async delete(key) { checkOpen(); return table.delete(key) },
+            async deleteMany(keys) {
+              checkOpen()
+              let removed = 0
+              for (const key of new Set(keys)) if (table.delete(key)) removed += 1
+              return removed
+            },
           }
         },
-        global: {
-          get: () => document.global ? spec.global.schema.parse(document.global) : structuredClone(spec.global.initial),
+        ...(contract.layout === 'single' ? { global: {
+          get() { checkOpen(); return spec.global.schema.parse(structuredClone(document.global)) },
           async set(value) { checkOpen(); document.global = structuredClone(value) },
-        },
+        } } : {}),
         async close() {
           checkOpen()
-          if (closingGate) await closingGate.promise
-          closingGate = undefined
+          const gate = closingGates.get(spec.name)
+          if (gate) await gate.promise
+          closingGates.delete(spec.name)
           calls.push('close')
           closed = true
-          active = false
+          active.delete(spec.name)
         },
       }
     },
@@ -478,7 +523,13 @@ test('共享编排活跃阶段接回原批次租约，旧实例不得自动续�
   const worker = deferred()
   const launched = deferred()
   runtime.onLaunch(() => { launched.resolve(); return worker.promise })
-  const batch = old.batch({ isolation: 'shared' })
+  let batchResult
+  let batchError
+  // 卸载旧实例会中止其前台批次；立即挂接拒绝处理，稍后断言中止原因，不让未处理拒绝掩盖租约断言。
+  const batchSettled = old.batch({ isolation: 'shared' }).then(
+    (value) => { batchResult = value },
+    (error) => { batchError = error },
+  )
   await launched.promise
   const row = runtime.start()
   t.after(() => worker.resolve(done))
@@ -493,7 +544,9 @@ test('共享编排活跃阶段接回原批次租约，旧实例不得自动续�
   assert.equal((await statusRow(current, row.id)).leaseState, 'held')
   await runtime.end(row)
   worker.resolve(done)
-  await batch
+  await batchSettled
+  assert.equal(batchResult, undefined, '卸载旧实例后原前台批次不得成功返回')
+  assert.equal(batchError?.message, 'plugin unloaded')
   assert.equal(runtime.starts.length, 1)
   assert.equal(facility.rows('leases').length, 0)
   assert.equal((await statusRow(current, row.id)).leaseState, 'released')
@@ -718,7 +771,8 @@ test('尚未收到激活回执的并发派发不会被当成可复用的闲置�
 test('编辑校验跨根、运行中实时扩域与禁切只读、宿主仍活跃、只读禁用、冲突及已回收工作树', async (t) => {
   const cwd = repository(t)
   const facility = persistentFacility()
-  const runtime = host(t, cwd, { storageDomain: facility })
+  // The read-only-disabled branch below needs an explicit off, not the B1 default.
+  const runtime = host(t, cwd, { storageDomain: facility, config: { readOnlyEnabled: false } })
   const rootB = runtime.root('root-b')
   const current = runtime.mount()
   const first = await current.delegate({ isolation: 'shared' })

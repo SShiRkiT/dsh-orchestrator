@@ -4,6 +4,7 @@ import { TOOL_GUIDANCE_SECTION_PREFIX } from '../lib/api.js'
 import { DEFAULT_DELEGATE_STATUS_TOOL_NAME, createDelegateStatusTool, describeDelegateStatus } from '../lib/delegate-status.js'
 import { toolGuidanceFor } from '../lib/rules.js'
 import { createDispatchTimeline } from '../lib/timeline.js'
+import { createBatchResults } from '../lib/batch-results.js'
 
 const ROOT = { id: 'root', session: { id: 'elsewhere' } }
 const OTHER = { id: 'elsewhere' }
@@ -108,34 +109,24 @@ test('工具定义可通过宿主构建函数，schema 不暴露 parentId', () =
   assert.deepEqual(registered, [tool])
   assert.equal(tool.name, DEFAULT_DELEGATE_STATUS_TOOL_NAME)
   assert.equal(tool.name, 'delegate_status')
-  assert.match(tool.description, /查询.*写租约.*edit/)
+  assert.match(tool.parameters.action.description, /query 查状态.*写租约.*工作树.*summary.*edit/)
   assert.equal(tool.isConcurrencySafe(), false)
-  assert.deepEqual(Object.keys(tool.parameters), ['action', 'childId', 'includeCompleted', 'limit', 'writeScope', 'readOnly',
-    'provider', 'model', 'reasoning_effort', 'retire'])
-  assert.match(tool.description, /query\/summary 为只读查询，请勿传 writeScope 或 readOnly/)
-  assert.match(tool.description, /edit 必填 childId.*send_message/)
-  assert.match(tool.parameters.action.description, /query 查状态.*summary.*edit.*闲置子代理下一轮配置/)
+  assert.deepEqual(Object.keys(tool.parameters), ['action', 'seq', 'childId', 'includeCompleted', 'limit', 'writeScope', 'readOnly',
+    'provider', 'model', 'reasoning_effort', 'retire', 'batchId', 'itemIndex', 'stageIndex', 'offset', 'pageSize', 'reason'])
+  assert.match(tool.description, /仅限本根会话.*按 action 选参，勿混传/)
+  assert.match(tool.description, /保存闲置子代理下一轮配置不算交接.*send_message/)
   assert.match(tool.parameters.childId.description, /query\/summary 可选.*edit 必填/)
   for (const name of ['includeCompleted', 'limit']) {
     assert.match(tool.parameters[name].description, /仅 query\/summary/)
   }
-  for (const name of ['writeScope', 'readOnly']) {
-    assert.match(tool.parameters[name].description, /仅 edit/)
-    assert.match(tool.parameters[name].description, /query\/summary 必须省略/)
+  for (const name of ['writeScope', 'readOnly', 'provider', 'model', 'reasoning_effort', 'retire']) {
+    assert.match(tool.parameters[name].description, /^仅 edit/)
   }
-  for (const name of ['provider', 'model', 'reasoning_effort']) {
-    assert.equal(tool.parameters[name].type, 'string')
-    assert.match(tool.parameters[name].description, /仅 edit/)
-    assert.match(tool.parameters[name].description, /query\/summary 必须省略/)
-  }
+  for (const name of ['provider', 'model', 'reasoning_effort']) assert.equal(tool.parameters[name].type, 'string')
   assert.equal(tool.parameters.retire.type, 'boolean')
-  assert.match(tool.parameters.retire.description, /仅 edit/)
-  assert.match(tool.parameters.retire.description, /query\/summary 必须省略/)
-  assert.match(tool.parameters.retire.description, /worktree_manage/)
-  assert.match(tool.description, /白名单/)
-  assert.match(tool.description, /retire: true.*退出复用池/)
-  assert.match(tool.description, /既有 Worktree 仍需显式用 worktree_manage/)
-  assert.match(tool.parameters.readOnly.description, /不支持按此筛选/)
+  assert.match(tool.parameters.provider.description, /按情形表选模/)
+  assert.match(tool.parameters.retire.description, /true 退出复用池.*先中断.*不清理工作树.*不与其他修改同传/)
+  assert.match(tool.parameters.readOnly.description, /不能筛选/)
   assert.equal(tool.parameters.childId.type, 'string')
   assert.equal(tool.parameters.includeCompleted.type, 'boolean')
   assert.equal(tool.parameters.includeCompleted.default, true)
@@ -164,19 +155,17 @@ test('O1: delegate_status 附带静态 guidance，非标准工具名不附加', 
   assert.equal('guidance' in custom, false)
 })
 
-test('工具描述区分闲置下一轮编辑与运行中可写子代理实时增量扩展', () => {
-  for (const childReusePolicy of [undefined, 'adaptive', 'strict', 'independent']) {
+test('闲置编辑与运行中扩域各有唯一说明，独立复用策略不允许闲置编辑', () => {
+  for (const childReusePolicy of ['adaptive', 'strict', 'independent']) {
     const description = describeDelegateStatus({ childReusePolicy })
-    assert.match(description, /闲置.*(下一轮配置|续跑)/)
-    assert.match(description, /运行中的可写子代理.*实时增量扩展.*合并取并集.*不收窄.*冲突.*拒绝.*send_message.*补充/)
-    assert.match(description, /运行中.*不支持.*readOnly/)
+    if (childReusePolicy === 'independent') assert.match(description, /禁止编辑闲置子代理/)
+    else assert.match(description, /闲置子代理下一轮配置不算交接.*send_message 续跑/)
+    assert.doesNotMatch(description, /取并集/)
   }
-  const tool = createDelegateStatusTool({ timeline: createDispatchTimeline() })
-  assert.match(tool.description, /保存闲置子代理的下一轮配置（替换原范围或切为只读/)
-  assert.match(tool.parameters.writeScope.description, /闲置子代理替换下一轮写路径/)
-  assert.match(tool.parameters.writeScope.description, /运行中可写子代理实时增量扩展.*合并取并集.*不收窄.*冲突.*拒绝.*send_message.*补充/)
-  assert.match(tool.parameters.writeScope.description, /切只读时省略或传空数组/)
-  assert.match(tool.parameters.action.description, /运行中可写子代理实时增量扩展 writeScope/)
+  const { parameters } = createDelegateStatusTool()
+  assert.match(parameters.writeScope.description, /闲置时替换下一轮范围.*切只读时省略或传空数组/)
+  assert.match(parameters.writeScope.description, /运行中仅可写子代理.*单传.*扩域.*取并集不收窄.*冲突.*拒绝.*send_message.*补充/)
+  assert.match(parameters.readOnly.description, /仅 edit 闲置时设置/)
 })
 
 test('运行中实时扩域回执列出当前并集并提示紧接着用 send_message 补充要求', async () => {
@@ -503,7 +492,7 @@ test('换模型必须成对提供非空 provider/model，并拒绝错误类型�
     await assert.rejects(() => tool.execute({ action: 'edit', childId: 'c', ...wrong }, { agent: ROOT }),
       new RegExp(`${Object.keys(wrong).find((key) => typeof wrong[key] !== 'string')} 必须是字符串`))
   }
-  for (const partial of [{ provider: 'p' }, { model: 'm' }, { reasoning_effort: 'high' }, { provider: ' ', model: 'm' },
+  for (const partial of [{ provider: 'p' }, { model: 'm' }, { provider: ' ', model: 'm' },
     { provider: 'p', model: '   ' }, { provider: '', model: 'm', reasoning_effort: 'high' }]) {
     const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), switchModel: () => assert.fail('半空路由不能换模型') })
     await assert.rejects(() => tool.execute({ action: 'edit', childId: 'c', ...partial }, { agent: ROOT }),
@@ -695,4 +684,441 @@ test('renderStatus 仅在存在诊断信息时追加精简后缀，旧输出保�
     fallbackCount: 0, lastFailureCode: null, lastFailureStatus: null, lastRetryReason: null, at: 270 })
   const cleared = await tool.execute({ childId: 'running' }, { agent: ROOT })
   assert.doesNotMatch(cleared.content[0].text, /诊断：/)
+})
+
+async function finishedBatch(store, { owner, batchId, itemCount = 1, stageCount = 1, result, stages = [], status = 'completed' }) {
+  await store.open()
+  await store.begin({ owner, batchId, itemCount, stageCount })
+  for (const stage of stages) await store.record({ owner, batchId, ...stage })
+  await store.finish({ owner, batchId, status, result })
+}
+
+function assertReceiptUnderLimit(receipt, label = 'result') {
+  const size = JSON.stringify(receipt).length
+  assert.ok(size < 50000, label + ': full receipt JSON.stringify length ' + size + ' must be < 50000')
+  return size
+}
+
+async function collectResultView(tool, agent, args = {}) {
+  const receipts = []
+  let offset = 0
+  for (;;) {
+    const receipt = await tool.execute({ action: 'result', ...args, offset }, { agent })
+    const { details, content } = receipt
+    assert.equal(details.action, 'result')
+    assert.equal(details.batchId, args.batchId.trim())
+    assert.equal(details.owner, agent.session?.id ?? agent.id)
+    assert.equal(details.offset, offset)
+    assert.equal(details.limit, args.pageSize ?? 12000)
+    assert.ok(details.text.length > 0, 'page text must not be empty')
+    assert.ok(details.text.length <= details.limit, 'raw page text must fit the pageSize upper bound')
+    assert.ok(JSON.stringify(details.text).length - 2 <= details.limit, 'escaped page text must fit the pageSize upper bound')
+    assert.ok(details.totalChars >= offset + details.text.length)
+    assert.equal(details.complete, details.nextOffset === null)
+    assert.equal(content[0].text.includes(details.text), true)
+    assertReceiptUnderLimit(receipt, details.view + '@' + offset)
+    receipts.push(receipt)
+    if (details.nextOffset === null) break
+    assert.equal(details.nextOffset, offset + details.text.length, 'next page must follow the real store nextOffset')
+    assert.ok(details.nextOffset > offset && details.nextOffset <= details.totalChars)
+    offset = details.nextOffset
+    assert.ok(receipts.length < 200, 'view must finish within 200 pages')
+  }
+  return { receipts, text: receipts.map((receipt) => receipt.details.text).join('') }
+}
+
+test('delegate_status result: schema exposes result/cancel and keeps limit only for query/summary', () => {
+  const tool = createDelegateStatusTool({ timeline: createDispatchTimeline() })
+  assert.match(tool.description, /通知后先用 result 收完已存成果，勿重做/)
+  assert.match(tool.parameters.action.description, /cancel/)
+  for (const name of ['batchId', 'itemIndex', 'stageIndex', 'offset', 'pageSize']) {
+    assert.ok(Object.hasOwn(tool.parameters, name), name + ' must be a schema parameter')
+  }
+  assert.equal(tool.parameters.batchId.type, 'string')
+  assert.match(tool.parameters.batchId.description, /result/)
+  assert.match(tool.parameters.batchId.description, /cancel/)
+  assert.match(tool.parameters.itemIndex.description, /result/)
+  assert.match(tool.parameters.stageIndex.description, /result/)
+  assert.match(tool.parameters.offset.description, /result/)
+  assert.match(tool.parameters.pageSize.description, /result/)
+  assert.match(tool.parameters.pageSize.description, /16\.\.16000.*12000.*不保证填满/)
+  assert.match(tool.parameters.offset.description, /从 0 开始.*nextOffset 续读至 null/)
+  assert.match(tool.parameters.action.description, /cancel 停活动 Job，保留成果/)
+  assert.match(tool.parameters.batchId.description, /result\/cancel 必填/)
+  assert.equal(tool.parameters.limit.default, 20)
+  assert.deepEqual(tool.parameters.limit.enum, Array.from({ length: 64 }, (_, index) => index + 1))
+  assert.match(tool.parameters.limit.description, /仅 query\/summary/)
+  for (const name of ['includeCompleted', 'limit']) assert.match(tool.parameters[name].description, /仅 query\/summary/)
+})
+
+test('delegate_status result reads one store page per call and concatenates a 61396-character final result strictly by nextOffset', async () => {
+  const ROOT_A = { id: 'root-a' }
+  const big = 'z'.repeat(61396)
+  const store = createBatchResults()
+  const final = {
+    kind: 'orchestration', agentsStarted: 1, results: [{ index: 0, output: big, stopReason: 'completed' }], errors: [],
+    details: { worktrees: [{ itemIndex: 0, worktreeId: 'wt-1', branch: 'branch-1', path: 'C:/repo/wt-1', state: 'ready_for_review' }] },
+  }
+  await finishedBatch(store, {
+    owner: ROOT_A.id, batchId: 'batch-root-a-big', stageCount: 2, result: final,
+    stages: [
+      { itemIndex: 0, stageIndex: 0, childId: 'child-1', agentName: 'worker-1', output: { facts: ['a', 'b'] } },
+      { itemIndex: 0, stageIndex: 1, childId: 'child-2', agentName: 'worker-2', error: { message: 'stopped with reason "aborted"' }, output: 'partial text' },
+    ],
+  })
+  const reads = []
+  const batchResults = {
+    open: () => store.open(),
+    read: (args) => { reads.push({ ...args }); return store.read(args) },
+  }
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_A, batchResults,
+  })
+  let offset = 0
+  let text = ''
+  let pages = 0
+  let last
+  for (;;) {
+    const beforeRead = reads.length
+    const page = await tool.execute({ action: 'result', batchId: 'batch-root-a-big', offset, pageSize: 4096 }, { agent: ROOT_A })
+    pages += 1
+    assert.equal(reads.length, beforeRead + 1, 'each result call must perform exactly one store read')
+    assert.deepEqual(reads.at(-1), {
+      owner: ROOT_A.id, batchId: 'batch-root-a-big', itemIndex: undefined, stageIndex: undefined, offset, limit: 4096,
+    })
+    assert.equal(page.details.action, 'result')
+    assert.equal(page.details.batchId, 'batch-root-a-big')
+    assert.equal(page.details.owner, ROOT_A.id)
+    assert.equal(page.details.offset, offset)
+    assert.equal(page.details.limit, 4096)
+    assert.equal(page.details.view, 'final')
+    assert.ok(page.details.text.length > 0 && page.details.text.length <= 4096)
+    assert.ok(JSON.stringify(page.details.text).length - 2 <= 4096)
+    assert.equal(page.details.storage, 'memory')
+    assert.equal(page.details.persistent, false)
+    assert.equal(page.details.domainName, null)
+    assert.equal(page.details.meta.state, 'finished')
+    assert.equal(page.details.meta.status, 'completed')
+    assert.equal(page.details.complete, page.details.nextOffset === null)
+    assert.equal(page.content[0].type, 'text')
+    assert.equal(page.content[0].text.includes(page.details.text), true)
+    assert.match(page.content[0].text, /内存模式/)
+    assert.deepEqual(tool.output.render({}, page), page.content)
+    assertReceiptUnderLimit(page, 'final@' + offset)
+    if (page.details.nextOffset === null) assert.match(page.content[0].text, /nextOffset: null/)
+    else {
+      assert.equal(page.details.nextOffset, offset + page.details.text.length, 'must follow the store real nextOffset')
+      assert.ok(page.details.nextOffset > offset && page.details.nextOffset <= page.details.totalChars)
+      assert.equal(page.content[0].text.includes('nextOffset: ' + page.details.nextOffset), true)
+    }
+    text += page.details.text
+    last = page
+    if (page.details.nextOffset === null) break
+    offset = page.details.nextOffset
+    assert.ok(pages < 50)
+  }
+  assert.ok(pages > 5, '61396 characters at 4096 per page must require several pages')
+  assert.equal(last.details.totalChars, text.length)
+  assert.deepEqual(JSON.parse(text), final)
+
+  const beforeDefault = reads.length
+  const defaultPage = await tool.execute({ action: 'result', batchId: 'batch-root-a-big' }, { agent: ROOT_A })
+  assert.equal(reads.length, beforeDefault + 1)
+  assert.deepEqual(reads.at(-1), {
+    owner: ROOT_A.id, batchId: 'batch-root-a-big', itemIndex: undefined, stageIndex: undefined, offset: 0, limit: 12000,
+  })
+  assert.equal(defaultPage.details.limit, 12000)
+  assert.equal(defaultPage.details.offset, 0)
+  assert.ok(defaultPage.details.nextOffset > 0 && defaultPage.details.nextOffset < defaultPage.details.totalChars)
+  assert.equal(defaultPage.details.nextOffset, defaultPage.details.text.length)
+  assert.ok(defaultPage.details.nextOffset <= 12000, 'nextOffset must not exceed the pageSize budget')
+  assert.ok(defaultPage.details.text.length < 12000, 'escaped JSON may stop before the raw pageSize upper bound')
+  assert.ok(JSON.stringify(defaultPage.details.text).length - 2 <= 12000)
+  assertReceiptUnderLimit(defaultPage, 'default final page')
+
+  const beforeItem = reads.length
+  const itemFirst = await tool.execute({ action: 'result', batchId: 'batch-root-a-big', itemIndex: 0 }, { agent: ROOT_A })
+  assert.equal(reads.length, beforeItem + 1, 'targeted item lookup must not loop to complete the view')
+  assert.deepEqual(reads.at(-1), {
+    owner: ROOT_A.id, batchId: 'batch-root-a-big', itemIndex: 0, stageIndex: undefined, offset: 0, limit: 12000,
+  })
+  assert.equal(itemFirst.details.view, 'final-item')
+  assert.equal(itemFirst.details.offset, 0)
+  assert.equal(itemFirst.details.limit, 12000)
+  assert.ok(itemFirst.details.totalChars > 61396)
+  assert.ok(itemFirst.details.text.length < 12000)
+  assert.ok(itemFirst.details.nextOffset > 0 && itemFirst.details.nextOffset < itemFirst.details.totalChars)
+  assert.equal(itemFirst.details.nextOffset, itemFirst.details.text.length)
+  assert.ok(JSON.stringify(itemFirst.details.text).length - 2 <= 12000)
+  assertReceiptUnderLimit(itemFirst, 'large item first page')
+  const itemView = await collectResultView(tool, ROOT_A, { batchId: 'batch-root-a-big', itemIndex: 0 })
+  assert.ok(itemView.receipts.length > 5, 'the 61396-character item must span several pages')
+  assert.equal(itemView.receipts[0].details.text, itemFirst.details.text)
+  assert.equal(itemView.receipts[0].details.nextOffset, itemFirst.details.nextOffset)
+  assert.equal(itemView.receipts.at(-1).details.totalChars, itemView.text.length)
+  assert.equal(itemView.text, JSON.stringify(final.results[0]))
+  assert.deepEqual(JSON.parse(itemView.text), final.results[0])
+
+  const beforeStage = reads.length
+  const stage = await tool.execute({ action: 'result', batchId: 'batch-root-a-big', stageIndex: 1 }, { agent: ROOT_A })
+  assert.equal(reads.length, beforeStage + 1, 'small stage lookup must also read once at the default limit')
+  assert.deepEqual(reads.at(-1), {
+    owner: ROOT_A.id, batchId: 'batch-root-a-big', itemIndex: undefined, stageIndex: 1, offset: 0, limit: 12000,
+  })
+  assert.equal(stage.details.view, 'stage')
+  assert.equal(stage.details.limit, 12000)
+  assert.equal(stage.details.nextOffset, null)
+  assertReceiptUnderLimit(stage, 'small stage')
+  const stageOne = JSON.parse(stage.details.text)
+  assert.equal(stageOne.length, 1)
+  assert.equal(stageOne[0].childId, 'child-2')
+  assert.equal(stageOne[0].output, 'partial text')
+  assert.equal(stageOne[0].error.message, 'stopped with reason "aborted"')
+  const beforeStageItem = reads.length
+  const stageItem = await tool.execute({ action: 'result', batchId: 'batch-root-a-big', itemIndex: 0, stageIndex: 0 }, { agent: ROOT_A })
+  assert.equal(reads.length, beforeStageItem + 1)
+  assert.deepEqual(reads.at(-1), {
+    owner: ROOT_A.id, batchId: 'batch-root-a-big', itemIndex: 0, stageIndex: 0, offset: 0, limit: 12000,
+  })
+  assert.equal(stageItem.details.view, 'stage-item')
+  assert.equal(stageItem.details.limit, 12000)
+  assert.equal(stageItem.details.nextOffset, null)
+  assertReceiptUnderLimit(stageItem, 'small stage item')
+  assert.deepEqual(JSON.parse(stageItem.details.text).output, { facts: ['a', 'b'] })
+})
+
+test('delegate_status result returns one store-bounded page for a control-escaped large stage and pages it losslessly', async () => {
+  const ROOT_CTL = { id: 'root-control' }
+  const store = createBatchResults()
+  const output = String.fromCharCode(0, 1, 31).repeat(4000)
+  const errorMessage = 'line1\nline2\t"quoted"\\tail'
+  const stage = {
+    itemIndex: 0, stageIndex: 0, childId: 'child-controls', agentName: 'control-stage',
+    output, error: { message: errorMessage },
+  }
+  await finishedBatch(store, {
+    owner: ROOT_CTL.id, batchId: 'batch-controls', result: { results: [{ index: 0, output: 'small final' }], errors: [] }, stages: [stage],
+  })
+  const reads = []
+  const batchResults = {
+    open: () => store.open(),
+    read: (args) => { reads.push({ ...args }); return store.read(args) },
+  }
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_CTL, batchResults,
+  })
+  const first = await tool.execute({ action: 'result', batchId: 'batch-controls', stageIndex: 0 }, { agent: ROOT_CTL })
+  assert.equal(reads.length, 1, 'control-escaped stage lookup must issue exactly one store read')
+  assert.deepEqual(reads[0], {
+    owner: ROOT_CTL.id, batchId: 'batch-controls', itemIndex: undefined, stageIndex: 0, offset: 0, limit: 12000,
+  })
+  assert.equal(first.details.view, 'stage')
+  assert.equal(first.details.offset, 0)
+  assert.equal(first.details.limit, 12000)
+  assert.ok(first.details.totalChars > 70000)
+  assert.ok(first.details.text.length > 0 && first.details.text.length < 12000, 'escaped controls must stop the page far below raw pageSize')
+  assert.ok(JSON.stringify(first.details.text).length - 2 <= 12000, 'store escaped budget must not be bypassed by refilling')
+  assert.ok(first.details.nextOffset > 0 && first.details.nextOffset < first.details.totalChars)
+  assert.equal(first.details.nextOffset, first.details.text.length)
+  assertReceiptUnderLimit(first, 'control stage first page')
+  const view = await collectResultView(tool, ROOT_CTL, { batchId: 'batch-controls', stageIndex: 0 })
+  assert.ok(view.receipts.length > 5)
+  assert.equal(reads.length, view.receipts.length + 1, 'each page must issue exactly one store read')
+  assert.equal(view.receipts[0].details.text, first.details.text)
+  assert.equal(view.receipts[0].details.nextOffset, first.details.nextOffset)
+  const stages = JSON.parse(view.text)
+  assert.equal(stages.length, 1)
+  assert.equal(stages[0].output, output)
+  assert.equal(stages[0].error.message, errorMessage)
+  assert.equal(stages[0].childId, 'child-controls')
+  assert.equal(typeof stages[0].recordedAt, 'number')
+  assert.equal(view.text, JSON.stringify([{ ...stage, recordedAt: stages[0].recordedAt }]))
+  assert.deepEqual(stages, [{ ...stage, recordedAt: stages[0].recordedAt }])
+})
+
+test('delegate_status result concatenates Unicode pages losslessly strictly by returned nextOffset', async () => {
+  const ROOT_U = { id: 'root-unicode' }
+  const store = createBatchResults()
+  const unit = '中文🙂🚀👩‍👩‍👧‍👦𠮷é' + String.fromCharCode(0x301, 34, 92, 10, 9, 13)
+  const output = unit.repeat(600)
+  const final = { kind: 'unicode', results: [{ index: 0, output }], notes: ['é', 'e' + String.fromCharCode(0x301), '😀', '𠮷'], errors: [] }
+  await finishedBatch(store, { owner: ROOT_U.id, batchId: 'batch-unicode', result: final })
+  const reads = []
+  const batchResults = {
+    open: () => store.open(),
+    read: (args) => { reads.push({ ...args }); return store.read(args) },
+  }
+  const tool = createDelegateStatusTool({
+    timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_U, batchResults,
+  })
+  const view = await collectResultView(tool, ROOT_U, { batchId: 'batch-unicode', pageSize: 512 })
+  assert.ok(view.receipts.length > 5, 'Unicode output must require multiple pages')
+  assert.equal(reads.length, view.receipts.length, 'every page must issue exactly one store read')
+  for (let index = 0; index < reads.length; index += 1) {
+    assert.equal(reads[index].owner, ROOT_U.id)
+    assert.equal(reads[index].batchId, 'batch-unicode')
+    assert.equal(reads[index].offset, index === 0 ? 0 : view.receipts[index - 1].details.nextOffset)
+    assert.equal(reads[index].limit, 512)
+  }
+  assert.ok(view.receipts.some((receipt) => receipt.details.text.length < 512), 'escaped or token boundaries can stop before pageSize')
+  assert.equal(view.text, JSON.stringify(final), 'concatenated text must equal the stored JSON code unit for code unit')
+  assert.deepEqual(JSON.parse(view.text), final)
+  assert.equal(output.includes('👩‍👩‍👧‍👦'), true)
+})
+
+test('delegate_status result is root-only and fenced to the calling root; batchId or owner arguments never widen access', async () => {
+  const ROOT_A = { id: 'root-a' }
+  const ROOT_B = { id: 'root-b' }
+  const CHILD = { id: 'child-a', parentId: 'root-a' }
+  const store = createBatchResults()
+  await finishedBatch(store, {
+    owner: ROOT_A.id, batchId: 'batch-secret', result: { results: [{ index: 0, output: 'only A may read this', stopReason: 'completed' }], errors: [] },
+  })
+  const roots = new Set([ROOT_A, ROOT_B])
+  const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => roots.has(agent), batchResults: store })
+  const own = await tool.execute({ action: 'result', batchId: 'batch-secret' }, { agent: ROOT_A })
+  assert.match(own.details.text, /only A may read this/)
+  for (const args of [
+    { action: 'result', batchId: 'batch-secret' },
+    { action: 'result', batchId: 'batch-secret', owner: ROOT_A.id },
+    { action: 'result', batchId: 'batch-secret', parentId: 'root-a' },
+  ]) {
+    const error = await tool.execute(args, { agent: ROOT_B }).then(() => null, (failure) => failure)
+    if (Object.hasOwn(args, 'parentId')) assert.match(error.message, /不接受 parentId 参数/)
+    else {
+      assert.ok(error, 'another root must not read this batch')
+      assert.equal(error.code, 'BATCH_NOT_FOUND')
+      assert.doesNotMatch(error.message, /only A may read this/)
+    }
+  }
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-secret' }, { agent: CHILD }), /仅限根代理调用/)
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-secret' }, { agent: { session: { id: ROOT_A.id } } }), /无法识别调用代理的会话 ID/)
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: '  ' }, { agent: ROOT_A }), /batchId/)
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-secret', pageSize: 15 }, { agent: ROOT_A }), /pageSize/)
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-secret', pageSize: 16001 }, { agent: ROOT_A }), /pageSize/)
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-secret', offset: -1 }, { agent: ROOT_A }), /offset/)
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-secret', itemIndex: -1 }, { agent: ROOT_A }), /itemIndex/)
+})
+
+test('delegate_status result reports missing storage, TTL expiry, unexpected offsets and running states clearly', async () => {
+  const ROOT_LOCAL = { id: 'root-states' }
+  let clock = 1000
+  const store = createBatchResults({ now: () => clock, ttlMs: 100 })
+  await store.open()
+  const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_LOCAL, batchResults: store })
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'never-created' }, { agent: ROOT_LOCAL }), (error) => {
+    assert.equal(error.code, 'BATCH_NOT_FOUND'); assert.match(error.message, /BATCH_NOT_FOUND/); return true
+  })
+  await store.begin({ owner: ROOT_LOCAL.id, batchId: 'batch-running', itemCount: 1, stageCount: 2 })
+  await store.record({ owner: ROOT_LOCAL.id, batchId: 'batch-running', itemIndex: 0, stageIndex: 0, childId: 'child-1', output: 'first stage saved' })
+  const runningFinal = await tool.execute({ action: 'result', batchId: 'batch-running' }, { agent: ROOT_LOCAL }).then(() => null, (error) => error)
+  assert.ok(runningFinal)
+  assert.equal(runningFinal.code, 'RESULT_NOT_AVAILABLE')
+  assert.match(runningFinal.message, /尚未完成|running/)
+  assert.match(runningFinal.message, /stageIndex/)
+  const runningStage = await tool.execute({ action: 'result', batchId: 'batch-running', stageIndex: 0 }, { agent: ROOT_LOCAL })
+  assert.match(runningStage.details.text, /first stage saved/)
+  const runningEmpty = await tool.execute({ action: 'result', batchId: 'batch-running', stageIndex: 1 }, { agent: ROOT_LOCAL }).then(() => null, (error) => error)
+  assert.equal(runningEmpty.code, 'RECORD_NOT_FOUND')
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-running', itemIndex: 2 }, { agent: ROOT_LOCAL }), (error) => error.code === 'INDEX_OUT_OF_RANGE')
+  await store.finish({ owner: ROOT_LOCAL.id, batchId: 'batch-running', status: 'aborted', result: { results: [null], errors: [], details: { note: 'partial' } } })
+  clock = 1100
+  const expired = await tool.execute({ action: 'result', batchId: 'batch-running' }, { agent: ROOT_LOCAL }).then(() => null, (error) => error)
+  assert.ok(expired)
+  assert.equal(expired.code, 'BATCH_EXPIRED')
+  assert.match(expired.message, /BATCH_EXPIRED|已过期/)
+  assert.match(expired.message, /过期/)
+  const store2 = createBatchResults()
+  await finishedBatch(store2, { owner: ROOT_LOCAL.id, batchId: 'batch-offset', result: { results: [null], errors: [] } })
+  const tool2 = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_LOCAL, batchResults: store2 })
+  const first = await tool2.execute({ action: 'result', batchId: 'batch-offset' }, { agent: ROOT_LOCAL })
+  const bad = await tool2.execute({ action: 'result', batchId: 'batch-offset', offset: first.details.totalChars + 1 }, { agent: ROOT_LOCAL }).then(() => null, (error) => error)
+  assert.equal(bad.code, 'OFFSET_OUT_OF_RANGE')
+  assert.match(bad.message, /OFFSET_OUT_OF_RANGE|偏移/)
+  const broken = createBatchResults({ facility: { async open() { throw new Error('disk gone') } } })
+  const brokenTool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_LOCAL, batchResults: broken })
+  const storageError = await brokenTool.execute({ action: 'result', batchId: 'anything' }, { agent: ROOT_LOCAL }).then(() => null, (error) => error)
+  assert.ok(storageError)
+  assert.equal(storageError.code, 'STORAGE_FAILURE')
+  assert.match(storageError.message, /STORAGE_FAILURE/)
+  assert.match(storageError.message, /disk gone/)
+  const unconfigured = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_LOCAL })
+  await assert.rejects(() => unconfigured.execute({ action: 'result', batchId: 'x' }, { agent: ROOT_LOCAL }), /不支持|未配置|不可用/)
+})
+
+test('delegate_status cancel delegates only with exec.agent.id and the requested batchId; missing support is explicit', async () => {
+  const ROOT_C = { id: 'root-c' }
+  const calls = []
+  const batchJobs = {
+    cancel(owner, batchId, reason) {
+      calls.push({ owner, batchId, reason })
+      return owner === 'root-c' && batchId === 'batch-live'
+        ? { outcome: 'requested', jobId: 'orchestrate-job-9', batchId, owner }
+        : { outcome: 'not-found', batchId, owner }
+    },
+  }
+  const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_C, batchJobs })
+  const cancelled = await tool.execute({ action: 'cancel', batchId: 'batch-live', owner: 'spoofed' }, { agent: ROOT_C })
+  assert.deepEqual(calls[0], { owner: 'root-c', batchId: 'batch-live', reason: undefined })
+  assert.equal(cancelled.details.action, 'cancel')
+  assert.equal(cancelled.details.outcome, 'requested')
+  assert.equal(cancelled.details.jobId, 'orchestrate-job-9')
+  assert.equal(cancelled.details.batchId, 'batch-live')
+  assert.match(cancelled.content[0].text, /已请求取消/)
+  assert.match(cancelled.content[0].text, /orchestrate-job-9/)
+  assert.match(cancelled.content[0].text, /batch-live/)
+  assert.match(cancelled.content[0].text, /delegate_status.*result|action: ?"result"/)
+  assert.match(cancelled.content[0].text, /不.*重做|不要.*重做|勿.*重做/)
+  assert.deepEqual(tool.output.render({}, cancelled), cancelled.content)
+  const missing = await tool.execute({ action: 'cancel', batchId: 'batch-unknown' }, { agent: ROOT_C })
+  assert.equal(missing.details.outcome, 'not-found')
+  assert.match(missing.content[0].text, /未找到|没有.*活动|不存在/)
+  await assert.rejects(() => tool.execute({ action: 'cancel', batchId: '' }, { agent: ROOT_C }), /batchId/)
+  const unconfigured = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_C })
+  await assert.rejects(() => unconfigured.execute({ action: 'cancel', batchId: 'batch-live' }, { agent: ROOT_C }), /不支持|未配置|不可用/)
+  const bogus = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === ROOT_C, batchJobs: { cancel: () => ({ outcome: 'weird' }) } })
+  await assert.rejects(() => bogus.execute({ action: 'cancel', batchId: 'batch-live' }, { agent: ROOT_C }), /无法确认|无效|未知/)
+})
+
+test('delegate_status result/cancel use the caller session owner, trim batchId and reject parameters from other actions', async () => {
+  const seen = []
+  const caller = { id: 'agent-id', session: { id: 'session-root' } }
+  const batchResults = {
+    async open() { return { persistent: false, domainName: null } },
+    async read(args) {
+      seen.push(args)
+      return { text: '{}', nextOffset: null, totalChars: 2, offset: args.offset, limit: args.limit, view: 'final', meta: { state: 'finished', status: 'completed' } }
+    },
+  }
+  const batchJobs = {
+    cancel(owner, batchId, reason) {
+      seen.push({ cancel: true, owner, batchId, reason })
+      return { outcome: 'requested', jobId: 'job-1', batchId, owner }
+    },
+  }
+  const tool = createDelegateStatusTool({ timeline: createUntouchableTimeline(), isRootAgent: (agent) => agent === caller, batchResults, batchJobs })
+  const result = await tool.execute({ action: 'result', batchId: ' batch-1 ', owner: 'spoofed' }, { agent: caller })
+  assert.deepEqual(seen[0], {
+    owner: 'session-root', batchId: 'batch-1', itemIndex: undefined, stageIndex: undefined, offset: 0, limit: 12000,
+  })
+  assert.equal(result.details.owner, 'session-root')
+  assert.equal(result.details.batchId, 'batch-1')
+  assert.equal(result.details.complete, true)
+  for (const args of [
+    { action: 'result', batchId: 'batch-1', limit: 10 },
+    { action: 'result', batchId: 'batch-1', childId: 'child' },
+    { action: 'result', batchId: 'batch-1', reason: 'stop' },
+    { action: 'cancel', batchId: 'batch-1', pageSize: 100 },
+    { action: 'cancel', batchId: 'batch-1', childId: 'child' },
+    { action: 'cancel', batchId: 'batch-1', retire: true },
+  ]) {
+    await assert.rejects(() => tool.execute(args, { agent: caller }), /不接受其他 action 的参数/)
+  }
+  await assert.rejects(() => tool.execute({ action: 'query', batchId: 'batch-1' }, { agent: caller }), /仅用于 result\/cancel/)
+  await assert.rejects(() => tool.execute({ action: 'edit', childId: 'child', batchId: 'batch-1' }, { agent: caller }), /仅用于 result\/cancel/)
+  await assert.rejects(() => tool.execute({ action: 'cancel', batchId: 'batch-1', reason: '  ' }, { agent: caller }), /reason/)
+  const cancelled = await tool.execute({ action: 'cancel', batchId: 'batch-1', reason: 'stop now' }, { agent: caller })
+  assert.deepEqual(seen.at(-1), { cancel: true, owner: 'session-root', batchId: 'batch-1', reason: 'stop now' })
+  assert.equal(cancelled.details.owner, 'session-root')
+  assert.equal(cancelled.details.action, 'cancel')
 })

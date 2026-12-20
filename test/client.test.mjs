@@ -1464,7 +1464,7 @@ test('a rejected write is reported without dropping the stored state', async () 
 const settleSessionPanel = () => new Promise((resolve) => setImmediate(resolve))
 const sessionDefaults = (allowedTools = []) => ({
   enabled: true, worktreeIsolationEnabled: true, deleteWorktreeAfterMerge: false, delegateInheritContextEnabled: false,
-  readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
+  readOnlyEnabled: true, peerReadOnlyConsultEnabled: false,
   mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
   workerRoute: null, workerAgentPreset: '', scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
   autoRetryEnabled: true, autoRetryMaxAttempts: 2,
@@ -1743,6 +1743,13 @@ test('global scenario snapshots normalize valid entries, skip malformed rows and
   assert.equal(snapshot.scenarioRoutingEnabled, true)
 })
 
+
+test('global read-only snapshots default on and preserve an explicit off', () => {
+  assert.equal(T.createGlobalSnapshot(undefined).readOnlyEnabled, true)
+  assert.equal(T.createGlobalSnapshot({}).readOnlyEnabled, true)
+  assert.equal(T.createGlobalSnapshot({ readOnlyEnabled: true }).readOnlyEnabled, true)
+  assert.equal(T.createGlobalSnapshot({ readOnlyEnabled: false }).readOnlyEnabled, false)
+})
 
 test('global recovery snapshots read defaults, sanitize routes, and isolate every copy', () => {
   const defaults = plain(T.createGlobalSnapshot(undefined))
@@ -2318,7 +2325,7 @@ test('session snapshots cover all fields and clear requires explicit confirmatio
   await nodes(count.tree).find((node) => node.type === T.EnableSwitch).props.onChange(true)
   for (const [key, value] of [
     ['worktreeIsolationEnabled', false], [HISTORY_FIELD, false],
-    ['readOnlyEnabled', true], ['peerReadOnlyConsultEnabled', true],
+    ['readOnlyEnabled', false], ['peerReadOnlyConsultEnabled', true],
     ['mainAgentCollaborationEnabled', true],
   ]) {
     if (['worktreeIsolationEnabled', 'mainAgentCollaborationEnabled'].includes(key)) panel.more().props.onClick()

@@ -31,12 +31,13 @@
 | `childIdleTimeoutMinutes` | `5` | 闲置归档时限，0–525600 分钟。`0` 不再自动归档。 |
 | `worktreeIsolationEnabled` | `true` | 自动模式下，Git 写任务使用独立工作树。 |
 | `deleteWorktreeAfterMerge` | `false` | 合回时默认保留目录和分支。单次 `deleteAfterMerge` 优先。 |
-| `allowedExternalCwdRoots` | `[]` | 允许跨工作区使用的外部根目录，填写绝对路径。 |
-| `readOnlyEnabled` | `false` | 允许派发工具接受 `readOnly`，不提供物理只读沙箱。 |
+| `readOnlyEnabled` | `true` | 默认在派发工具中提供 `readOnly` 参数；设为 `false`（全局或会话）时隐藏并拒绝该参数。只提供插件治理声明，不提供物理只读或 OS ACL。 |
 | `delegateInheritContextEnabled` | `false` | 新建委派时复制主会话已结束的轮次。 |
 | `peerReadOnlyConsultEnabled` | `false` | 同父子代理可共享已读文件的位置索引并互相咨询。 |
 
 `strict` 优先复用模型、预设和执行环境兼容的闲置子代理。`independent` 禁止手工唤醒已结束的委派，但允许向运行中的任务补充消息。更改策略或延长时限不会恢复已归档的子代理。
+
+只读参数默认开启：`readOnly: true` 必须显式传入，可省略 `writeScope` 或传空数组，不占写租约、不建工作树，但不能与非空 `writeScope` 或强制 `worktree` 同用。显式把全局或会话的 `readOnlyEnabled` 设为 `false` 会保留隐藏和拒绝行为，主代理会被提示开启「启用只读参数」，而不是用 `shared` 或虚假写域冒充只读。该声明只是插件治理层约定，不是物理只读挂载、文件属性或 OS ACL；仍可能发生违规写入，须依靠规则、守卫与巡检如实报告。
 
 开启历史继承后，已结束的轮次会发送给子代理使用的模型服务商，可能增加输入费用。独立 Agent Preset 不继承历史。若宿主不支持 `fork`，可关闭继承后再试。此项不影响 `send_message` 或 `orchestrate`。
 
@@ -59,7 +60,7 @@
 | --- | --- | --- |
 | `autoRetryEnabled` | `true` | 对宿主未能恢复的流中断、超时等异常使用原模型重试。 |
 | `autoRetryMaxAttempts` | `2` | 面板可选 1–3 次。配置值 `0` 停止插件层重试。 |
-| `workerFallbackEnabled` | `false` | 开启后才允许按绑定的备用列表换模型。 |
+| `workerFallbackEnabled` | `false` | 启用故障恢复备用列表。主代理按情形表主动选模与该开关独立。 |
 | `workerFallbackMode` | `manual` | `manual` 由主代理选择；`auto` 在符合条件的异常回合结束后切换。 |
 | `workerFallbackRoutes` | `[]` | 按优先级排列备用模型，每项含 `provider`、`model` 和可选 `reasoningEffort`。 |
 

@@ -268,7 +268,7 @@ test('scoped and legacy descriptions use the live strict inheritance boolean', (
     assert.match(h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: false }), /子代理看不到本会话/)
     assert.match(h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: true }), /写入权限与执行 cwd 由本次任务给定/)
     assert.match(h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: 'true' }), /子代理看不到本会话/)
-    assert.match(h.tool.parameters.prompt.description, /完整任务说明.*本轮新信息.*执行 cwd/)
+    assert.match(h.tool.parameters.prompt.description, /完整任务说明.*本轮新信息.*允许修改的文件/)
   }
 })
 

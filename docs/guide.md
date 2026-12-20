@@ -28,6 +28,12 @@ Each route has its own switch. An independent Agent Preset starts a fresh subage
 
 Saving a custom scenario stores its description and label for this site only. Applying it leaves the model, effort and preset unchanged. Deleting the route keeps the copy; clearing site data removes it.
 
+## Run long batches in the background
+
+When work suits `orchestrate` batch processing and the host provides the official Job service, the main agent submits the whole batch to run in the background by default and immediately receives `jobId` and `batchId`, leaving you free to assign other work. Only when the main agent explicitly asks for foreground execution does it wait for the whole batch. If the host lacks this capability, the plugin explains why and runs in the foreground instead; it does not claim a task started in the background when it did not.
+
+After the batch ends, ask the main agent to retrieve results by `batchId` in pages rather than judging everything from one oversized summary. When host storage is available, saved stage results survive partial failure, cancellation or interruption by restart, so finished work does not need to be redone. To stop a batch, ask the main agent to cancel the active Job for that batch in the current session; cancellation does not erase saved results. Without host storage, results live only in memory and are lost on restart. See [Batch options and result pickup](tools.md#batch-pipelines).
+
 ## Adjust checks and reuse
 
 Open **Subagent behavior**. If you plan to iterate with the same subagent, check the idle timeout. It defaults to 5 minutes from the end of the last run. Setting it to `0` prevents future automatic archiving but does not restore archived subagents.
@@ -41,7 +47,7 @@ This example checks every 300 seconds with unlimited notices. The defaults are 6
 
 </details>
 
-Checks cover `delegate` tasks only and do not interrupt the subagent. A repeated-tool warning from DSH can trigger an earlier check. A busy main agent, a pending notice or an exhausted budget may delay or prevent delivery.
+Checks cover `delegate` tasks and still-running stages of official background Jobs, without interrupting the subagent. Explicit foreground batches and batches degraded to foreground are not registered for checks. A repeated-tool warning from DSH can trigger an earlier check. A busy main agent, a pending notice or an exhausted budget may delay or prevent delivery.
 
 Reading and summarizing logs does not call a model. The main agent’s response and any corrective messages can incur costs. The cache sample in the panel does not establish a provider’s cache lifetime.
 
@@ -77,9 +83,12 @@ Authentication failures, context overflow, content refusal and explicit cancella
 | Running | “Add one constraint: keep the existing keyboard controls.” |
 | Delivered but not merged | “Inspect the diff and ask the original subagent to add the missing validation.” |
 | Merged with a `synced` worktree | “If the original subagent is still eligible, have it add regression tests.” |
+| Batch finished, worktree awaiting review | “Page through the saved results by batch ID. Ask the current agent for each incomplete item to finish it.” |
 | Archived or retired | “Start a new delegation with the previous commit and outstanding acceptance criteria.” |
 
 `synced` describes the worktree at merge time. The plugin checks it again before waking the subagent. If it has uncommitted changes or unmerged commits, inspect the diff before cleaning up.
+
+Each item keeps its agent across stages by default. Set `reuse: false` on a stage to start a new agent for that item. Once the batch settles and releases its leases, use `delegate_status(action: "edit")` to adjust the current agent’s scope if needed, then `send_message` to continue or retry. Each stage keeps its own [saved result](tools.md).
 
 When no more revisions are needed, ask the main agent to clean up the retained worktree. To delete it after every merge, enable **More → Delete worktree automatically after merge**. [See merge and cleanup options](tools.md#worktree-management)
 

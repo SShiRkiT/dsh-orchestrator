@@ -110,7 +110,7 @@ test('two fast failures exhaust the budget and the parent is asked, not retried 
   assert.deepEqual(notices[0].childIds, ['child-1'])
   assert.match(notices[0].text, /子代理 child-1/)
   assert.match(notices[0].text, /2 分钟内连续 3 次快速断联/)
-  assert.ok(notices[0].text.includes('A) 派生一个新的子代理重做，还是 B) 更换子代理模型后重试'))
+  assert.match(notices[0].text, /按情形表选模.*换模后续跑.*退役后重新派发/)
   // The budget is spent: a fourth settlement does nothing at all.
   assert.equal(retry.has('child-1'), false)
   assert.equal(await retry.settle('child-1', SILENT_FAILURE), 'untracked')
@@ -226,7 +226,7 @@ test('tracking needs both ids, and the memory of children is bounded', () => {
 
 test('the notices say what the main agent must ask the user', () => {
   assert.match(unavailableNotice('child-1', 3, RETRY_WINDOW_MS), /插件已停止自动重试，判定子代理模型可能不可用/)
-  assert.match(unavailableNotice('child-1', 3, RETRY_WINDOW_MS), /请告知用户/)
+  assert.match(unavailableNotice('child-1', 3, RETRY_WINDOW_MS), /按情形表选模/)
   assert.match(unavailableNotice('child-1', 3, 30000), /1 分钟内连续 3 次/)
   assert.match(retryFailedNotice('child-1', 'boom'), /请告知用户/)
   assert.match(retryPromptText('child-1', 2), /第 2 次/)
@@ -330,9 +330,8 @@ test('unavailableNotice 保留旧三参数文案，并在升级选项中呈现�
   assert.match(legacy, /子代理 child-1/)
   assert.match(legacy, /2 分钟内连续 3 次快速断联/)
   assert.match(legacy, /failed before it finished \/ It left no closing message/)
-  assert.match(legacy, /请告知用户/)
-  assert.match(legacy, /严禁在白名单之外擅自换模型/)
-  assert.doesNotMatch(legacy, /当前绑定回退白名单内的候选：|诊断：/)
+  assert.match(legacy, /按情形表选模/)
+  assert.doesNotMatch(legacy, /自动回退候选：|诊断：/)
   const candidates = [
     { provider: 'p2', model: 'm2', reasoningEffort: 'high' },
     { provider: ' p3 ', model: ' m3 ' },
@@ -343,18 +342,14 @@ test('unavailableNotice 保留旧三参数文案，并在升级选项中呈现�
   assert.match(rich, /子代理 child-1/)
   assert.match(rich, /2 分钟内连续 3 次快速断联/)
   assert.match(rich, /诊断：失败代码：RATE_LIMIT；失败状态码：429；已自动回退 2 次；原因：fallback:p1\/m1。/)
-  assert.match(rich, /当前绑定回退白名单内的候选：p2\/m2（reasoning_effort=high）、p3\/m3。/)
+  assert.match(rich, /自动回退候选：p2\/m2（reasoning_effort=high）、p3\/m3。/)
   assert.match(rich, /delegate_status\(action: "edit", childId: "child-1", provider, model\)/)
-  assert.match(rich, /delegate_status\(action: "edit", childId: "child-1", retire: true\)/)
-  assert.match(rich, /严禁在上述白名单之外擅自换模型/)
-  assert.match(rich, /请告知用户/)
+  assert.match(rich, /按情形表选模.*退役后重新派发/)
   const empty = unavailableNotice('child-1', 1, 30000, { failureCode: 'TIMEOUT', fallbackCount: 0, fallbackCandidates: [] })
   assert.match(empty, /1 分钟内连续 1 次/)
   assert.match(empty, /失败代码：TIMEOUT；已自动回退 0 次。/)
-  assert.match(empty, /当前没有可用的绑定回退候选/)
-  assert.match(empty, /严禁在白名单之外擅自换模型/)
-  assert.match(empty, /请告知用户/)
-  assert.doesNotMatch(empty, /当前绑定回退白名单内的候选：/)
+  assert.match(empty, /按情形表选模/)
+  assert.doesNotMatch(empty, /自动回退候选：/)
 })
 
 test('track 记录初始路由绑定与全部计数字段，exportChildRecord 可完整观测', () => {
@@ -676,8 +671,8 @@ test('B 类跳过 Stage 1 直接自动回退，逐次过滤 active/tried 且候�
   assert.equal(retry.has('child-1'), false)
   assert.match(notices[0].text, /已自动回退 2 次/)
   assert.match(notices[0].text, /失败代码：RATE_LIMIT/)
-  assert.match(notices[0].text, /当前没有可用的绑定回退候选/)
-  assert.doesNotMatch(notices[0].text, /当前绑定回退白名单内的候选：/)
+  assert.match(notices[0].text, /按情形表选模/)
+  assert.doesNotMatch(notices[0].text, /自动回退候选：/)
   assert.equal(diagnostics.length, 3)
   assert.equal(diagnostics[2][1].fallbackCount, 2)
   assert.equal(diagnostics[2][1].activeRoute.model, 'm3')
@@ -750,10 +745,9 @@ test('manual 模式不调用 selectModel，耗尽/禁用/缺少回调时通知�
   const manualNotice = manual.notices[0].text
   assert.match(manualNotice, /1 次快速断联/)
   assert.match(manualNotice, /失败代码：RATE_LIMIT；失败状态码：429；已自动回退 0 次；原因：RATE_LIMIT。/)
-  assert.match(manualNotice, /当前绑定回退白名单内的候选：p2\/m2、p3\/m3。/)
+  assert.match(manualNotice, /自动回退候选：p2\/m2、p3\/m3。/)
   assert.match(manualNotice, /delegate_status\(action: "edit", childId: "child-1", provider, model\)/)
-  assert.match(manualNotice, /retire: true/)
-  assert.match(manualNotice, /严禁在上述白名单之外擅自换模型/)
+  assert.match(manualNotice, /按情形表选模.*退役后重新派发/)
 
   const disabled = harness({
     resolvePolicy: () => ({ workerFallbackEnabled: false, workerFallbackMode: 'auto', fallbackRoutes: [{ provider: 'p2', model: 'm2' }] }),
@@ -763,7 +757,7 @@ test('manual 模式不调用 selectModel，耗尽/禁用/缺少回调时通知�
   assert.equal(await disabled.retry.settle('child-1', { stopReason: 'error', output: [], code: 'QUOTA' }), 'unavailable')
   assert.equal(disabled.prompts.length, 0)
   assert.equal(disabled.notices.length, 1)
-  assert.match(disabled.notices[0].text, /当前没有可用的绑定回退候选/)
+  assert.match(disabled.notices[0].text, /按情形表选模/)
   assert.doesNotMatch(disabled.notices[0].text, /p2\/m2/)
 
   const noSelect = harness({ resolvePolicy: () => ({ ...policy, workerFallbackMode: 'auto' }) })
@@ -771,7 +765,7 @@ test('manual 模式不调用 selectModel，耗尽/禁用/缺少回调时通知�
   assert.equal(await noSelect.retry.settle('child-1', { stopReason: 'error', output: [], code: 'RATE_LIMIT' }), 'unavailable')
   assert.equal(noSelect.prompts.length, 0)
   assert.equal(noSelect.notices.length, 1)
-  assert.match(noSelect.notices[0].text, /当前绑定回退白名单内的候选：p2\/m2、p3\/m3。/)
+  assert.match(noSelect.notices[0].text, /自动回退候选：p2\/m2、p3\/m3。/)
 
   const notices = []
   let selected = 0
@@ -784,7 +778,7 @@ test('manual 模式不调用 selectModel，耗尽/禁用/缺少回调时通知�
   assert.equal(await noDeliver.settle('child-1', { stopReason: 'error', output: [], code: 'RATE_LIMIT' }), 'unavailable')
   assert.equal(selected, 0)
   assert.equal(notices.length, 1)
-  assert.match(notices[0][1], /当前绑定回退白名单内的候选：p2\/m2。/)
+  assert.match(notices[0][1], /自动回退候选：p2\/m2。/)
   assert.deepEqual(notices[0][2], ['child-1'])
 })
 

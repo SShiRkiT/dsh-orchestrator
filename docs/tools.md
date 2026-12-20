@@ -7,8 +7,8 @@ The plugin provides four tools to the main agent. The examples are tool argument
 | Goal | Tool | Returns |
 | --- | --- | --- |
 | Assign one task | `delegate` | On launch, with a later completion notice |
-| Process a list in stages | `orchestrate` | When the whole batch settles |
-| Check status, change scope or retire a subagent | `delegate_status` | After the query or change |
+| Process a list in stages | `orchestrate` | Immediately with an official background Job receipt by default; when the whole batch settles only in explicit foreground mode or after capability fallback |
+| Check status, change scope, retrieve batch results or cancel | `delegate_status` | After the query, change or cancel request; `result` returns one page per call |
 | Review, merge or clean up worktrees | `worktree_manage` | After the operation |
 
 ## Single delegation
@@ -28,16 +28,22 @@ If strict reuse returns `delegate-reuse-required`, check `details.candidates` fi
 
 ### Arguments shared by both dispatch tools
 
-- `cwd` defaults to the current working directory. Give `writeScope` paths relative to it. End directory paths with `/` or `/**`. External paths require explicit authorization.
+- `cwd` defaults to the current directory. Use paths relative to it in `writeScope`. End directory paths with `/` or `/**`.
 - `isolation` defaults to `auto`. `worktree` requires a separate Git checkout and fails if unavailable. `shared` uses the shared directory directly.
-- Declare at least one path for writes. Shared write leases coordinate declared paths. They do not grant permissions or block other processes from writing.
-- With the read-only option enabled, `readOnly: true` allows omitting `writeScope` and cannot be combined with forced `worktree` isolation. Otherwise, use `shared` for research, declare the scope and explicitly prohibit edits. Shared mode alone is not read-only.
+- Declare at least one path for writes. Shared write leases coordinate declared paths. They do not grant permissions or block other processes from writing. `writeScope` and leases are plugin declarations and coordination, not an OS ACL.
+- `readOnly` is provided by default. A read-only task must explicitly pass `readOnly: true` and omit `writeScope` or pass an empty array. It takes no write lease and creates no worktree, and cannot be combined with a nonempty `writeScope` or forced `worktree`. It is only a plugin-governance read-only declaration; the task must still prohibit edits, and it is not a physical read-only mount, file attribute or OS ACL that prevents writes at the host layer. If `readOnlyEnabled` is explicitly set to `false` globally or per session, the parameter is hidden and rejected; ask the user to enable **Enable the read-only parameter** rather than using `shared` or a fake write scope as a read-only substitute.
 - Specify `provider` and `model` together. Include `reasoning_effort` with the model pair. Use `agent_preset: "inherit"` to force the main agent’s preset.
 - `team_task_id` can reference an existing DSH task. It does not replace the instructions or write scope.
 
+### File access and user instructions
+
+The main agent checks scope against the user’s instructions. Use `delegate_status({action: "source"})` to review the latest direct user message. Supply `seq` to review a specific event again. Missing history is reported as such.
+
+`cwd` locates the work. `writeScope` coordinates write leases. DSH controls actual access, including cross-workspace approval.
+
 ## Batch pipelines
 
-Enable the read-only option before trying this `orchestrate` example. Replace the paths with pages from your project.
+This read-only `orchestrate` example works by default; no setting needs to be enabled first. Replace the paths with pages from your project.
 
 ```json
 {
@@ -61,8 +67,21 @@ Enable the read-only option before trying this `orchestrate` example. Replace th
 
 - `items` accepts 1–64 JSON values. `stages` accepts 1–8 steps. `maxConcurrency` ranges from 1 to 16 and defaults to 3.
 - Each stage receives the original item and the previous stage’s output. Optional `schema` takes an object-root JSON Schema. Items advance independently and results follow input order.
-- A stage route overrides the batch route, which overrides the default subagent route. A blank default follows the parent model. Routes are selected as a unit, without borrowing effort from lower-priority routes.
-- With isolation, each item keeps one worktree across stages. Shared writes use a single lease for the batch, so avoid overlapping writes between items. Batch tasks do not receive background checks.
+- The main agent selects routes from the scenario table for `delegate`, `orchestrate` and individual stages. Explicit user choices take precedence. New agents use the stage, batch or default route, in that order.
+- Later stages reuse the current agent and model. Set `provider` and `model` to switch, or set only `reasoning_effort` to adjust effort. Use `reuse: false` for a fresh agent or a different startup preset. `agentsStarted` counts new identities.
+- On continuation the agent returns strict JSON for a schema stage. The plugin validates the new run’s output and stores each stage separately.
+- With isolation, each item keeps one worktree across stages. Shared writes use a single lease for the batch, so avoid overlapping writes between items. Still-running stages in an official background Job are registered with the existing checks; explicit foreground runs or stages degraded to foreground are not checked.
+- `background` defaults to `true`. When the host provides the official Job service, the call returns immediately with a compact receipt (`compact: true`, `background: true`, `status: "running"`, `jobId`, `batchId`, `storage`, `persistent`, `domainName`, `hint`) without waiting for workers. Only explicit `background: false` forces the foreground wait for the whole batch and returns its result: when the serialized result is within 50,000 characters it returns `{ kind, agentsStarted, results, errors }` (possibly with `details`); above that it returns a compact receipt carrying `batchId` (`compact: true`, `background: false`, `status: "completed"` and so on) instead of discarding results or receipts because the whole payload is too large.
+- When the host lacks the official Job service or returns `JOB_CONTROLLER_UNAVAILABLE` before starting, the plugin reports it honestly in `details.backgroundDegraded` as `{ code, fallback: "foreground", message }` and runs in the foreground exactly once for this call. Other start failures are thrown directly, with no automatic retry and no rerun in the foreground. The same in-flight batch for the same root session is never started as a second Job.
+
+### Retrieve and cancel a batch
+
+A batch belongs to the root session that created it. Only that same root can read its results or cancel its active Job; another root gets `BATCH_NOT_FOUND` even with the `batchId`, and cancellation only returns `not-found`. Retrieve saved results by `batchId` before dispatching again or attempting reuse.
+
+- **Paged reading.** `{"action":"result","batchId":"…"}` returns one page of raw JSON text per call. `batchId` is required; optional fields are `itemIndex` and `stageIndex` (both from 0), `offset` (UTF-16 code-unit offset from 0, default 0) and `pageSize` (16–16000, default 12000; bounded by both raw and JSON-escaped length, and not guaranteed to fill). With only `batchId` it reads the final result `final`; with only `itemIndex`, that item in the final result `final-item`; with only `stageIndex`, all saved entries for that stage `stage`; with both, that single stage item `stage-item`. The final view requires a finished batch. While running or interrupted, reading the final view returns `RESULT_NOT_AVAILABLE`, but saved stage results can still be read by `stageIndex`; an interrupted batch never reruns automatically.
+- **Follow the real cursor.** The `details` receipt includes `text` (this page’s raw JSON fragment), `view`, `meta`, `offset`, `limit`, `totalChars`, `nextOffset`, `complete`, `storage` (`persistent` or `memory`), `persistent` and `domainName`. Pass the previous page’s `details.nextOffset` unchanged as the next `offset` until `nextOffset: null`; do not compute `offset + pageSize` yourself or assume a page is full. Concatenate `text` from each page, then `JSON.parse` for the complete view. Pages never split a surrogate pair or escape sequence. Errors such as `STORAGE_FAILURE` keep their original error code and never silently downgrade to an in-memory result.
+- **Cancellation.** `{"action":"cancel","batchId":"…"}` accepts an optional nonempty `reason` and cancels only the active official Job for that `batchId` in the current root session. `outcome: "requested"` means cancellation was requested for that Job; `not-found` means this root has no active Job for it (it may have finished, been cancelled already or belong to another root), and the host is not asked to stop another task. Cancellation does not delete saved stage results, which remain readable in pages. `result` accepts only `batchId`, `itemIndex`, `stageIndex`, `offset`, `pageSize`; `cancel` accepts only `batchId`, `reason`. Neither may mix in `query`, `summary` or `edit` parameters, and the other actions reject these batch-only parameters.
+- **Capacity and persistence modes.** Every stage entry and the final result are written to the results store before completion is reported; a save failure is reported explicitly and never passed off as saved or completed. When host `storageDomain` is available, results go to the plugin-private persistent domain `dsh_orchestrator_batch_results` (per-record layout); a failed open is an explicit error and never downgrades to memory. Without that service results use memory mode and are lost when the service restarts. Finished or interrupted batches are retained for 7 days by default. The results domain holds at most 128 batch metadata records including expired tombstones; when over capacity it first removes the oldest tombstones, and if none are removable it returns `LIMIT_EXCEEDED` rather than silently evicting live batches. The serialized limit is 1,000,000 characters for one stage entry or final result, 8,000,000 characters for all stage entries plus the final result in one batch, and 16,384 characters per stored record. Exceeding a limit is an explicit refusal that neither truncates nor discards existing data. Reading an expired batch returns `BATCH_EXPIRED`; its payload has been reclaimed.
 
 ## Status and edits
 
@@ -72,8 +91,8 @@ Changes require `action: "edit"` and a direct child’s `childId`. Leave edit fi
 
 | State | Available action |
 | --- | --- |
-| Running with write access | Extend `writeScope` only. The plugin checks authorization and lease conflicts before adding paths to the existing scope. |
-| Idle and reusable | Adjust scope or read-only status for the next turn, then wake with `send_message`. Model changes are limited to bound fallback routes. |
+| Running with write access | Append paths to `writeScope` after checking for lease conflicts. |
+| Idle and reusable | Edit the next scope, read-only status, model pair or reasoning effort. Wake with `send_message`. |
 | No longer needed | Send `retire: true` without other edits. Retirement does not merge or remove a worktree. |
 
 While a task runs, you cannot narrow scope, toggle read-only mode or switch models. If delivery is uncertain, check status before sending another wake request. Wait for completion notices after handoff. Repeated polling with no new evidence can end the current turn.
@@ -91,6 +110,8 @@ Choose an `action` for `worktree_manage`. Use `worktreeId` or `childId` to ident
 | `prune` | Clean up orphans. Pass `dryRun: true` explicitly to preview first. It is not the default. |
 | `recheckout` | Supply only `childId` to create a fresh worktree for an eligible resident child without waking it. |
 
-After a non-batch merge, the default is to keep a `synced` worktree. If the original subagent is eligible, use `send_message` directly. No new checkout is necessary. Before waking it, the plugin checks for uncommitted changes and unmerged commits and updates to the latest mainline commit only when safe. Merged batch worktrees stay locked.
+After a non-batch merge, the default is to keep a `synced` worktree. If the original subagent is eligible, use `send_message` directly. No new checkout is necessary. Before waking it, the plugin checks for uncommitted changes and unmerged commits and updates to the latest mainline commit only when safe. Merged batch worktrees stay locked and cannot be resumed directly.
+
+**After a batch.** Once leases are released, use normal edit and `send_message` operations for the current agent, including after a failed stage. Only the current binding can resume a worktree after restart. Historical stage results remain available by batch, item and stage.
 
 For the last merge, pass `deleteAfterMerge: true`. Use `discard` for an already retained `synced` tree. If cleanup fails after a successful merge, inspect the state instead of merging again.

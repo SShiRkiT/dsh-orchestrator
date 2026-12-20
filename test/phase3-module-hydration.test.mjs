@@ -45,7 +45,8 @@ await test('工作树还原全阶段锁墓碑，不调用 Git，也不会被旧�
   const map = restored.getChildWorktreeMap()
   for (const childId of ['stage-1', 'stage-2', 'stage-3']) {
     assert.equal(map.get(childId), row.id)
-    assert.equal(restored.getByChild(childId).id, row.id)
+    assert.equal(restored.getByChild(childId)?.id, childId === 'stage-2' ? row.id : undefined)
+    assert.equal(restored.getByWorktreeOrChild(childId).id, row.id)
     assert.equal(restored.isChildLocked(childId).locked, true)
   }
   assert.equal(isWorktreeLockedRecord(restored.get(row.id)), true)

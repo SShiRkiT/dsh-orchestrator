@@ -137,6 +137,11 @@ test('the notice names the tools that changed hands', () => {
   assert.match(on, /开启/)
   assert.match(on, /delegate/)
   assert.match(on, /orchestrate/)
+  assert.match(on, /只负责规划/)
+  assert.match(on, /独立任务用 delegate/)
+  assert.match(on, /异构任务可同轮多次调用[、，]并行派发/)
+  assert.match(on, /大量重复性操作用 orchestrate 做多阶段流水线派发/)
+  assert.doesNotMatch(on, /单个任务|单项任务|同构/)
 
   const off = switchNoticeText(false)
   assert.match(off, /关闭/)

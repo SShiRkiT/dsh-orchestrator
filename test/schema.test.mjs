@@ -101,10 +101,10 @@ test('both dispatch parameter schemas match the baseline apart from description 
     ...common, description: requiredString, prompt: requiredString, allowNewReason: string,
   })
   assert.deepEqual(parameterShapes(createOrchestrateTool(deps).parameters), {
-    ...common, items: { type: 'array', required: true, items: { type: 'json' } },
+    ...common, background: { type: 'boolean' }, items: { type: 'array', required: true, items: { type: 'json' } },
     stages: { type: 'array', required: true, items: {
       type: 'object', additionalProperties: false, properties: {
-        name: requiredString, prompt: requiredString, schema: { type: 'object', additionalProperties: true }, ...routes,
+        name: requiredString, prompt: requiredString, reuse: { type: 'boolean' }, schema: { type: 'object', additionalProperties: true }, ...routes,
       },
     } }, maxConcurrency: { type: 'integer' },
   })
@@ -139,6 +139,7 @@ test('orchestrate schemas stay inside the host author dialect and expose the sta
   assert.deepEqual(authorProblems(tool), [])
   assert.deepEqual(Object.keys(tool.parameters).sort(), [
     'agent_preset',
+    'background',
     'cwd',
     'isolation',
     'items',
@@ -152,6 +153,8 @@ test('orchestrate schemas stay inside the host author dialect and expose the sta
     'writeScope',
   ])
   assert.equal(tool.parameters.items.required, true)
+  assert.equal(tool.parameters.background.type, 'boolean')
+  assert.equal('required' in tool.parameters.background, false)
   assert.equal(tool.parameters.items.items.type, 'json')
   assert.equal(tool.parameters.stages.required, true)
   // Conditional requiredness is runtime-validated identically by both tools.
@@ -164,7 +167,7 @@ test('orchestrate schemas stay inside the host author dialect and expose the sta
   const stage = tool.parameters.stages.items
   assert.equal(stage.type, 'object')
   assert.deepEqual(Object.keys(stage.properties).sort(), [
-    'agent_preset', 'model', 'name', 'prompt', 'provider', 'reasoning_effort', 'schema',
+    'agent_preset', 'model', 'name', 'prompt', 'provider', 'reasoning_effort', 'reuse', 'schema',
   ])
   assert.equal(stage.properties.name.required, true)
   assert.equal(stage.properties.prompt.required, true)

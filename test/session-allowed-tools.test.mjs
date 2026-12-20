@@ -20,6 +20,7 @@ import { encodeRecordKey } from '../lib/state-store.js'
 function defaultConfig(allowedTools = []) {
   return {
     ...legacyConfig(allowedTools),
+    readOnlyEnabled: true,
     autoRetryEnabled: true, autoRetryMaxAttempts: 2,
     workerFallbackEnabled: false, workerFallbackMode: 'manual', workerFallbackRoutes: [],
     mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
@@ -35,6 +36,7 @@ function withoutRecovery(config) {
   return copy
 }
 
+/** Persisted older full snapshots carried readOnlyEnabled explicitly off; fresh defaults do not. */
 function legacyConfig(allowedTools) {
   return {
     enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false,
@@ -1012,7 +1014,7 @@ test('old full snapshots retain policy defaults while partial overrides inherit 
   const policy = { mainAgentCollaborationEnabled: true, childReusePolicy: 'strict', childIdleTimeoutMinutes: 5 }
   const tools = createSessionTools({ facility: memoryFacility({ rows }), globalConfigFor: () => policy })
   t.after(() => tools.close())
-  assert.deepEqual((await tools.get('full')).config, defaultConfig())
+  assert.deepEqual((await tools.get('full')).config, { ...defaultConfig(), readOnlyEnabled: false })
   assert.deepEqual((await tools.get('partial')).config, { ...defaultConfig(), ...policy })
   policy.childReusePolicy = 'independent'
   assert.equal((await tools.get('partial')).config.childReusePolicy, 'independent')
