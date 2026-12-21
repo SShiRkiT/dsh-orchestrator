@@ -98,7 +98,7 @@ test('管理工具使用宿主定义及参数默认值，不允许以参数选�
   } })
   assert.deepEqual(registered, [tool])
   assert.equal(tool.name, 'worktree_manage')
-  assert.deepEqual(tool.parameters.action.enum, ['list', 'inspect', 'merge', 'discard', 'prune', 'recheckout'])
+  assert.deepEqual(tool.parameters.action.enum, ['list', 'inspect', 'merge', 'discard', 'prune'])
   assert.equal(tool.parameters.action.required, true)
   assert.equal(tool.parameters.maxDiffChars.default, 12000)
   assert.equal(tool.parameters.maxCommits.default, 20)
@@ -193,6 +193,104 @@ test('inspect 支持 worktreeId 或 childId，回传 diff、提交及脏状态',
   ])
   const missing = await run({ action: 'inspect', childId: 'unknown' })
   assert.deepEqual(missing.details, { action: 'inspect', ok: false, code: 'worktree-not-found' })
+})
+
+test('inspect 仅在显式请求时传递 paths、diffOffset、statOnly，并拒绝越界选项', async () => {
+  const { run, calls } = fixture()
+  await run({ action: 'inspect', worktreeId: 'wt-1', paths: ['src/a.js', 'docs'], offset: 200, statOnly: true })
+  await run({ action: 'inspect', worktreeId: 'wt-1', offset: 0, statOnly: false, paths: [] })
+  assert.deepEqual(calls.filter(([method]) => method === 'inspect'), [
+    ['inspect', 'wt-1', { maxDiffChars: 12000, maxCommits: 20, paths: ['src/a.js', 'docs'], diffOffset: 200, statOnly: true }],
+    ['inspect', 'wt-1', { maxDiffChars: 12000, maxCommits: 20, paths: [] }],
+  ])
+
+  const rejected = fixture()
+  for (const args of [
+    { paths: 'src/a.js' }, { paths: [''] }, { paths: ['   '] }, { paths: ['a\0b'] }, { paths: ['-p'] },
+    { paths: ['ok', 7] }, { offset: -1 }, { offset: 1.5 }, { offset: '1' }, { offset: null },
+    { statOnly: 'true' }, { statOnly: 1 }, { statOnly: null },
+  ]) {
+    await assert.rejects(() => rejected.run({ action: 'inspect', worktreeId: 'wt-1', ...args }), /paths|offset|statOnly/)
+  }
+  assert.deepEqual(rejected.calls, [])
+})
+
+test('inspect 正文渲染目录、提交、文件统计、未提交清单与差异正文', async () => {
+  const changedFiles = [
+    { status: 'M', path: 'src/a.js', added: 20, deleted: 3 },
+    { status: 'A', path: 'assets/logo.png', added: null, deleted: null },
+  ]
+  const { run } = fixture({ inspect: () => ({
+    ok: true, worktree: worktreeSnapshot(), exists: true, aheadCount: 3, dirty: true,
+    commits: [{ hash: 'aaa000', shortHash: 'aaa111', subject: '交付功能' }, 'plain-commit-subject'],
+    diffStat: ' src/a.js | 23 +++++++++++++++++------\n 1 file changed, 20 insertions(+), 3 deletions(-)',
+    diffPatch: 'diff --git a/src/a.js b/src/a.js\n+function delivered() {}\n',
+    diffTruncated: false, diffOffset: 0, diffTotalChars: 900, nextDiffOffset: null, changedFiles,
+    stagedFiles: ['src/a.js'], unstagedFiles: ['docs/plan.md'], untrackedFiles: ['notes/new.txt'],
+  }) })
+  const result = await run({ action: 'inspect', worktreeId: 'wt-1' })
+  const body = text(result)
+  assert.equal(body.split('\n')[0], '工作树 wt-1（分支 isolated/1）：新增提交 3 个，有未提交改动。')
+  for (const expected of [
+    `工作树目录：${TREE.worktreePath}`, '- aaa111 交付功能', '- plain-commit-subject',
+    '文件改动（2 个已跟踪文件，+20/-3）', '- M src/a.js（+20/-3）', '- A assets/logo.png（二进制）',
+    '未跟踪文件（1 个）：notes/new.txt', '已暂存未提交：src/a.js', '未暂存改动：docs/plan.md',
+    '差异统计：', 'src/a.js | 23', '差异正文：', '+function delivered() {}',
+  ]) assert.ok(body.includes(expected), expected)
+  assert.doesNotMatch(body, /undefined|\[object Object\]/)
+  assert.doesNotMatch(body, /分页续读|审阅分流/)
+  assert.deepEqual(result.content, [{ type: 'text', text: body }])
+
+  const untrackedOnly = fixture({ inspect: () => ({
+    ok: true, worktree: worktreeSnapshot(), exists: true, aheadCount: 0, dirty: true, commits: [], diffStat: '',
+    diffPatch: '', diffTruncated: false, diffOffset: 0, diffTotalChars: 0, nextDiffOffset: null, changedFiles: [],
+    stagedFiles: [], unstagedFiles: [], untrackedFiles: ['draft.md'],
+  }) })
+  const untrackedBody = text(await untrackedOnly.run({ action: 'inspect', worktreeId: 'wt-1' }))
+  assert.match(untrackedBody.split('\n')[0], /新增提交 0 个，有未提交改动。$/)
+  assert.ok(untrackedBody.includes('文件改动（0 个已跟踪文件，+0/-0）'))
+  assert.ok(untrackedBody.includes('未跟踪文件（1 个）：draft.md'))
+  assert.equal(/无改动|没有改动/.test(untrackedBody), false, 'untracked work is never rendered as no changes')
+})
+
+test('inspect 渲染分页续读、大改动只读分流提示，并遵守 paths 过滤与 statOnly 范围', async () => {
+  const page = { ok: true, worktree: worktreeSnapshot(), exists: true, aheadCount: 1, dirty: false,
+    commits: [{ hash: 'b00000', shortHash: 'b000001', subject: 'Big delivery' }], diffStat: ' a.txt | 300 +++',
+    changedFiles: [{ status: 'M', path: 'a.txt', added: 300, deleted: 0 }],
+    diffPatch: 'x'.repeat(100), diffTruncated: true, diffOffset: 100, diffTotalChars: 350, nextDiffOffset: 200,
+    stagedFiles: [], unstagedFiles: [], untrackedFiles: [] }
+  const { run } = fixture({ inspect: () => page })
+  const paged = text(await run({ action: 'inspect', worktreeId: 'wt-1', offset: 100, maxDiffChars: 1000 }))
+  assert.match(paged.split('\n')[0], /新增提交 1 个，差异已截断。$/)
+  for (const expected of ['分页续读：', '已展示字符区间 [100, 200)', '总字符数 350', 'offset: 200', 'paths', '无损还原',
+    TREE.worktreePath, '审阅分流：', '只读分流', '直接按表派发为只读任务', '先询问用户二选一', '放行读取工具由主代理亲自审阅']) {
+    assert.ok(paged.includes(expected), expected)
+  }
+  const filtered = text(await run({ action: 'inspect', worktreeId: 'wt-1', offset: 100, paths: ['a.txt'] }))
+  assert.ok(filtered.includes('分页续读：'))
+  assert.equal(filtered.includes('审阅分流：'), false, 'filtered pages no longer trigger the unfiltered truncation hint')
+
+  const eightFiles = Array.from({ length: 8 }, (_, index) => ({ status: 'M', path: `src/f${index}.js`, added: 1, deleted: 0 }))
+  const many = fixture({ inspect: () => ({ ...page, changedFiles: eightFiles, diffTruncated: false, nextDiffOffset: null,
+    diffPatch: 'small diff', diffOffset: 0, diffTotalChars: 10 }) })
+  const manyText = text(await many.run({ action: 'inspect', worktreeId: 'wt-1' }))
+  assert.match(manyText, /审阅分流：/)
+  assert.doesNotMatch(manyText, /分页续读：/)
+
+  const large = fixture({ inspect: () => ({ ...page, changedFiles: [page.changedFiles[0]], diffTruncated: false,
+    nextDiffOffset: null, diffPatch: 'y'.repeat(50), diffOffset: 0, diffTotalChars: 24001 }) })
+  assert.match(text(await large.run({ action: 'inspect', worktreeId: 'wt-1' })), /审阅分流：/)
+
+  const statOnlyResult = await many.run({ action: 'inspect', worktreeId: 'wt-1', statOnly: true })
+  const statOnlyText = text(statOnlyResult)
+  assert.equal(statOnlyText.includes('small diff'), false, 'statOnly never renders a diff body')
+  assert.ok(statOnlyText.includes('仅展示提交、统计与文件清单（statOnly），本次未生成差异正文'))
+  assert.equal(statOnlyText.includes('分页续读：'), false)
+
+  const legacy = text(await fixture().run({ action: 'inspect', worktreeId: 'wt-1' }))
+  assert.ok(legacy.includes('- one') && legacy.includes('- two') && legacy.includes('+new'))
+  assert.ok(legacy.includes('分页续读：'))
+  assert.doesNotMatch(legacy, /undefined/)
 })
 
 test('merge 成功传递策略和变更选项，时间线记录合回提交并锁定', async () => {

@@ -35,6 +35,9 @@ jobs:
           node -v
           npm -v
 
+      - name: Check generated client bundle
+        run: node scripts/build-client.mjs --check
+
       - name: Verify release tag matches package.json version
         shell: bash
         env:

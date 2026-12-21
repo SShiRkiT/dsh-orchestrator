@@ -13,6 +13,7 @@ import {
   parseSessionGovernanceResult,
   parseToolCatalogResult,
 } from '../lib/session-tools.js'
+import { CONFIG_FIELDS, parseSessionConfigPatch } from '../lib/config-schema.js'
 import { COLLABORATION_TOOLS, NATIVE_TEAM_TOOLS } from '../lib/gate.js'
 import { DEFAULT_ALLOWED_TOOLS } from '../lib/tool-surface.js'
 import { encodeRecordKey } from '../lib/state-store.js'
@@ -207,7 +208,6 @@ for (const preScenarioRouting of [false, true]) {
     if (preScenarioRouting) {
       delete config.scenarioRoutingEnabled
       delete config.scenarioRoutingEntries
-      config.mainRoute = { retired: 'ignored' }
     }
     const row = { sessionId: 'old', config, revision: 7, updatedAt: 100 }
     const facility = memoryFacility({ rows: new Map([[encodeRecordKey('old'), row]]) })
@@ -222,7 +222,6 @@ for (const preScenarioRouting of [false, true]) {
     const saved = await controller.setConfig('old', { superviseUnlimited: true }, old.revision)
     assert.equal(saved.config.delegateInheritContextEnabled, false)
     assert.equal(facility.rows.get(encodeRecordKey('old')).config.delegateInheritContextEnabled, false)
-    assert.equal(Object.hasOwn(facility.rows.get(encodeRecordKey('old')).config, 'mainRoute'), false)
     await controller.close()
     const reopened = create()
     t.after(() => reopened.close())
@@ -296,31 +295,85 @@ test('corrupt stored context inheritance values fail hydration without accepting
   }
 })
 
-test('historical mainRoute is ignored on load and disappears from subsequent writes', async (t) => {
+test('stored mainRoute and other unknown fields hydrate, stay in raw history on read, and save canonical config', async (t) => {
   const key = encodeRecordKey('legacy-root')
   const workerRoute = { provider: 'worker', model: 'retained' }
-  const rows = new Map([[key, {
+  const row = {
     sessionId: 'legacy-root', revision: 7, updatedAt: 100,
-    config: { mainRoute: { obsolete: 'unvalidated' }, workerRoute, readOnlyEnabled: true, allowedTools: ['read'] },
-  }]])
+    config: {
+      mainRoute: { obsolete: 'unvalidated' },
+      retiredScenarioRoutes: [{ scenario: '旧场景', provider: 'retired', model: 'pinned' }],
+      workerRoute, readOnlyEnabled: true, allowedTools: ['read'],
+    },
+  }
+  const stored = structuredClone(row)
+  const rows = new Map([[key, row]])
   const facility = memoryFacility({ rows })
-  const controller = createSessionTools({ facility })
+  const currentSelection = t.mock.fn()
+  const mutate = t.mock.fn()
+  const select = t.mock.fn()
+  const resolveCallConfig = t.mock.fn()
+  const controller = createSessionTools({ facility, ctx: {
+    agentDefaultModel: { currentSelection, mutate }, llm: { resolveCallConfig },
+    agents: new Map([['legacy-root', { id: 'legacy-root', session: { id: 'legacy-root' }, model: { select } }]]),
+  } })
   t.after(() => controller.close())
+  assert.throws(() => parseSessionConfigPatch({ mainRoute: null }), /unknown config field: mainRoute/)
+  assert.deepEqual(parseSessionConfigPatch({ mainRoute: null, readOnlyEnabled: true }, { ignoreUnknown: true }), { readOnlyEnabled: true })
+  const descriptors = createSessionToolsDescriptors()
+  const parsePatch = descriptors.find(({ method }) => method === 'setConfig').parameters
+    .find(({ name }) => name === 'config').codec.create().parse
+  const parseState = descriptors.find(({ method }) => method === 'get').result.create().parse
   const state = await controller.get('legacy-root')
   assert.equal(state.storageReady, true)
   assert.equal(state.enabled, true)
   assert.equal(state.revision, 7)
-  assert.deepEqual(state.config, { ...defaultConfig(['read']), workerRoute, readOnlyEnabled: true })
+  assert.deepEqual(state.config.workerRoute, workerRoute)
+  assert.equal(state.config.readOnlyEnabled, true)
+  assert.deepEqual(state.config.allowedTools, ['read'])
   assert.equal(Object.hasOwn(state.config, 'mainRoute'), false)
-  assert.equal(Object.hasOwn(rows.get(key).config, 'mainRoute'), true, 'reading does not rewrite history')
+  assert.equal(Object.hasOwn(state.config, 'retiredScenarioRoutes'), false)
+  assert.deepEqual(parseState(state), state)
+  assert.deepEqual(rows.get(key), stored, 'reading does not rewrite history')
+  assert.throws(() => parseState({ ...state, config: { ...state.config, mainRoute: null } }), TypeError)
+  for (const [field, patch] of [
+    ['mainRoute', { mainRoute: null }],
+    ['mainRoute', { mainRoute: { provider: 'p', model: 'm' } }],
+    ['retiredScenarioRoutes', { retiredScenarioRoutes: [] }],
+  ]) {
+    assert.throws(() => parsePatch(patch), new RegExp(`unknown config field: ${field}`))
+    const rejected = await controller.setConfig(state.sessionId, patch, state.revision)
+    assert.equal(rejected.error.code, 'INVALID_ARGUMENT')
+    assert.equal(rejected.error.message, `unknown config field: ${field}`)
+    assert.deepEqual(rows.get(key), stored, 'a rejected write leaves the stored row untouched')
+  }
+  const mixed = await controller.setConfig('legacy-root', { readOnlyEnabled: false, mainRoute: null }, state.revision)
+  assert.equal(mixed.error.code, 'INVALID_ARGUMENT')
+  assert.equal(mixed.error.message, 'unknown config field: mainRoute')
+  assert.deepEqual(rows.get(key), stored, 'a mixed patch is rejected as a whole')
   const saved = await controller.setConfig(state.sessionId, { superviseUnlimited: true }, state.revision)
+  assert.equal(saved.error, undefined)
+  assert.equal(saved.storageReady, true)
+  assert.equal(saved.enabled, true)
   assert.equal(saved.revision, 8)
-  assert.equal(Object.hasOwn(rows.get(key).config, 'mainRoute'), false)
-  assert.deepEqual(rows.get(key).config.workerRoute, workerRoute)
+  assert.equal(saved.config.superviseUnlimited, true)
+  assert.equal(saved.config.readOnlyEnabled, true)
+  assert.deepEqual(saved.config.workerRoute, workerRoute)
+  assert.deepEqual(saved.config.allowedTools, ['read'])
+  assert.deepEqual(Object.keys(saved.config).sort(), [...CONFIG_FIELDS].sort())
+  const persisted = rows.get(key)
+  assert.equal(persisted.revision, 8)
+  assert.deepEqual(Object.keys(persisted).sort(), ['config', 'revision', 'sessionId', 'updatedAt'])
+  assert.deepEqual(persisted.config, { workerRoute, readOnlyEnabled: true, allowedTools: ['read'], superviseUnlimited: true })
+  assert.equal(Object.hasOwn(persisted.config, 'mainRoute'), false)
+  assert.equal(Object.hasOwn(persisted.config, 'retiredScenarioRoutes'), false)
   await controller.close()
   const reopened = createSessionTools({ facility })
   t.after(() => reopened.close())
-  assert.deepEqual(await reopened.get(state.sessionId), saved)
+  const again = await reopened.get(state.sessionId)
+  assert.deepEqual(again, saved)
+  assert.deepEqual(rows.get(key), persisted)
+  for (const fn of [currentSelection, mutate, select, resolveCallConfig]) assert.equal(fn.mock.callCount(), 0)
 })
 
 test('scenario settings are normalized, copied, bounded and validated before storage', async (t) => {

@@ -502,7 +502,6 @@ test('failed stage preserves evidence and can continue like an ordinary child', 
     const row = storage.rows('delegates').find((entry) => entry.childId === childId)
     assert.equal(row.batchStage.ok, false)
     assert.equal(row.batchStage.batchResultId, row.batchResultId)
-    assert.equal(Object.hasOwn(row, 'batchOrigin'), false)
     assert.equal(row.leaseState, 'released')
     assert.equal((await host.preMessage(name)).kind, 'continue')
     assert.notEqual((await host.send(name)).isError, true)

@@ -49,8 +49,8 @@ function repo(t) {
   return { dir, baseCommit: commit(dir, 'Initial') }
 }
 
-function create(manager, dir, options = {}) {
-  const result = manager.create({ sourceCwd: dir, workspaceRoot: dir, ...options })
+async function create(manager, dir, options = {}) {
+  const result = await manager.create({ sourceCwd: dir, workspaceRoot: dir, ...options })
   assert.equal(result.ok, true, JSON.stringify(result))
   return result.worktree
 }
@@ -59,39 +59,39 @@ function assertBranchGone(dir, branch) {
   assert.equal(git(dir, 'branch', '--list', branch), '')
 }
 
-test('probeGitRepo distinguishes normal, nested, detached, unborn and outside directories', (t) => {
+test('probeGitRepo distinguishes normal, nested, detached, unborn and outside directories', async (t) => {
   const outside = temp(t)
-  assert.deepEqual(probeGitRepo(outside), {
+  assert.deepEqual(await probeGitRepo(outside), {
     isGit: false, repoRoot: null, gitDir: null, gitCommonDir: null, isLinkedWorktree: false,
     headCommit: null, headBranch: null,
     subPath: '', reason: 'not-git-repo',
   })
   const empty = init(temp(t))
-  assert.deepEqual(probeGitRepo(empty), {
+  assert.deepEqual(await probeGitRepo(empty), {
     isGit: true, repoRoot: empty, gitDir: fs.realpathSync.native(path.join(empty, '.git')),
     gitCommonDir: fs.realpathSync.native(path.join(empty, '.git')), isLinkedWorktree: false,
     headCommit: null, headBranch: 'main', subPath: '', reason: 'unborn-head',
   })
   const { dir, baseCommit } = repo(t)
-  const nested = probeGitRepo(path.join(dir, 'nested'))
+  const nested = await probeGitRepo(path.join(dir, 'nested'))
   assert.deepEqual(nested, {
     isGit: true, repoRoot: dir, gitDir: fs.realpathSync.native(path.join(dir, '.git')),
     gitCommonDir: fs.realpathSync.native(path.join(dir, '.git')), isLinkedWorktree: false,
     headCommit: baseCommit, headBranch: 'main', subPath: 'nested', reason: null,
   })
-  assert.equal(probeGitRepo(dir).subPath, '')
+  assert.equal((await probeGitRepo(dir)).subPath, '')
   git(dir, 'switch', '--detach', baseCommit)
-  assert.equal(probeGitRepo(dir).headBranch, null)
+  assert.equal((await probeGitRepo(dir)).headBranch, null)
   const manager = createWorktreeManager()
-  assert.equal(manager.create({ sourceCwd: outside }).code, 'not-git-repo')
-  assert.equal(manager.create({ sourceCwd: empty }).code, 'unborn-head')
+  assert.equal((await manager.create({ sourceCwd: outside })).code, 'not-git-repo')
+  assert.equal((await manager.create({ sourceCwd: empty })).code, 'unborn-head')
 })
 
-test('create registers a clean, independently checked-out worktree and maps the source subdirectory', (t) => {
+test('create registers a clean, independently checked-out worktree and maps the source subdirectory', async (t) => {
   const { dir, baseCommit } = repo(t)
   const manager = createWorktreeManager({ now: () => 101, newId: () => 'abcdef01-2345' })
   const sourceCwd = path.join(dir, 'nested')
-  const created = create(manager, dir, { sourceCwd, label: 'unit', parentId: 'parent', childId: 'old',
+  const created = await create(manager, dir, { sourceCwd, label: 'unit', parentId: 'parent', childId: 'old',
     batchId: 'batch', itemIndex: 0 })
   const expected = path.join(dir, WORKTREE_POOL_DIRNAME, WORKTREE_POOL_SUBDIR, 'wt-abcdef01')
   assert.deepEqual(created, {
@@ -120,39 +120,39 @@ test('create registers a clean, independently checked-out worktree and maps the 
   assert.ok(fs.existsSync(expected))
 })
 
-test('create falls back for untracked source paths and accepts a linked source anchored to its own checkout', (t) => {
+test('create falls back for untracked source paths and accepts a linked source anchored to its own checkout', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
   const localOnly = path.join(dir, 'local-only')
   fs.mkdirSync(localOnly)
-  assert.equal(manager.create({ sourceCwd: localOnly, workspaceRoot: localOnly }).code, 'worktree-outside-workspace')
-  const worktree = create(manager, dir, { sourceCwd: localOnly })
+  assert.equal((await manager.create({ sourceCwd: localOnly, workspaceRoot: localOnly })).code, 'worktree-outside-workspace')
+  const worktree = await create(manager, dir, { sourceCwd: localOnly })
   assert.equal(worktree.execCwd, worktree.worktreePath)
   const commonDir = fs.realpathSync.native(path.join(dir, '.git'))
-  const linkedProbe = probeGitRepo(worktree.worktreePath)
+  const linkedProbe = await probeGitRepo(worktree.worktreePath)
   assert.equal(linkedProbe.isLinkedWorktree, true)
   assert.equal(linkedProbe.gitCommonDir, commonDir)
   assert.notEqual(path.join(linkedProbe.gitDir), commonDir)
-  const linked = manager.create({ sourceCwd: worktree.worktreePath, workspaceRoot: worktree.worktreePath })
+  const linked = await manager.create({ sourceCwd: worktree.worktreePath, workspaceRoot: worktree.worktreePath })
   assert.equal(linked.ok, true, JSON.stringify(linked))
   assert.equal(linked.worktree.repoRoot, fs.realpathSync.native(worktree.worktreePath))
   assert.equal(linked.worktree.gitCommonDir, commonDir)
   assert.equal(linked.worktree.baseBranch, worktree.branch)
 })
 
-test('create rejects a pool junction escaping the workspace without writing to the target', (t) => {
+test('create rejects a pool junction escaping the workspace without writing to the target', async (t) => {
   const { dir } = repo(t)
   const outside = temp(t)
   fs.symlinkSync(outside, path.join(dir, WORKTREE_POOL_DIRNAME), process.platform === 'win32' ? 'junction' : 'dir')
-  const result = createWorktreeManager().create({ sourceCwd: dir, workspaceRoot: dir })
+  const result = await createWorktreeManager().create({ sourceCwd: dir, workspaceRoot: dir })
   assert.equal(result.code, 'worktree-outside-workspace')
   assert.deepEqual(fs.readdirSync(outside), [])
 })
 
-test('inspect includes commits and dirty categories, limits the patch, and tolerates a removed directory', (t) => {
+test('inspect includes commits and dirty categories, limits the patch, and tolerates a removed directory', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir, { childId: 'review-child' })
+  const wt = await create(manager, dir, { childId: 'review-child' })
   write(wt.worktreePath, 'new-committed.txt', 'one line\n')
   const hash = commit(wt.worktreePath, 'Deliver a commit')
   write(wt.worktreePath, 'new-more.txt', 'two lines\n')
@@ -161,12 +161,12 @@ test('inspect includes commits and dirty categories, limits the patch, and toler
   git(wt.worktreePath, 'add', '--', 'staged.txt')
   write(wt.worktreePath, 'unstaged.txt', 'work in progress '.repeat(40))
   write(wt.worktreePath, '一 个未跟踪文件.txt', 'untracked\n')
-  const current = manager.inspect('review-child', { maxDiffChars: 12, maxCommits: 1 })
+  const current = await manager.inspect('review-child', { maxDiffChars: 12, maxCommits: 1 })
   assert.equal(current.ok, true, JSON.stringify(current))
   assert.equal(current.headCommit, newest)
   assert.equal(current.aheadCount, 2)
   assert.deepEqual(current.commits.map(({ subject }) => subject), ['Another commit'])
-  assert.equal(manager.inspect(wt.id).commits[1].hash, hash)
+  assert.equal((await manager.inspect(wt.id)).commits[1].hash, hash)
   assert.deepEqual(current.stagedFiles, ['staged.txt'])
   assert.deepEqual(current.unstagedFiles, ['unstaged.txt'])
   assert.deepEqual(current.untrackedFiles, ['一 个未跟踪文件.txt'])
@@ -174,18 +174,161 @@ test('inspect includes commits and dirty categories, limits the patch, and toler
   assert.match(current.diffStat, /new-committed\.txt/)
   assert.equal(current.diffPatch.length, 12)
   assert.equal(current.diffTruncated, true)
-  manager.discard(wt.id, { force: true })
-  const removed = manager.inspect(wt.id)
+  await manager.discard(wt.id, { force: true })
+  const removed = await manager.inspect(wt.id)
   assert.equal(removed.ok, true)
   assert.equal(removed.exists, false)
   assert.equal(removed.dirty, false)
+  assert.deepEqual(
+    { changedFiles: removed.changedFiles, diffOffset: removed.diffOffset, diffTotalChars: removed.diffTotalChars,
+      nextDiffOffset: removed.nextDiffOffset, diffTruncated: removed.diffTruncated },
+    { changedFiles: [], diffOffset: 0, diffTotalChars: 0, nextDiffOffset: null, diffTruncated: false },
+  )
 })
 
-test('settlement timestamps are refreshed and cannot reopen closed worktrees', (t) => {
+test('inspect filters paths, pages the full patch losslessly, skips patches for statOnly and reports changedFiles', async (t) => {
+  const { dir } = repo(t)
+  const manager = createWorktreeManager()
+  const wt = await create(manager, dir, { childId: 'review-child' })
+  const body = ['base', ...Array.from({ length: 120 }, (_, index) => `line ${index + 1}`)].join('\n') + '\n'
+  write(wt.worktreePath, 'nested/base.txt', body)
+  write(wt.worktreePath, 'docs/说明 文件.txt', '新增一行\n第二行\n')
+  git(wt.worktreePath, 'mv', 'staged.txt', 'renamed.txt')
+  fs.rmSync(path.join(wt.worktreePath, 'unstaged.txt'))
+  write(wt.worktreePath, 'assets/blob.bin', Buffer.from([0, 1, 2, 0, 255, 10]))
+  commit(wt.worktreePath, 'Broad delivery')
+  fs.appendFileSync(path.join(wt.worktreePath, 'nested/base.txt'), 'working tree tail\n')
+  write(wt.worktreePath, 'notes/untracked.txt', 'not part of git diff\n')
+
+  const full = await manager.inspect('review-child', { maxDiffChars: 64000 })
+  assert.equal(full.ok, true, JSON.stringify(full))
+  const byPath = Object.fromEntries(full.changedFiles.map((file) => [file.path, file]))
+  assert.deepEqual(byPath['assets/blob.bin'], { status: 'A', path: 'assets/blob.bin', added: null, deleted: null })
+  assert.deepEqual(byPath['docs/说明 文件.txt'], { status: 'A', path: 'docs/说明 文件.txt', added: 2, deleted: 0 })
+  assert.equal(byPath['nested/base.txt'].status, 'M')
+  assert.equal(byPath['nested/base.txt'].added, 121)
+  assert.equal(byPath['nested/base.txt'].deleted, 0)
+  assert.equal(byPath['renamed.txt'].status, 'R100')
+  assert.equal(byPath['renamed.txt'].added, 0)
+  assert.equal(byPath['renamed.txt'].deleted, 0)
+  assert.deepEqual(byPath['unstaged.txt'], { status: 'D', path: 'unstaged.txt', added: 0, deleted: 1 })
+  assert.deepEqual(Object.keys(byPath).sort(), ['assets/blob.bin', 'docs/说明 文件.txt', 'nested/base.txt', 'renamed.txt', 'unstaged.txt'])
+  assert.equal(full.diffTotalChars, full.diffPatch.length)
+  assert.ok(full.diffTotalChars > 1000)
+  assert.equal(full.diffOffset, 0)
+  assert.equal(full.diffTruncated, false)
+  assert.equal(full.nextDiffOffset, null)
+  assert.match(full.diffPatch, /\+working tree tail/)
+  assert.match(full.diffPatch, /\+line 120/)
+  assert.match(full.diffPatch, /Binary files .*assets\/blob\.bin differ/)
+
+  const size = 97
+  const pages = []
+  let offset = 0
+  let pagesRead = 0
+  while (offset !== null && pagesRead < 100) {
+    const page = await manager.inspect(wt.id, { maxDiffChars: size, diffOffset: offset })
+    assert.equal(page.ok, true)
+    assert.equal(page.diffOffset, offset)
+    assert.equal(page.diffTotalChars, full.diffTotalChars)
+    assert.ok(page.diffPatch.length <= size)
+    assert.equal(page.nextDiffOffset, offset + size < full.diffTotalChars ? offset + size : null)
+    assert.equal(page.diffTruncated, page.nextDiffOffset !== null)
+    pages.push(page.diffPatch)
+    offset = page.nextDiffOffset
+    pagesRead += 1
+  }
+  assert.ok(pages.length > 3)
+  assert.equal(pages.join(''), full.diffPatch, 'sequential pages concatenate to the complete diff')
+  const beyond = await manager.inspect(wt.id, { maxDiffChars: size, diffOffset: full.diffTotalChars + 5 })
+  assert.deepEqual({ patch: beyond.diffPatch, offset: beyond.diffOffset, next: beyond.nextDiffOffset, truncated: beyond.diffTruncated },
+    { patch: '', offset: full.diffTotalChars + 5, next: null, truncated: false })
+
+  const filtered = await manager.inspect(wt.id, { paths: ['nested'], maxDiffChars: 64000 })
+  assert.equal(filtered.ok, true)
+  assert.deepEqual(filtered.changedFiles.map((file) => file.path), ['nested/base.txt'])
+  assert.match(filtered.diffStat, /nested\/base\.txt/)
+  assert.match(filtered.diffPatch, /working tree tail/)
+  assert.doesNotMatch(filtered.diffPatch, /blob\.bin|renamed\.txt|说明 文件/)
+  assert.ok(filtered.diffTotalChars < full.diffTotalChars)
+  const filteredFile = await manager.inspect(wt.id, { statOnly: true, paths: ['assets/blob.bin'] })
+  assert.deepEqual(filteredFile.changedFiles, [{ status: 'A', path: 'assets/blob.bin', added: null, deleted: null }])
+  assert.match(filteredFile.diffStat, /blob\.bin/)
+
+  const statOnly = await manager.inspect(wt.id, { statOnly: true, diffOffset: 50, maxDiffChars: 5 })
+  assert.equal(statOnly.ok, true)
+  assert.deepEqual(
+    { diffPatch: statOnly.diffPatch, diffTruncated: statOnly.diffTruncated, diffOffset: statOnly.diffOffset,
+      diffTotalChars: statOnly.diffTotalChars, nextDiffOffset: statOnly.nextDiffOffset },
+    { diffPatch: '', diffTruncated: false, diffOffset: 0, diffTotalChars: 0, nextDiffOffset: null },
+  )
+  assert.equal(statOnly.changedFiles.length, full.changedFiles.length)
+  assert.ok(statOnly.diffStat.length > 0)
+  assert.equal(statOnly.aheadCount, 1)
+  assert.equal(statOnly.dirty, true)
+  assert.deepEqual(statOnly.untrackedFiles, ['notes/untracked.txt'])
+})
+
+test('summarizeChanges reports tracked and untracked work, caps files, and returns null safely', async (t) => {
+  const { dir } = repo(t)
+  const manager = createWorktreeManager()
+  const wt = await create(manager, dir, { childId: 'review-child' })
+  assert.deepEqual(manager.summarizeChanges('review-child'), {
+    id: wt.id, branch: wt.branch, worktreePath: wt.worktreePath, aheadCount: 0, dirty: false,
+    fileCount: 0, added: 0, deleted: 0, files: [], truncatedFiles: false,
+  })
+
+  write(wt.worktreePath, 'nested/base.txt', 'base\n' + Array.from({ length: 600 }, (_, index) => `line ${index}`).join('\n') + '\n')
+  write(wt.worktreePath, 'untracked.txt', 'new file\n')
+  write(wt.worktreePath, 'untracked-two.txt', 'another\n')
+  const summary = manager.summarizeChanges('review-child')
+  assert.equal(summary.id, wt.id)
+  assert.equal(summary.branch, wt.branch)
+  assert.equal(summary.worktreePath, wt.worktreePath)
+  assert.equal(summary.aheadCount, 0)
+  assert.equal(summary.dirty, true)
+  assert.equal(summary.fileCount, 3)
+  assert.equal(summary.added, 600)
+  assert.equal(summary.deleted, 0)
+  assert.equal(summary.truncatedFiles, false)
+  assert.deepEqual(summary.files[0], { status: 'M', path: 'nested/base.txt' })
+  assert.deepEqual(summary.files.slice(1).sort((left, right) => left.path.localeCompare(right.path)), [
+    { status: '??', path: 'untracked-two.txt' }, { status: '??', path: 'untracked.txt' },
+  ])
+
+  const firstOnly = manager.summarizeChanges(wt.id, { maxFiles: 1 })
+  assert.equal(firstOnly.fileCount, 3)
+  assert.deepEqual(firstOnly.files, [{ status: 'M', path: 'nested/base.txt' }])
+  assert.equal(firstOnly.truncatedFiles, true)
+  const none = manager.summarizeChanges(wt.id, { maxFiles: 0 })
+  assert.deepEqual(none.files, [])
+  assert.equal(none.truncatedFiles, true)
+  assert.equal(none.fileCount, 3)
+
+  git(wt.worktreePath, 'add', '--', 'nested/base.txt')
+  git(wt.worktreePath, 'commit', '-m', 'Tracked delivery')
+  assert.equal(manager.summarizeChanges('review-child').aheadCount, 1)
+  const onlyUntracked = await create(manager, dir, { childId: 'untracked-child' })
+  write(onlyUntracked.worktreePath, 'draft.txt', 'draft\n')
+  const untrackedSummary = manager.summarizeChanges('untracked-child')
+  assert.equal(untrackedSummary.aheadCount, 0)
+  assert.equal(untrackedSummary.dirty, true)
+  assert.equal(untrackedSummary.fileCount, 1)
+  assert.deepEqual(untrackedSummary.files, [{ status: '??', path: 'draft.txt' }])
+
+  assert.equal(manager.summarizeChanges('unknown'), null)
+  fs.rmSync(wt.worktreePath, { recursive: true, force: true })
+  assert.equal(manager.summarizeChanges('review-child'), null)
+  const notCheckout = createWorktreeManager()
+  notCheckout.hydrateRecords([{ id: 'wt-bad', parentId: 'p', state: 'active', worktreePath: 'bad', branch: 'other' }])
+  assert.equal(notCheckout.summarizeChanges('wt-bad'), null)
+})
+
+test('settlement timestamps are refreshed and cannot reopen closed worktrees', async (t) => {
   const { dir } = repo(t)
   let now = 100
   const manager = createWorktreeManager({ now: () => now })
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   now = 200
   const first = manager.markReadyForReview(wt.id)
   assert.equal(first.state, 'ready_for_review')
@@ -197,34 +340,34 @@ test('settlement timestamps are refreshed and cannot reopen closed worktrees', (
   assert.equal(latest.state, 'ready_for_review')
   assert.equal(latest.settledAt, 300)
   assert.equal(latest.updatedAt, 300)
-  const inspected = manager.inspect(wt.id)
+  const inspected = await manager.inspect(wt.id)
   assert.equal(inspected.aheadCount, 1)
   assert.equal(inspected.dirty, false)
   assert.equal(first.settledAt, 200)
 
-  const merged = manager.merge(wt.id)
+  const merged = await manager.merge(wt.id)
   assert.equal(merged.worktree.state, 'merged')
   now = 400
   assert.equal(manager.markReadyForReview(wt.id), merged.worktree)
   assert.equal(manager.reopenForRetry(wt.id), merged.worktree)
-  const discarded = manager.discard(wt.id, { force: true })
+  const discarded = await manager.discard(wt.id, { force: true })
   assert.equal(discarded.worktree.state, 'discarded')
   now = 500
   assert.equal(manager.markReadyForReview(wt.id), discarded.worktree)
   assert.equal(manager.reopenForRetry(wt.id), discarded.worktree)
 })
 
-test('merge refuses active or unknown strategies, reports noop, and merges with two parents and cleanup', (t) => {
+test('merge refuses active or unknown strategies, reports noop, and merges with two parents and cleanup', async (t) => {
   const { dir, baseCommit } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir, { childId: 'done' })
-  assert.equal(manager.merge(wt.id, { strategy: 'unknown' }).code, 'worktree-invalid-strategy')
-  assert.equal(manager.merge(wt.id).code, 'worktree-active')
+  const wt = await create(manager, dir, { childId: 'done' })
+  assert.equal((await manager.merge(wt.id, { strategy: 'unknown' })).code, 'worktree-invalid-strategy')
+  assert.equal((await manager.merge(wt.id)).code, 'worktree-active')
   write(wt.worktreePath, 'deliver.txt', 'delivery\n')
   const worktreeHead = commit(wt.worktreePath, 'Finish delivery')
   assert.equal(manager.markReadyForReview(wt.id, { violations: 0 }).state, 'ready_for_review')
   assert.equal(fs.existsSync(wt.worktreePath), true)
-  const result = manager.merge('done')
+  const result = await manager.merge('done')
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(result.cleaned, true)
   assert.equal(result.worktree.state, 'merged')
@@ -233,27 +376,27 @@ test('merge refuses active or unknown strategies, reports noop, and merges with 
   assert.equal(fs.readFileSync(path.join(dir, 'deliver.txt'), 'utf8'), 'delivery\n')
   assert.equal(fs.existsSync(wt.worktreePath), false)
   assertBranchGone(dir, wt.branch)
-  assert.equal(manager.merge(wt.id).code, 'worktree-already-closed')
+  assert.equal((await manager.merge(wt.id)).code, 'worktree-already-closed')
   assert.equal(manager.isChildLocked('done').locked, true)
   assert.equal(manager.list({ includeClosed: false }).length, 0)
-  const empty = create(manager, dir)
+  const empty = await create(manager, dir)
   manager.markReadyForReview(empty.id)
-  const noop = manager.merge(empty.id)
+  const noop = await manager.merge(empty.id)
   assert.equal(noop.ok, true)
   assert.equal(noop.noop, true)
   assert.equal(noop.merged, false)
 })
 
-test('squash creates one single-parent commit and removes the directory and managed branch in one step', (t) => {
+test('squash creates one single-parent commit and removes the directory and managed branch in one step', async (t) => {
   const { dir, baseCommit } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   write(wt.worktreePath, 'first.txt', 'first\n')
   commit(wt.worktreePath, 'First delivery')
   write(wt.worktreePath, 'second.txt', 'second\n')
   const tip = commit(wt.worktreePath, 'Second delivery')
   manager.markReadyForReview(wt.id)
-  const result = manager.merge(wt.id, { strategy: 'squash', commitMessage: 'Squash delivery' })
+  const result = await manager.merge(wt.id, { strategy: 'squash', commitMessage: 'Squash delivery' })
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(result.merged, true, JSON.stringify(result))
   assert.equal(result.cleaned, true)
@@ -265,7 +408,7 @@ test('squash creates one single-parent commit and removes the directory and mana
   assert.equal(fs.existsSync(wt.worktreePath), false)
   assertBranchGone(dir, wt.branch)
   assert.equal(manager.list({ includeClosed: false }).length, 0)
-  const duplicate = manager.merge(wt.id, { strategy: 'squash' })
+  const duplicate = await manager.merge(wt.id, { strategy: 'squash' })
   assert.equal(duplicate.code, 'worktree-already-closed')
   assert.equal(duplicate.mergeCommit, result.mergeCommit)
   assert.match(duplicate.message, /已合回.*不要重复合并/)
@@ -277,7 +420,7 @@ test('squash creates one single-parent commit and removes the directory and mana
   assert.equal(git(dir, 'rev-parse', 'HEAD'), result.mergeCommit)
 })
 
-test('squash cleanup failure after the mainline commit stays cleanup_failed until forced discard', (t) => {
+test('squash cleanup failure after the mainline commit stays cleanup_failed until forced discard', async (t) => {
   const { dir, baseCommit } = repo(t)
   let failBranchCleanup = true
   const manager = createWorktreeManager({
@@ -289,11 +432,11 @@ test('squash cleanup failure after the mainline commit stays cleanup_failed unti
       return git(cwd, ...args)
     },
   })
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   write(wt.worktreePath, 'deliver.txt', 'delivery\n')
   const tip = commit(wt.worktreePath, 'Finish delivery')
   manager.markReadyForReview(wt.id)
-  const result = manager.merge(wt.id, { strategy: 'squash', commitMessage: 'Squash delivery' })
+  const result = await manager.merge(wt.id, { strategy: 'squash', commitMessage: 'Squash delivery' })
   assert.equal(result.ok, false)
   assert.equal(result.code, 'worktree-cleanup-failed')
   assert.equal(result.merged, true)
@@ -309,12 +452,12 @@ test('squash cleanup failure after the mainline commit stays cleanup_failed unti
   assert.equal(git(dir, 'branch', '--list', wt.branch).trim(), wt.branch)
   assert.equal(git(dir, 'rev-parse', wt.branch), tip)
   assert.equal(manager.list({ includeClosed: false })[0].id, wt.id)
-  const duplicate = manager.merge(wt.id, { strategy: 'squash' })
+  const duplicate = await manager.merge(wt.id, { strategy: 'squash' })
   assert.equal(duplicate.code, 'worktree-already-closed')
   assert.equal(duplicate.mergeCommit, result.mergeCommit)
   assert.match(duplicate.message, /已合回.*不要重复合并.*discard.*force: true/)
   assert.equal(git(dir, 'rev-parse', 'HEAD'), result.mergeCommit)
-  const discarded = manager.discard(wt.id, { force: true })
+  const discarded = await manager.discard(wt.id, { force: true })
   assert.equal(discarded.ok, true, JSON.stringify(discarded))
   assert.equal(discarded.discarded, true)
   assert.equal(discarded.worktree.state, 'discarded')
@@ -325,14 +468,14 @@ test('squash cleanup failure after the mainline commit stays cleanup_failed unti
   assert.equal(git(dir, 'rev-parse', 'HEAD'), result.mergeCommit)
 })
 
-test('ff-only fast-forwards and can retain the worktree for review', (t) => {
+test('ff-only fast-forwards and can retain the worktree for review', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   write(wt.worktreePath, 'ff.txt', 'fast-forward\n')
   const tip = commit(wt.worktreePath, 'FF delivery')
   manager.markReadyForReview(wt.id)
-  const result = manager.merge(wt.id, { strategy: 'ff-only', deleteAfterMerge: false })
+  const result = await manager.merge(wt.id, { strategy: 'ff-only', deleteAfterMerge: false })
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(result.mergeCommit, tip)
   assert.equal(result.cleaned, false)
@@ -341,24 +484,24 @@ test('ff-only fast-forwards and can retain the worktree for review', (t) => {
   assert.ok(fs.existsSync(wt.worktreePath))
 })
 
-test('merge protects dirty worktree and source, then auto-commits staged and untracked changes', (t) => {
+test('merge protects dirty worktree and source, then auto-commits staged and untracked changes', async (t) => {
   const { dir, baseCommit } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   write(wt.worktreePath, 'staged.txt', 'staged delivery\n')
   git(wt.worktreePath, 'add', '--', 'staged.txt')
   write(wt.worktreePath, 'dirty.txt', 'untracked delivery\n')
   manager.markReadyForReview(wt.id)
-  const refused = manager.merge(wt.id)
+  const refused = await manager.merge(wt.id)
   assert.equal(refused.code, 'worktree-dirty')
   assert.deepEqual(refused.dirtyFiles.sort(), ['dirty.txt', 'staged.txt'])
   write(dir, 'main-only.txt', 'user change\n')
-  const protectedResult = manager.merge(wt.id, { autoStageDirty: true })
+  const protectedResult = await manager.merge(wt.id, { autoStageDirty: true })
   assert.equal(protectedResult.code, 'source-repo-dirty')
   assert.deepEqual(protectedResult.dirtyFiles, ['main-only.txt'])
   assert.equal(git(wt.worktreePath, 'rev-parse', 'HEAD'), baseCommit)
   fs.unlinkSync(path.join(dir, 'main-only.txt'))
-  const result = manager.merge(wt.id, { autoStageDirty: true })
+  const result = await manager.merge(wt.id, { autoStageDirty: true })
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(result.autoCommitted, true)
   assert.equal(fs.readFileSync(path.join(dir, 'dirty.txt'), 'utf8'), 'untracked delivery\n')
@@ -366,16 +509,16 @@ test('merge protects dirty worktree and source, then auto-commits staged and unt
 })
 
 for (const strategy of ['merge', 'squash']) {
-  test(`${strategy} conflict restores the clean source while preserving the worktree and branch`, (t) => {
+  test(`${strategy} conflict restores the clean source while preserving the worktree and branch`, async (t) => {
     const { dir } = repo(t)
     const manager = createWorktreeManager()
-    const wt = create(manager, dir)
+    const wt = await create(manager, dir)
     write(wt.worktreePath, 'nested/base.txt', 'worker version\n')
     const workerTip = commit(wt.worktreePath, 'Worker version')
     write(dir, 'nested/base.txt', 'main version\n')
     const mainTip = commit(dir, 'Main version')
     manager.markReadyForReview(wt.id)
-    const result = manager.merge(wt.id, { strategy })
+    const result = await manager.merge(wt.id, { strategy })
     assert.equal(result.code, 'merge-conflict', JSON.stringify(result))
     assert.deepEqual(result.conflictFiles, ['nested/base.txt'])
     assert.equal(result.worktree.state, 'merge_conflict')
@@ -387,18 +530,18 @@ for (const strategy of ['merge', 'squash']) {
   })
 }
 
-test('merge honors pre-merge-commit and rolls back a rejected source merge', (t) => {
+test('merge honors pre-merge-commit and rolls back a rejected source merge', async (t) => {
   const { dir, baseCommit } = repo(t)
   const hooks = path.join(dir, '.git', 'test-hooks')
   write(hooks, 'pre-merge-commit', '#!/bin/sh\necho rtree-guard-rejected >&2\nexit 1\n')
   fs.chmodSync(path.join(hooks, 'pre-merge-commit'), 0o755)
   git(dir, 'config', 'core.hooksPath', hooks)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   write(wt.worktreePath, 'hook-blocked.txt', 'not merged\n')
   commit(wt.worktreePath, 'Blocked by hook')
   manager.markReadyForReview(wt.id)
-  const result = manager.merge(wt.id)
+  const result = await manager.merge(wt.id)
   assert.equal(result.code, 'worktree-merge-failed', JSON.stringify(result))
   assert.match(result.message, /rtree-guard-rejected/)
   assert.equal(git(dir, 'rev-parse', 'HEAD'), baseCommit)
@@ -406,17 +549,17 @@ test('merge honors pre-merge-commit and rolls back a rejected source merge', (t)
   assert.ok(fs.existsSync(wt.worktreePath))
 })
 
-test('discard protects active, dirty and unmerged work; explicit force closes and locks the child', (t) => {
+test('discard protects active, dirty and unmerged work; explicit force closes and locks the child', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir, { childId: 'child' })
-  assert.equal(manager.discard(wt.id).code, 'worktree-active')
+  const wt = await create(manager, dir, { childId: 'child' })
+  assert.equal((await manager.discard(wt.id)).code, 'worktree-active')
   write(wt.worktreePath, 'discard.txt', 'data\n')
   manager.markReadyForReview(wt.id)
-  assert.equal(manager.discard(wt.id).code, 'worktree-dirty')
+  assert.equal((await manager.discard(wt.id)).code, 'worktree-dirty')
   commit(wt.worktreePath, 'Unmerged delivery')
-  assert.equal(manager.discard(wt.id).code, 'worktree-unmerged')
-  const result = manager.discard('child', { force: true })
+  assert.equal((await manager.discard(wt.id)).code, 'worktree-unmerged')
+  const result = await manager.discard('child', { force: true })
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(result.worktree.state, 'discarded')
   assert.equal(result.discarded, true)
@@ -426,23 +569,23 @@ test('discard protects active, dirty and unmerged work; explicit force closes an
   assert.deepEqual(manager.isChildLocked('no-child'), { locked: false })
 })
 
-test('prune reports orphans, safely removes forgotten pool directories and preserves active or reviewed worktrees', (t) => {
+test('prune reports orphans, safely removes forgotten pool directories and preserves active or reviewed worktrees', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const active = create(manager, dir)
-  const ready = create(manager, dir)
+  const active = await create(manager, dir)
+  const ready = await create(manager, dir)
   manager.markReadyForReview(ready.id)
-  const unknown = create(createWorktreeManager(), dir)
+  const unknown = await create(createWorktreeManager(), dir)
   const pool = path.dirname(active.worktreePath)
   const orphan = path.join(pool, 'wt-orphan')
   write(orphan, 'forgotten.txt', 'forgotten\n')
   const orphanBranch = `${WORKTREE_BRANCH_PREFIX}wt-orphan`
   git(dir, 'branch', orphanBranch)
-  const dryRun = manager.prune({ repoRoot: dir, dryRun: true })
+  const dryRun = await manager.prune({ repoRoot: dir, dryRun: true })
   assert.equal(dryRun.ok, true, JSON.stringify(dryRun))
   assert.deepEqual(dryRun.orphans, [orphan])
   assert.ok(fs.existsSync(orphan))
-  const result = manager.prune({ repoRoot: dir })
+  const result = await manager.prune({ repoRoot: dir })
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.deepEqual(result.prunedWorktrees, [orphan])
   assert.deepEqual(result.prunedBranches, [orphanBranch])
@@ -452,40 +595,40 @@ test('prune reports orphans, safely removes forgotten pool directories and prese
   for (const worktree of [active, ready, unknown]) assert.ok(fs.existsSync(worktree.worktreePath))
 })
 
-test('prune clears eligible stale Git registrations and leaves protected registrations untouched', (t) => {
+test('prune clears eligible stale Git registrations and leaves protected registrations untouched', async (t) => {
   const { dir } = repo(t)
   git(dir, 'config', 'gc.worktreePruneExpire', 'now')
   const manager = createWorktreeManager()
-  const lost = create(createWorktreeManager(), dir)
+  const lost = await create(createWorktreeManager(), dir)
   fs.rmSync(lost.worktreePath, { recursive: true, force: true })
-  const preview = manager.prune({ repoRoot: dir, dryRun: true })
+  const preview = await manager.prune({ repoRoot: dir, dryRun: true })
   assert.deepEqual(preview.orphans, [lost.worktreePath])
-  const active = create(manager, dir)
+  const active = await create(manager, dir)
   fs.rmSync(active.worktreePath, { recursive: true, force: true })
-  const guarded = manager.prune({ repoRoot: dir })
+  const guarded = await manager.prune({ repoRoot: dir })
   assert.deepEqual(guarded.prunedWorktrees, [])
   assert.equal(guarded.errors.length, 1)
-  assert.equal(manager.discard(active.id, { force: true }).ok, true)
-  const cleaned = manager.prune({ repoRoot: dir })
+  assert.equal((await manager.discard(active.id, { force: true })).ok, true)
+  const cleaned = await manager.prune({ repoRoot: dir })
   assert.deepEqual(cleaned.prunedWorktrees, [lost.worktreePath])
   assert.deepEqual(cleaned.prunedBranches, [lost.branch])
   assertBranchGone(dir, lost.branch)
 })
-test('linked worktree sources create nested worktrees and merge back into the linked parent', (t) => {
+test('linked worktree sources create nested worktrees and merge back into the linked parent', async (t) => {
   const { dir, baseCommit } = repo(t)
   const parentPath = path.join(temp(t), 'linked-parent')
   git(dir, 'worktree', 'add', '-b', 'feature/parent', parentPath, baseCommit)
   const realParent = fs.realpathSync.native(parentPath)
   const commonDir = fs.realpathSync.native(path.join(dir, '.git'))
-  const parentProbe = probeGitRepo(path.join(parentPath, 'nested'))
+  const parentProbe = await probeGitRepo(path.join(parentPath, 'nested'))
   assert.equal(parentProbe.repoRoot, realParent)
   assert.equal(parentProbe.gitCommonDir, commonDir)
   assert.equal(parentProbe.isLinkedWorktree, true)
   assert.notEqual(parentProbe.gitDir, parentProbe.gitCommonDir)
-  const rejected = createWorktreeManager().create({ sourceCwd: parentPath, workspaceRoot: dir })
+  const rejected = await createWorktreeManager().create({ sourceCwd: parentPath, workspaceRoot: dir })
   assert.equal(rejected.code, 'worktree-outside-workspace')
   const manager = createWorktreeManager()
-  const child = create(manager, parentPath, { childId: 'nested-child' })
+  const child = await create(manager, parentPath, { childId: 'nested-child' })
   assert.equal(child.repoRoot, realParent)
   assert.equal(child.gitCommonDir, commonDir)
   assert.equal(child.baseBranch, 'feature/parent')
@@ -493,7 +636,7 @@ test('linked worktree sources create nested worktrees and merge back into the li
   write(child.worktreePath, 'nested-delivery.txt', 'from linked child\n')
   const tip = commit(child.worktreePath, 'Nested delivery')
   manager.markReadyForReview(child.id)
-  const refused = manager.merge(child.id, { callerCwd: dir })
+  const refused = await manager.merge(child.id, { callerCwd: dir })
   assert.equal(refused.code, 'source-cwd-mismatch')
   assert.equal(refused.expectedRepoRoot, realParent)
   assert.equal(refused.actualCwd, dir)
@@ -501,27 +644,27 @@ test('linked worktree sources create nested worktrees and merge back into the li
   assert.equal(git(dir, 'rev-parse', 'HEAD'), baseCommit)
   assert.equal(git(child.worktreePath, 'rev-parse', 'HEAD'), tip)
   assert.ok(fs.existsSync(child.worktreePath))
-  const merged = manager.merge(child.id, { callerCwd: path.join(parentPath, 'nested') })
+  const merged = await manager.merge(child.id, { callerCwd: path.join(parentPath, 'nested') })
   assert.equal(merged.ok, true, JSON.stringify(merged))
   assert.equal(merged.worktree.state, 'merged')
   assert.equal(git(parentPath, 'rev-parse', 'HEAD'), merged.mergeCommit)
   assert.equal(git(dir, 'rev-parse', 'HEAD'), baseCommit)
-  assert.equal(probeGitRepo(parentPath).headBranch, 'feature/parent')
+  assert.equal((await probeGitRepo(parentPath)).headBranch, 'feature/parent')
   assert.equal(fs.readFileSync(path.join(parentPath, 'nested-delivery.txt'), 'utf8'), 'from linked child\n')
   assert.equal(fs.existsSync(path.join(dir, 'nested-delivery.txt')), false)
   assert.equal(fs.existsSync(child.worktreePath), false)
   assertBranchGone(dir, child.branch)
 })
 
-test('merge refuses source branch drift before auto-commit and still delivers after switching back', (t) => {
+test('merge refuses source branch drift before auto-commit and still delivers after switching back', async (t) => {
   const { dir, baseCommit } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   write(wt.worktreePath, 'staged.txt', 'pending delivery\n')
   write(wt.worktreePath, 'untracked.txt', 'pending new file\n')
   manager.markReadyForReview(wt.id)
   git(dir, 'switch', '-c', 'someone-else')
-  const refused = manager.merge(wt.id, { autoStageDirty: true })
+  const refused = await manager.merge(wt.id, { autoStageDirty: true })
   assert.equal(refused.code, 'source-branch-changed')
   assert.equal(refused.expectedBranch, 'main')
   assert.equal(refused.actualBranch, 'someone-else')
@@ -532,7 +675,7 @@ test('merge refuses source branch drift before auto-commit and still delivers af
   assert.ok(pending.includes('staged.txt') && pending.includes('untracked.txt'))
   assert.equal(git(dir, 'rev-parse', 'HEAD'), baseCommit)
   git(dir, 'switch', '--detach', baseCommit)
-  const detached = manager.merge(wt.id, { autoStageDirty: true })
+  const detached = await manager.merge(wt.id, { autoStageDirty: true })
   assert.equal(detached.code, 'source-branch-changed')
   assert.equal(detached.expectedBranch, 'main')
   assert.equal(detached.actualBranch, null)
@@ -540,22 +683,22 @@ test('merge refuses source branch drift before auto-commit and still delivers af
   assert.equal(git(wt.worktreePath, 'rev-parse', 'HEAD'), baseCommit)
   assert.equal(git(wt.worktreePath, '--no-optional-locks', 'status', '--porcelain=v1'), pending)
   git(dir, 'switch', 'main')
-  const merged = manager.merge(wt.id, { autoStageDirty: true })
+  const merged = await manager.merge(wt.id, { autoStageDirty: true })
   assert.equal(merged.ok, true, JSON.stringify(merged))
   assert.equal(merged.autoCommitted, true)
   assert.equal(fs.readFileSync(path.join(dir, 'staged.txt'), 'utf8'), 'pending delivery\n')
   assert.equal(fs.readFileSync(path.join(dir, 'untracked.txt'), 'utf8'), 'pending new file\n')
 })
 
-test('merge rejects a source that drifted from the detached state recorded at creation', (t) => {
+test('merge rejects a source that drifted from the detached state recorded at creation', async (t) => {
   const { dir, baseCommit } = repo(t)
   git(dir, 'switch', '--detach', baseCommit)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   assert.equal(wt.baseBranch, null)
   manager.markReadyForReview(wt.id)
   git(dir, 'switch', 'main')
-  const refused = manager.merge(wt.id)
+  const refused = await manager.merge(wt.id)
   assert.equal(refused.code, 'source-branch-changed')
   assert.equal(refused.expectedBranch, null)
   assert.equal(refused.actualBranch, 'main')
@@ -563,36 +706,36 @@ test('merge rejects a source that drifted from the detached state recorded at cr
   assert.equal(manager.get(wt.id).state, 'ready_for_review')
 })
 
-test('source removal blocks inspect, merge and discard without breaking active ordering or discarded idempotence', (t) => {
+test('source removal blocks inspect, merge and discard without breaking active ordering or discarded idempotence', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const active = create(manager, dir)
-  const wt = create(manager, dir)
+  const active = await create(manager, dir)
+  const wt = await create(manager, dir)
   write(wt.worktreePath, 'delivery.txt', 'in flight\n')
   commit(wt.worktreePath, 'In flight delivery')
   manager.markReadyForReview(wt.id)
-  const closed = create(manager, dir)
-  const discarded = manager.discard(closed.id, { force: true })
+  const closed = await create(manager, dir)
+  const discarded = await manager.discard(closed.id, { force: true })
   assert.equal(discarded.ok, true, JSON.stringify(discarded))
   assert.equal(discarded.worktree.state, 'discarded')
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  for (const result of [manager.inspect(wt.id), manager.merge(wt.id), manager.discard(wt.id, { force: true })]) {
+  for (const result of [await manager.inspect(wt.id), await manager.merge(wt.id), await manager.discard(wt.id, { force: true })]) {
     assert.equal(result.code, 'source-repo-missing')
     assert.equal(result.message, '工作树创建源目录已不存在，无法执行该操作。')
     assert.equal(result.worktree.id, wt.id)
   }
-  assert.equal(manager.discard(active.id).code, 'worktree-active')
-  assert.equal(manager.discard(active.id, { force: true }).code, 'source-repo-missing')
-  const repeated = manager.discard(discarded.worktree.id)
+  assert.equal((await manager.discard(active.id)).code, 'worktree-active')
+  assert.equal((await manager.discard(active.id, { force: true })).code, 'source-repo-missing')
+  const repeated = await manager.discard(discarded.worktree.id)
   assert.equal(repeated.ok, true)
   assert.equal(repeated.discarded, true)
   assert.equal(repeated.worktree.state, 'discarded')
 })
 
-test('source replacement at the recorded root is rejected with the recorded and actual common directories', (t) => {
+test('source replacement at the recorded root is rejected with the recorded and actual common directories', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir)
+  const wt = await create(manager, dir)
   write(wt.worktreePath, 'delivery.txt', 'must not merge\n')
   commit(wt.worktreePath, 'Unexpected delivery')
   manager.markReadyForReview(wt.id)
@@ -601,9 +744,9 @@ test('source replacement at the recorded root is rejected with the recorded and 
   const replacementTip = commit(replacement, 'Replacement')
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   git(replacement, 'worktree', 'add', '-b', 'replacement', dir, replacementTip)
-  const actualCommonDir = probeGitRepo(dir).gitCommonDir
+  const actualCommonDir = (await probeGitRepo(dir)).gitCommonDir
   assert.notEqual(actualCommonDir, wt.gitCommonDir)
-  for (const result of [manager.inspect(wt.id), manager.merge(wt.id), manager.discard(wt.id, { force: true })]) {
+  for (const result of [await manager.inspect(wt.id), await manager.merge(wt.id), await manager.discard(wt.id, { force: true })]) {
     assert.equal(result.code, 'source-repo-mismatch')
     assert.equal(result.message, '工作树创建源目录不再匹配原 Git 仓库，拒绝操作。')
     assert.equal(result.expectedGitCommonDir, wt.gitCommonDir)
@@ -614,16 +757,16 @@ test('source replacement at the recorded root is rejected with the recorded and 
   assert.equal(git(replacement, 'branch', '--list', wt.branch), '')
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   fs.mkdirSync(dir)
-  const unavailable = manager.inspect(wt.id)
+  const unavailable = await manager.inspect(wt.id)
   assert.equal(unavailable.code, 'source-repo-mismatch')
   assert.equal(unavailable.expectedGitCommonDir, wt.gitCommonDir)
   assert.equal(unavailable.actualGitCommonDir, null)
 })
 
-test('persisted records keep gitCommonDir and legacy rows without it hydrate as null', (t) => {
+test('persisted records keep gitCommonDir and legacy rows without it hydrate as null', async (t) => {
   const { dir } = repo(t)
   const origin = createWorktreeManager()
-  const wt = create(origin, dir)
+  const wt = await create(origin, dir)
   const [row] = origin.exportRecords()
   assert.equal(row.gitCommonDir, wt.gitCommonDir)
   assert.equal(row.gitCommonDir, fs.realpathSync.native(path.join(dir, '.git')))
@@ -636,19 +779,19 @@ test('persisted records keep gitCommonDir and legacy rows without it hydrate as 
   assert.deepEqual(legacy.hydrateRecords([legacyRow]), { restored: 1, skipped: 0 })
   assert.equal(legacy.get(wt.id).gitCommonDir, null)
   assert.equal(legacy.exportRecords()[0].gitCommonDir, null)
-  const inspected = legacy.inspect(wt.id)
+  const inspected = await legacy.inspect(wt.id)
   assert.equal(inspected.ok, true, JSON.stringify(inspected))
 })
 
-test('keepReusable 合回后原位对齐主线 HEAD，解锁重开并零冲突完成第二轮 squash', (t) => {
+test('keepReusable 合回后原位对齐主线 HEAD，解锁重开并零冲突完成第二轮 squash', async (t) => {
   const { dir, baseCommit } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir, { childId: 'iterative' })
+  const wt = await create(manager, dir, { childId: 'iterative' })
   assert.equal(WORKTREE_STATES.includes('synced'), true)
   write(wt.worktreePath, 'first.txt', 'round one\n')
   const firstTip = commit(wt.worktreePath, 'First round')
   manager.markReadyForReview(wt.id)
-  const first = manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
+  const first = await manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
   assert.equal(first.ok, true, JSON.stringify(first))
   assert.equal(first.merged, true)
   assert.equal(first.cleaned, false)
@@ -694,9 +837,9 @@ test('keepReusable 合回后原位对齐主线 HEAD，解锁重开并零冲突�
   write(wt.worktreePath, 'first.txt', 'round two\n')
   write(wt.worktreePath, 'second.txt', 'round two extra\n')
   commit(wt.worktreePath, 'Second round')
-  assert.equal(manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true }).code, 'worktree-active')
+  assert.equal((await manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })).code, 'worktree-active')
   manager.markReadyForReview(wt.id)
-  const second = manager.merge(wt.id, { strategy: 'squash', commitMessage: 'Second round squash',
+  const second = await manager.merge(wt.id, { strategy: 'squash', commitMessage: 'Second round squash',
     deleteAfterMerge: false, keepReusable: true })
   assert.equal(second.ok, true, JSON.stringify(second))
   assert.equal(second.worktree.state, 'synced')
@@ -707,7 +850,7 @@ test('keepReusable 合回后原位对齐主线 HEAD，解锁重开并零冲突�
   assert.equal(fs.readFileSync(path.join(dir, 'second.txt'), 'utf8'), 'round two extra\n')
   assert.equal(git(dir, 'show', '-s', '--format=%P', second.mergeCommit), mergeCommit)
   // A synced checkout can be cleaned up without force and without losing the merged history.
-  const cleaned = manager.discard(wt.id, { force: false })
+  const cleaned = await manager.discard(wt.id, { force: false })
   assert.equal(cleaned.ok, true, JSON.stringify(cleaned))
   assert.equal(cleaned.discarded, true)
   assert.equal(cleaned.worktree.state, 'discarded')
@@ -717,22 +860,22 @@ test('keepReusable 合回后原位对齐主线 HEAD，解锁重开并零冲突�
   assert.equal(git(dir, 'rev-parse', 'HEAD'), second.mergeCommit)
 })
 
-test('syncToHead 将干净的 synced 工作树快进到主线最新 HEAD，脏工作树与未合回提交都被拒绝', (t) => {
+test('syncToHead 将干净的 synced 工作树快进到主线最新 HEAD，脏工作树与未合回提交都被拒绝', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir, { childId: 'sync-child' })
+  const wt = await create(manager, dir, { childId: 'sync-child' })
   write(wt.worktreePath, 'deliver.txt', 'first delivery\n')
   commit(wt.worktreePath, 'First delivery')
   // Non-synced states are skipped without touching Git.
-  assert.deepEqual(manager.syncToHead(wt.id), { ok: true, synced: false, skipped: true, worktree: wt })
+  assert.deepEqual(await manager.syncToHead(wt.id), { ok: true, synced: false, skipped: true, worktree: wt })
   manager.markReadyForReview(wt.id)
-  assert.equal(manager.syncToHead(wt.id).skipped, true)
-  assert.equal(manager.syncToHead('missing-tree').code, 'worktree-not-found')
+  assert.equal((await manager.syncToHead(wt.id)).skipped, true)
+  assert.equal((await manager.syncToHead('missing-tree')).code, 'worktree-not-found')
 
-  const merged = manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
+  const merged = await manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
   assert.equal(merged.worktree.state, 'synced')
   // Already aligned: a second call is a clean no-op.
-  const noop = manager.syncToHead('sync-child')
+  const noop = await manager.syncToHead('sync-child')
   assert.equal(noop.ok, true)
   assert.equal(noop.synced, false)
   assert.equal(noop.skipped, undefined)
@@ -743,7 +886,7 @@ test('syncToHead 将干净的 synced 工作树快进到主线最新 HEAD，脏�
   write(dir, 'other.txt', 'mainline only\n')
   const mainTip = commit(dir, 'Unrelated mainline work')
   assert.notEqual(mainTip, merged.mergeCommit)
-  const advanced = manager.syncToHead(wt.id)
+  const advanced = await manager.syncToHead(wt.id)
   assert.equal(advanced.ok, true, JSON.stringify(advanced))
   assert.equal(advanced.synced, true)
   assert.equal(advanced.headCommit, mainTip)
@@ -758,14 +901,14 @@ test('syncToHead 将干净的 synced 工作树快进到主线最新 HEAD，脏�
   assert.equal(fs.readFileSync(path.join(wt.worktreePath, 'other.txt'), 'utf8'), 'mainline only\n')
   assert.equal(fs.readFileSync(path.join(wt.worktreePath, 'deliver.txt'), 'utf8'), 'first delivery\n')
   assert.equal(manager.exportRecords().find((row) => row.id === wt.id).baseCommit, mainTip)
-  assert.equal(manager.syncToHead(wt.id).synced, false, 'already at the requested head')
+  assert.equal((await manager.syncToHead(wt.id)).synced, false, 'already at the requested head')
 
   // Dirty reused worktrees are never overwritten.
   write(wt.worktreePath, 'deliver.txt', 'local unfinished edit\n')
   write(wt.worktreePath, 'untracked.txt', 'scratch\n')
   write(dir, 'mainline-2.txt', 'another mainline commit\n')
   const nextMain = commit(dir, 'Another mainline work')
-  const dirty = manager.syncToHead(wt.id)
+  const dirty = await manager.syncToHead(wt.id)
   assert.equal(dirty.ok, false)
   assert.equal(dirty.code, 'worktree-dirty')
   assert.equal(dirty.message, '保留工作树存在未提交改动，已拒绝自动对齐主线。')
@@ -782,13 +925,13 @@ test('syncToHead 将干净的 synced 工作树快进到主线最新 HEAD，脏�
   const unmergedTip = commit(wt.worktreePath, 'Unmerged new work')
   // Even before reopening/persisting the state change, discard(force: false) refuses the new
   // commit instead of trusting the stale synced record's mergeCommit.
-  const guarded = manager.discard(wt.id, { force: false })
+  const guarded = await manager.discard(wt.id, { force: false })
   assert.equal(guarded.ok, false)
   assert.equal(guarded.code, 'worktree-unmerged')
   assert.equal(fs.existsSync(wt.worktreePath), true)
   assert.equal(git(wt.worktreePath, 'rev-parse', 'HEAD'), unmergedTip)
   assert.equal(git(dir, 'rev-parse', wt.branch), unmergedTip)
-  const unmerged = manager.syncToHead(wt.id)
+  const unmerged = await manager.syncToHead(wt.id)
   assert.equal(unmerged.ok, false)
   assert.equal(unmerged.code, 'worktree-unmerged')
   assert.equal(unmerged.message, '保留工作树存在未合回提交，已拒绝自动对齐主线。')
@@ -797,41 +940,41 @@ test('syncToHead 将干净的 synced 工作树快进到主线最新 HEAD，脏�
   assert.equal(fs.readFileSync(path.join(wt.worktreePath, 'deliver.txt'), 'utf8'), 'unmerged new work\n')
 })
 
-test('synced 无需强制即可清理；重开后产生新提交的 active 与待评审树拒绝非强制丢弃', (t) => {
+test('synced 无需强制即可清理；重开后产生新提交的 active 与待评审树拒绝非强制丢弃', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const wt = create(manager, dir, { childId: 'reuse-once' })
+  const wt = await create(manager, dir, { childId: 'reuse-once' })
   write(wt.worktreePath, 'one.txt', 'one\n')
   commit(wt.worktreePath, 'One')
   manager.markReadyForReview(wt.id)
-  const merged = manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
+  const merged = await manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
   assert.equal(merged.worktree.state, 'synced')
-  const dropped = manager.discard(wt.id, { force: false })
+  const dropped = await manager.discard(wt.id, { force: false })
   assert.equal(dropped.ok, true, JSON.stringify(dropped))
   assert.equal(dropped.worktree.state, 'discarded')
   assert.equal(dropped.worktree.cleaned, true)
   assert.equal(fs.existsSync(wt.worktreePath), false)
   assertBranchGone(dir, wt.branch)
   assert.equal(git(dir, 'rev-parse', 'HEAD'), merged.mergeCommit)
-  assert.equal(manager.discard(wt.id, { force: false }).ok, true, 'discard stays idempotent')
+  assert.equal((await manager.discard(wt.id, { force: false })).ok, true, 'discard stays idempotent')
 
-  const next = create(manager, dir, { childId: 'second-round' })
+  const next = await create(manager, dir, { childId: 'second-round' })
   write(next.worktreePath, 'round.txt', 'round one\n')
   commit(next.worktreePath, 'Round one')
   manager.markReadyForReview(next.id)
-  const first = manager.merge(next.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
+  const first = await manager.merge(next.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
   assert.equal(first.worktree.state, 'synced')
   const reopened = manager.reopenForRetry(next.id)
   assert.equal(reopened.state, 'active')
   assert.equal(reopened.mergeCommit, null)
   assert.equal(reopened.lastMergeCommit, first.mergeCommit)
   // An active checkout always requires explicit force, even without new commits.
-  assert.equal(manager.discard(next.id, { force: false }).code, 'worktree-active')
+  assert.equal((await manager.discard(next.id, { force: false })).code, 'worktree-active')
   write(next.worktreePath, 'round.txt', 'round two unmerged\n')
   const newTip = commit(next.worktreePath, 'Round two unmerged')
-  assert.equal(manager.discard(next.id, { force: false }).code, 'worktree-active')
+  assert.equal((await manager.discard(next.id, { force: false })).code, 'worktree-active')
   manager.markReadyForReview(next.id)
-  const refused = manager.discard(next.id, { force: false })
+  const refused = await manager.discard(next.id, { force: false })
   assert.equal(refused.ok, false)
   assert.equal(refused.code, 'worktree-unmerged')
   assert.equal(refused.worktree.id, next.id)
@@ -841,14 +984,14 @@ test('synced 无需强制即可清理；重开后产生新提交的 active 与�
   assert.equal(fs.readFileSync(path.join(dir, 'round.txt'), 'utf8'), 'round one\n')
 })
 
-test('批次工作树即使 keepReusable 仍进入 merged 锁定；未传 keepReusable 保持旧 merged 行为', (t) => {
+test('批次工作树即使 keepReusable 仍进入 merged 锁定；未传 keepReusable 保持旧 merged 行为', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager()
-  const batch = create(manager, dir, { childId: 'batch-child', batchId: 'batch-1', itemIndex: 0 })
+  const batch = await create(manager, dir, { childId: 'batch-child', batchId: 'batch-1', itemIndex: 0 })
   write(batch.worktreePath, 'batch.txt', 'batch delivery\n')
   const batchTip = commit(batch.worktreePath, 'Batch delivery')
   manager.markReadyForReview(batch.id)
-  const batchMerged = manager.merge(batch.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
+  const batchMerged = await manager.merge(batch.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
   assert.equal(batchMerged.ok, true, JSON.stringify(batchMerged))
   assert.equal(batchMerged.cleaned, false)
   assert.equal(batchMerged.worktree.state, 'merged')
@@ -861,34 +1004,34 @@ test('批次工作树即使 keepReusable 仍进入 merged 锁定；未传 keepRe
   assert.deepEqual(manager.isChildLocked('batch-child'), { locked: true, reason: '工作树已合回、关闭或目录已移除。',
     worktreeId: batch.id, state: 'merged' })
   assert.equal(manager.reopenForRetry(batch.id).state, 'merged')
-  assert.deepEqual(manager.syncToHead(batch.id), { ok: true, synced: false, skipped: true, worktree: manager.get(batch.id) })
-  assert.equal(manager.merge(batch.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true }).code, 'worktree-already-closed')
+  assert.deepEqual(await manager.syncToHead(batch.id), { ok: true, synced: false, skipped: true, worktree: manager.get(batch.id) })
+  assert.equal((await manager.merge(batch.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })).code, 'worktree-already-closed')
 
-  const legacy = create(manager, dir, { childId: 'legacy-child' })
+  const legacy = await create(manager, dir, { childId: 'legacy-child' })
   write(legacy.worktreePath, 'legacy.txt', 'legacy delivery\n')
   commit(legacy.worktreePath, 'Legacy delivery')
   manager.markReadyForReview(legacy.id)
-  const legacyMerged = manager.merge(legacy.id, { strategy: 'ff-only', deleteAfterMerge: false })
+  const legacyMerged = await manager.merge(legacy.id, { strategy: 'ff-only', deleteAfterMerge: false })
   assert.equal(legacyMerged.ok, true, JSON.stringify(legacyMerged))
   assert.equal(legacyMerged.cleaned, false)
   assert.equal(legacyMerged.reusable, undefined)
   assert.equal(legacyMerged.worktree.state, 'merged')
   assert.equal(legacyMerged.worktree.locked, true)
   assert.equal(fs.existsSync(legacy.worktreePath), true)
-  assert.equal(manager.merge(legacy.id, { strategy: 'ff-only', deleteAfterMerge: false }).code, 'worktree-already-closed')
+  assert.equal((await manager.merge(legacy.id, { strategy: 'ff-only', deleteAfterMerge: false })).code, 'worktree-already-closed')
 })
 
-test('keepReusable 原位重置失败时降级为 merged 未清理墓碑并带 merged 证据，绝不留下半同步态', (t) => {
+test('keepReusable 原位重置失败时降级为 merged 未清理墓碑并带 merged 证据，绝不留下半同步态', async (t) => {
   const { dir } = repo(t)
   const manager = createWorktreeManager({ now: () => 500 })
-  const wt = create(manager, dir, { childId: 'reset-fails' })
+  const wt = await create(manager, dir, { childId: 'reset-fails' })
   write(wt.worktreePath, 'failed.txt', 'delivery survives\n')
   commit(wt.worktreePath, 'Delivery before failed realign')
   manager.markReadyForReview(wt.id)
   // Hold a Git index lock in the linked checkout so `git reset --hard` cannot run there.
   const gitDir = git(wt.worktreePath, 'rev-parse', '--absolute-git-dir')
   fs.writeFileSync(path.join(gitDir, 'index.lock'), '')
-  const result = manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
+  const result = await manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })
   assert.equal(result.ok, false)
   assert.equal(result.code, 'worktree-sync-failed')
   assert.equal(result.merged, true)
@@ -909,6 +1052,67 @@ test('keepReusable 原位重置失败时降级为 merged 未清理墓碑并带 m
   assert.equal(fs.existsSync(wt.worktreePath), true)
   assert.equal(manager.get(wt.id).state, 'merged')
   assert.equal(manager.reopenForRetry(wt.id).state, 'merged')
-  assert.equal(manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true }).code, 'worktree-already-closed')
-  assert.equal(manager.syncToHead(wt.id).skipped, true)
+  assert.equal((await manager.merge(wt.id, { strategy: 'squash', deleteAfterMerge: false, keepReusable: true })).code, 'worktree-already-closed')
+  assert.equal((await manager.syncToHead(wt.id)).skipped, true)
+})
+
+test('concurrent creates in one repository serialize through the per-repository queue without index.lock conflicts', async (t) => {
+  const { dir, baseCommit } = repo(t)
+  const ids = ['alpha001', 'beta0002']
+  const manager = createWorktreeManager({ newId: () => ids.shift() })
+  const [left, right] = await Promise.all([
+    manager.create({ sourceCwd: dir, workspaceRoot: dir, childId: 'left-child' }),
+    manager.create({ sourceCwd: dir, workspaceRoot: dir, childId: 'right-child' }),
+  ])
+  assert.equal(left.ok, true, JSON.stringify(left))
+  assert.equal(right.ok, true, JSON.stringify(right))
+  assert.notEqual(left.worktree.id, right.worktree.id)
+  assert.notEqual(left.worktree.worktreePath, right.worktree.worktreePath)
+  assert.equal(manager.list({ state: 'active' }).length, 2)
+  assert.equal(manager.getByChild('left-child').id, left.worktree.id)
+  assert.equal(manager.getByChild('right-child').id, right.worktree.id)
+  for (const created of [left, right]) {
+    assert.equal(created.worktree.gitCommonDir, fs.realpathSync.native(path.join(dir, '.git')))
+    assert.equal(git(created.worktree.worktreePath, 'rev-parse', 'HEAD'), baseCommit)
+    assert.equal(git(created.worktree.worktreePath, 'branch', '--show-current'), created.worktree.branch)
+  }
+  assert.equal(fs.existsSync(path.join(dir, '.git', 'index.lock')), false)
+  assert.equal(git(dir, '--no-optional-locks', 'status', '--porcelain=v1'), '')
+})
+
+test('clear during in-flight inspect and create prevents stale records from being written back', async (t) => {
+  const { dir } = repo(t)
+  const ids = ['keep0001', 'stale002']
+  let clearOnStamp = false
+  let manager
+  manager = createWorktreeManager({
+    newId: () => ids.shift(),
+    now: () => {
+      if (clearOnStamp) manager.clear()
+      return clearOnStamp ? 202 : 101
+    },
+  })
+  const existing = await create(manager, dir, { childId: 'kept-child' })
+  const pendingInspect = manager.inspect(existing.id)
+  manager.clear()
+  const inspected = await pendingInspect
+  assert.equal(inspected.ok, false)
+  assert.equal(inspected.code, 'worktree-cleared')
+  assert.deepEqual(manager.exportRecords(), [])
+  assert.equal(manager.get(existing.id), null)
+  assert.equal(manager.getByChild('kept-child'), null)
+
+  // clear() runs after `git worktree add` completed but before the record is saved.
+  clearOnStamp = true
+  const pendingCreate = manager.create({ sourceCwd: dir, workspaceRoot: dir, childId: 'stale-child' })
+  const created = await pendingCreate
+  clearOnStamp = false
+  assert.equal(created.ok, false)
+  assert.equal(created.code, 'worktree-cleared')
+  assert.deepEqual(manager.exportRecords(), [])
+  assert.equal(manager.get('wt-stale002'), null)
+  assert.equal(manager.getByChild('stale-child'), null)
+  assert.deepEqual(manager.list(), [])
+  assert.equal(manager.getChildWorktreeMap().size, 0)
+  assert.equal(manager.isChildLocked('stale-child').locked, false)
 })

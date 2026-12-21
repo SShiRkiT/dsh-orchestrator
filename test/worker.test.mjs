@@ -1,25 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  buildClearDefaultRoutePatch,
   buildForkActivation,
   buildSpawnActivation,
-  migrateLegacyWorkerRouteToOfficial,
   normalizeReasoningEffort,
-  readRoute,
   readRouteOverride,
   resolveDefaultWorkerRoute,
   validateRouteWithLlm,
-  workerRouteFromConfig,
 } from '../lib/worker.js'
 
 const ref = (value) => ({ get: () => value })
-const cfg = (provider, model, effort = '') => ({
+const cfg = (effort = '') => ({ workerReasoningEffort: ref(effort) })
+/** Legacy plugin config fields a profile may still carry; current code never reads them. */
+const legacyCfg = (provider, model, effort = '') => ({
   workerProvider: ref(provider),
   workerModel: ref(model),
   workerReasoningEffort: ref(effort),
 })
-const ROUTE_ERROR = /^Error: orchestrator: the worker route is not configured \(set workerProvider and workerModel\)$/
 
 function recorder(implementation) {
   const calls = []
@@ -39,28 +36,6 @@ test('normalizeReasoningEffort trims strings and normalizes blank or case-insens
   for (const value of ['', '   ', 'off', 'OFF', ' Off ', '\tOff\n', undefined, null, 42, {}, ['high']]) {
     assert.equal(normalizeReasoningEffort(value), undefined, JSON.stringify(value))
   }
-})
-
-test('workerRouteFromConfig and readRoute omit a legacy off effort and trim the route', () => {
-  assert.deepEqual(workerRouteFromConfig(cfg(' p ', ' m ', ' OFF ')), { provider: 'p', model: 'm' })
-  assert.deepEqual(workerRouteFromConfig(cfg('p', 'm', ' high ')), { provider: 'p', model: 'm', reasoningEffort: 'high' })
-  assert.equal(workerRouteFromConfig(cfg('', '', 'high')), null)
-  assert.equal(workerRouteFromConfig(cfg('p', '')), null)
-  assert.equal(workerRouteFromConfig(cfg('', 'm')), null)
-
-  assert.deepEqual(readRoute(cfg(' nexus ', ' model ', ' OFF ')), { provider: 'nexus', model: 'model' })
-  assert.deepEqual(readRoute(cfg(' nexus ', ' model ', ' high ')), { provider: 'nexus', model: 'model', reasoningEffort: 'high' })
-  assert.equal(readRoute(cfg('', '  ', 'high')), undefined, 'both fields blank means follow the parent')
-  assert.equal(readRoute({}), undefined)
-  assert.equal(readRoute(undefined), undefined)
-})
-
-test('readRoute keeps refusing half-configured routes with the historical message', () => {
-  for (const config of [cfg('', 'm'), cfg('p', '  '), cfg('  ', 'm'), cfg('p', '')]) {
-    assert.throws(() => readRoute(config), (error) => error instanceof Error && ROUTE_ERROR.test(String(error)))
-  }
-  const plain = { workerProvider: 'p', workerModel: '', workerReasoningEffort: '' }
-  assert.throws(() => readRoute(plain), ROUTE_ERROR)
 })
 
 test('readRouteOverride normalizes off, keeps pair semantics and preserves half-route refusal', () => {
@@ -120,7 +95,7 @@ test('buildForkActivation omits agentOptions for an unset route and still drops 
 })
 
 test('resolveDefaultWorkerRoute gives a valid sessionRoute the highest priority and normalizes only its effort', () => {
-  const config = cfg('legacy-p', 'legacy-m', 'high')
+  const config = cfg('high')
   const selection = { defaultRoute: () => ({ provider: 'official-p', model: 'official-m' }) }
   assert.deepEqual(resolveDefaultWorkerRoute({
     config, subagentModelSelection: selection,
@@ -131,7 +106,7 @@ test('resolveDefaultWorkerRoute gives a valid sessionRoute the highest priority 
     sessionRoute: { provider: 'session-p', model: 'session-m', reasoningEffort: ' low ' },
   }), { provider: 'session-p', model: 'session-m', reasoningEffort: 'low' })
   assert.deepEqual(resolveDefaultWorkerRoute({
-    config: cfg('', ''), subagentModelSelection: selection,
+    config: cfg(''), subagentModelSelection: selection,
     sessionRoute: { provider: 'session-p', model: 'session-m' },
   }), { provider: 'session-p', model: 'session-m' })
   assert.deepEqual(resolveDefaultWorkerRoute({
@@ -140,236 +115,55 @@ test('resolveDefaultWorkerRoute gives a valid sessionRoute the highest priority 
   }), { provider: 'official-p', model: 'official-m', reasoningEffort: 'high' }, 'an invalid session route falls through')
 })
 
-test('resolveDefaultWorkerRoute uses the official default route and merges normalized plugin reasoning effort', () => {
+test('resolveDefaultWorkerRoute uses the official defaultRoute and merges normalized plugin reasoning effort', () => {
   const selection = { defaultRoute: () => ({ provider: ' official-p ', model: ' official-m ' }) }
-  assert.deepEqual(resolveDefaultWorkerRoute({ config: cfg('legacy-p', 'legacy-m', ' high '), subagentModelSelection: selection }), {
+  assert.deepEqual(resolveDefaultWorkerRoute({ config: legacyCfg('legacy-p', 'legacy-m', ' high '), subagentModelSelection: selection }), {
     provider: 'official-p', model: 'official-m', reasoningEffort: 'high',
   })
-  assert.deepEqual(resolveDefaultWorkerRoute({ config: cfg('legacy-p', 'legacy-m', ' OFF '), subagentModelSelection: selection }), {
+  assert.deepEqual(resolveDefaultWorkerRoute({ config: legacyCfg('legacy-p', 'legacy-m', ' OFF '), subagentModelSelection: selection }), {
     provider: 'official-p', model: 'official-m',
   })
-  assert.deepEqual(resolveDefaultWorkerRoute({ config: cfg('', ''), subagentModelSelection: selection }), {
+  assert.deepEqual(resolveDefaultWorkerRoute({ config: cfg(''), subagentModelSelection: selection }), {
     provider: 'official-p', model: 'official-m',
   })
-  // A half-written legacy fallback is irrelevant while the official route is readable.
+  // Legacy provider/model fields and a half-written pair never compete with the official route.
   assert.deepEqual(resolveDefaultWorkerRoute({
-    config: cfg('legacy-only', '', ' low '), subagentModelSelection: selection,
+    config: legacyCfg('legacy-only', '', ' low '), subagentModelSelection: selection,
   }), { provider: 'official-p', model: 'official-m', reasoningEffort: 'low' })
 
   const getterOnly = { getDefaultModel: () => ({ provider: 'getter-p', model: 'getter-m' }) }
-  assert.deepEqual(resolveDefaultWorkerRoute({ config: cfg('', ''), subagentModelSelection: getterOnly }), {
-    provider: 'getter-p', model: 'getter-m',
-  })
+  assert.equal(resolveDefaultWorkerRoute({ config: cfg('high'), subagentModelSelection: getterOnly }), undefined,
+    'the removed getDefaultModel spelling is not an official reader')
   const both = {
     defaultRoute: () => ({ provider: 'preferred', model: 'preferred-m' }),
     getDefaultModel: () => ({ provider: 'fallback', model: 'fallback-m' }),
   }
-  assert.deepEqual(resolveDefaultWorkerRoute({ config: cfg('', ''), subagentModelSelection: both }), {
+  assert.deepEqual(resolveDefaultWorkerRoute({ config: cfg(''), subagentModelSelection: both }), {
     provider: 'preferred', model: 'preferred-m',
   })
 })
 
-test('resolveDefaultWorkerRoute falls back to readRoute when the official selection is unavailable or throws', () => {
-  const config = cfg('plugin-p', 'plugin-m', 'high')
-  const expected = { provider: 'plugin-p', model: 'plugin-m', reasoningEffort: 'high' }
+test('resolveDefaultWorkerRoute follows the parent when the official selection is unavailable, throws, or is unset', () => {
+  const config = legacyCfg('plugin-p', 'plugin-m', 'high')
   for (const selection of [
     undefined, null, {}, { defaultRoute: 'not-a-function' },
+    { getDefaultModel: () => ({ provider: 'getter-p', model: 'getter-m' }) },
     { defaultRoute: () => { throw new Error('official service is gone') } },
     { getDefaultModel: () => { throw new Error('official getter failed') } },
     { get defaultRoute() { throw new Error('property read failed') } },
+    { defaultRoute: () => undefined },
+    { defaultRoute: () => null },
+    { defaultRoute: () => ({}) },
+    { defaultRoute: () => ({ provider: ' ', model: '' }) },
+    { defaultRoute: () => ({ provider: 'p', model: '' }) },
   ]) {
-    assert.deepEqual(resolveDefaultWorkerRoute({ config, subagentModelSelection: selection }), expected)
+    assert.equal(resolveDefaultWorkerRoute({ config, subagentModelSelection: selection }), undefined)
   }
-  assert.equal(resolveDefaultWorkerRoute({ config: cfg('', ''), subagentModelSelection: undefined }), undefined)
-  assert.throws(() => resolveDefaultWorkerRoute({ config: cfg('p', ''), subagentModelSelection: undefined }), ROUTE_ERROR)
+  assert.equal(resolveDefaultWorkerRoute({ config, subagentModelSelection: undefined }), undefined)
+  assert.equal(resolveDefaultWorkerRoute({ config: legacyCfg('only-p', ''), subagentModelSelection: undefined }), undefined,
+    'a half-configured legacy pair no longer throws or selects a route')
+  assert.equal(resolveDefaultWorkerRoute(), undefined)
 })
-
-test('resolveDefaultWorkerRoute treats an available but unset official route as follow-parent unless plugin fallback is opted in', () => {
-  const selection = { defaultRoute: () => undefined }
-  const config = cfg('plugin-p', 'plugin-m', ' high ')
-  assert.equal(resolveDefaultWorkerRoute({ config, subagentModelSelection: selection }), undefined)
-  assert.equal(resolveDefaultWorkerRoute({ config, subagentModelSelection: selection, fallbackToPluginWhenOfficialUnset: 'yes' }), undefined)
-  assert.deepEqual(resolveDefaultWorkerRoute({
-    config, subagentModelSelection: selection, fallbackToPluginWhenOfficialUnset: true,
-  }), { provider: 'plugin-p', model: 'plugin-m', reasoningEffort: 'high' })
-  assert.equal(resolveDefaultWorkerRoute({
-    config: cfg('', ''), subagentModelSelection: selection, fallbackToPluginWhenOfficialUnset: true,
-  }), undefined)
-  assert.throws(() => resolveDefaultWorkerRoute({
-    config: cfg('plugin-p', ''), subagentModelSelection: selection, fallbackToPluginWhenOfficialUnset: true,
-  }), ROUTE_ERROR)
-
-  for (const empty of [undefined, null, {}, { provider: ' ', model: '' }, { provider: 'p', model: '' }]) {
-    const reader = { defaultRoute: () => empty }
-    assert.equal(resolveDefaultWorkerRoute({ config, subagentModelSelection: reader }), undefined, JSON.stringify(empty))
-    assert.deepEqual(resolveDefaultWorkerRoute({
-      config, subagentModelSelection: reader, fallbackToPluginWhenOfficialUnset: true,
-    }), { provider: 'plugin-p', model: 'plugin-m', reasoningEffort: 'high' })
-  }
-  const getterUnset = { getDefaultModel: () => undefined }
-  assert.equal(resolveDefaultWorkerRoute({ config, subagentModelSelection: getterUnset }), undefined)
-  assert.deepEqual(resolveDefaultWorkerRoute({
-    config, subagentModelSelection: getterUnset, fallbackToPluginWhenOfficialUnset: true,
-  }), { provider: 'plugin-p', model: 'plugin-m', reasoningEffort: 'high' })
-})
-
-test('migrateLegacyWorkerRouteToOfficial returns already-migrated before touching any service', async () => {
-  const patchSettings = recorder(async () => ({}))
-  const markMigrated = recorder()
-  const warn = recorder()
-  const result = await migrateLegacyWorkerRouteToOfficial({
-    config: cfg('p', 'm'), migrated: true, markMigrated, patchSettings, warn,
-    subagentModelSelection: { defaultRoute: () => ({ provider: 'official', model: 'official' }) },
-  })
-  assert.deepEqual(result, { status: 'already-migrated' })
-  assert.equal(patchSettings.calls.length, 0)
-  assert.equal(markMigrated.calls.length, 0)
-  assert.equal(warn.calls.length, 0)
-})
-
-test('migrateLegacyWorkerRouteToOfficial reports official-unavailable without writing or marking', async () => {
-  for (const selection of [
-    undefined, null, {}, { defaultRoute: 'nope' },
-    { defaultRoute: () => { throw new Error('settings read failed') } },
-    { get defaultRoute() { throw new Error('getter failed') } },
-  ]) {
-    const patchSettings = recorder(async () => ({}))
-    const markMigrated = recorder()
-    const warn = recorder()
-    const result = await migrateLegacyWorkerRouteToOfficial({
-      config: cfg('legacy-p', 'legacy-m'), subagentModelSelection: selection, patchSettings, markMigrated, warn,
-    })
-    assert.deepEqual(result, { status: 'official-unavailable', fallbackToPlugin: true })
-    assert.equal(patchSettings.calls.length, 0)
-    assert.equal(markMigrated.calls.length, 0)
-    assert.equal(warn.calls.length, 0)
-  }
-})
-
-test('migrateLegacyWorkerRouteToOfficial records official-present and returns the official route', async () => {
-  const markMigrated = recorder()
-  const patchSettings = recorder(async () => ({}))
-  const warn = recorder()
-  const result = await migrateLegacyWorkerRouteToOfficial({
-    config: cfg('legacy-p', 'legacy-m', 'high'),
-    subagentModelSelection: { defaultRoute: () => ({ provider: ' official-p ', model: ' official-m ' }) },
-    patchSettings, markMigrated, warn,
-  })
-  assert.deepEqual(result, { status: 'official-present', route: { provider: 'official-p', model: 'official-m' } })
-  assert.equal(markMigrated.calls.length, 1)
-  assert.equal(patchSettings.calls.length, 0)
-  assert.equal(warn.calls.length, 0)
-
-  const viaGetter = await migrateLegacyWorkerRouteToOfficial({
-    config: cfg('', ''), subagentModelSelection: { getDefaultModel: () => ({ provider: 'g-p', model: 'g-m' }) },
-    patchSettings, markMigrated: recorder(), warn,
-  })
-  assert.deepEqual(viaGetter, { status: 'official-present', route: { provider: 'g-p', model: 'g-m' } })
-})
-
-test('migrateLegacyWorkerRouteToOfficial marks nothing-to-migrate when the legacy route is empty or half configured', async () => {
-  for (const config of [cfg('', ''), cfg('', '', 'high'), cfg('legacy-only', ''), cfg('', 'legacy-only'), undefined]) {
-    const markMigrated = recorder()
-    const patchSettings = recorder(async () => ({}))
-    const warn = recorder()
-    const result = await migrateLegacyWorkerRouteToOfficial({
-      config, subagentModelSelection: { defaultRoute: () => undefined }, patchSettings, markMigrated, warn,
-    })
-    assert.deepEqual(result, { status: 'nothing-to-migrate' })
-    assert.equal(markMigrated.calls.length, 1)
-    assert.equal(patchSettings.calls.length, 0)
-    assert.equal(warn.calls.length, 0)
-  }
-})
-
-test('migrateLegacyWorkerRouteToOfficial moves a legacy route into defaultModel once and returns it', async () => {
-  const patchSettings = recorder(async () => ({ ok: true }))
-  const markMigrated = recorder(async () => {})
-  const warn = recorder()
-  const result = await migrateLegacyWorkerRouteToOfficial({
-    config: cfg(' legacy-p ', ' legacy-m ', ' high '),
-    subagentModelSelection: { defaultRoute: () => undefined },
-    patchSettings, markMigrated, warn,
-  })
-  assert.deepEqual(result, {
-    status: 'migrated',
-    route: { provider: 'legacy-p', model: 'legacy-m', reasoningEffort: 'high' },
-  })
-  assert.deepEqual(patchSettings.calls, [[[
-    { op: 'set', path: ['defaultModel'], value: { provider: 'legacy-p', model: 'legacy-m' } },
-  ]]])
-  assert.equal(markMigrated.calls.length, 1)
-  assert.equal(warn.calls.length, 0)
-
-  const offPatch = recorder(async () => undefined)
-  const offMark = recorder()
-  const offResult = await migrateLegacyWorkerRouteToOfficial({
-    config: cfg('p', 'm', ' OFF '),
-    subagentModelSelection: { defaultRoute: () => undefined },
-    patchSettings: offPatch, markMigrated: offMark, warn,
-  })
-  assert.deepEqual(offResult, { status: 'migrated', route: { provider: 'p', model: 'm' } })
-  assert.deepEqual(offPatch.calls[0][0][0].value, { provider: 'p', model: 'm' })
-  assert.equal(offMark.calls.length, 1)
-})
-
-test('migrateLegacyWorkerRouteToOfficial warns on read-only failure and falls back without throwing', async () => {
-  const readOnly = Object.assign(new Error('settings are read-only'), { code: 'READ_ONLY' })
-  const patchSettings = recorder(async () => { throw readOnly })
-  const markMigrated = recorder()
-  const warn = recorder()
-  const result = await migrateLegacyWorkerRouteToOfficial({
-    config: cfg('legacy-p', 'legacy-m', 'high'),
-    subagentModelSelection: { defaultRoute: () => undefined },
-    patchSettings, markMigrated, warn,
-  })
-  assert.equal(result.status, 'failed')
-  assert.equal(result.fallbackToPlugin, true)
-  assert.equal(result.error, readOnly)
-  assert.equal(markMigrated.calls.length, 0)
-  assert.equal(warn.calls.length, 1)
-  assert.match(String(warn.calls[0][0]), /failed to migrate/i)
-  assert.equal(warn.calls[0][1], readOnly)
-
-  const missingTransport = await migrateLegacyWorkerRouteToOfficial({
-    config: cfg('legacy-p', 'legacy-m'),
-    subagentModelSelection: { defaultRoute: () => undefined },
-    markMigrated: recorder(),
-    warn: recorder(),
-  })
-  assert.equal(missingTransport.status, 'failed')
-  assert.equal(missingTransport.fallbackToPlugin, true)
-  assert.ok(missingTransport.error instanceof TypeError)
-
-  const rejected = await migrateLegacyWorkerRouteToOfficial({
-    config: cfg('legacy-p', 'legacy-m'),
-    subagentModelSelection: { defaultRoute: () => undefined },
-    patchSettings: async () => ({ ok: false, error: 'permission denied' }),
-    markMigrated: recorder(),
-    warn: recorder(),
-  })
-  assert.equal(rejected.status, 'failed')
-  assert.equal(rejected.error.message, 'permission denied')
-})
-
-test('buildClearDefaultRoutePatch returns fresh matching official and plugin cleanup patches', () => {
-  const first = buildClearDefaultRoutePatch()
-  assert.deepEqual(first, {
-    officialPatch: [{ op: 'unset', path: ['defaultModel'] }],
-    pluginPatch: { workerProvider: '', workerModel: '', workerReasoningEffort: '' },
-  })
-  const second = buildClearDefaultRoutePatch()
-  assert.notEqual(first, second)
-  assert.notEqual(first.officialPatch, second.officialPatch)
-  assert.notEqual(first.pluginPatch, second.pluginPatch)
-  first.officialPatch[0].op = 'mutated'
-  first.pluginPatch.workerProvider = 'mutated'
-  assert.deepEqual(second, {
-    officialPatch: [{ op: 'unset', path: ['defaultModel'] }],
-    pluginPatch: { workerProvider: '', workerModel: '', workerReasoningEffort: '' },
-  })
-})
-
 test('validateRouteWithLlm skips an absent route or an absent resolver without calling it', async () => {
   const resolveCallConfig = recorder(async () => ({ provider: 'p', model: 'm' }))
   for (const route of [undefined, null]) {

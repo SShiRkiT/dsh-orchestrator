@@ -946,42 +946,6 @@ test('O1: registered() hides shadowed official tools without calling getAll', ()
   assert.equal(tools.registrations.getAll, counting)
 })
 
-test('extraDeny hides names from mainSurface and registered() per scope and restores dynamically', () => {
-  const { tools, entries } = registryTools()
-  let extra = []
-  const dispose = installToolSurface({
-    tools,
-    allowed: ALLOWED,
-    describeDelegate: () => 'scoped delegate',
-    describeOrchestrate: () => 'scoped orchestrate',
-    extraDeny: (scope) => (scope === mainAgent ? extra : undefined),
-  })
-  assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
-  extra = ['delegate_status', 'delegate']
-  const names = namesOf(tools.registrations.getAll(mainAgent))
-  assert.equal(names.includes('delegate_status'), false)
-  assert.equal(names.includes('delegate'), false)
-  assert.equal(names.includes('orchestrate'), true)
-  assert.equal(tools.registered('delegate', mainAgent), undefined)
-  assert.equal(tools.registered('delegate_status', mainAgent), undefined)
-  assert.equal(tools.registered('orchestrate', mainAgent), entries.get('orchestrate'))
-  assert.equal(tools.registrations.get('delegate', mainAgent), undefined)
-  assert.equal(tools.registrations.get('delegate_status', mainAgent), undefined)
-  assert.equal(
-    tools.registrations.get('orchestrate', mainAgent),
-    tools.registrations.getAll(mainAgent).find((entry) => entry.name === 'orchestrate'),
-  )
-  assert.equal(tools.registered('edit', childAgent), entries.get('edit'), 'the hook scoped to main leaves the child untouched')
-  extra = []
-  assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
-  assert.equal(namesOf(tools.registrations.getAll(mainAgent)).includes('delegate'), true)
-  assert.equal(
-    tools.registrations.get('delegate', mainAgent),
-    tools.registrations.getAll(mainAgent).find((entry) => entry.name === 'delegate'),
-  )
-  dispose()
-})
-
 test('registry lookup preserves step identity, not stale registrations or another session’s schema', () => {
   const { tools, entries } = registryTools()
   entries.set('delegate', { name: 'delegate', parameters: { properties: { readOnly: {} } } })

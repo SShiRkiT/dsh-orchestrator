@@ -1,6 +1,6 @@
 {
   "name": "@sshirkit/dsh-orchestrator",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
@@ -53,6 +53,8 @@
   },
   "main": "lib/index.js",
   "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "check:client": "node scripts/build-client.mjs --check",
     "test": "node --test test/"
   },
   "keywords": [

@@ -1045,7 +1045,7 @@ test('Leaf W2 真实 Git 闭环：默认合回保留 synced，主线前进后直
   assert.notEqual(mainAdvance, firstMain)
   assert.equal(git(row.cwd, 'rev-parse', 'HEAD'), firstMain, 'not synced until the wake happens')
 
-  // Preflight no longer refuses the synced child: no recheckout and no worktree-child-locked.
+  // Preflight no longer refuses the synced child: no worktree-child-locked.
   const pre = await current.preMessage(row.name)
   assert.equal(pre.kind, 'continue')
   assert.doesNotMatch(pre.reason ?? '', /worktree-child-locked/)
@@ -1068,7 +1068,7 @@ test('Leaf W2 真实 Git 闭环：默认合回保留 synced，主线前进后直
   assert.equal(git(cwd, 'rev-parse', first.worktree.branch), mainAdvance, 'the original branch followed in place')
   assert.equal(git(row.cwd, 'status', '--porcelain'), '')
   assert.ok(fs.existsSync(path.join(row.cwd, 'main-advance.txt')), 'the retained tree now contains the mainline advance')
-  assert.equal(runtime.starts.length, 1, 'same child resumed; no new activation or recheckout')
+  assert.equal(runtime.starts.length, 1, 'same child resumed; no new activation')
   assert.equal(deliveries, 1, 'the host received exactly one resume delivery for the same child')
   assert.equal(resumed.runId, row.id + '-run-2')
   const active = await statusRow(current, row.id)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { userSource, trustedUserMessageText } from '../lib/dispatch-authorization.js'
+import { userSource, trustedUserMessageText } from '../lib/user-source.js'
 
 test('source returns an original user event repeatedly regardless of age or position', () => {
   const log = Array.from({ length: 256 }, (_, seq) => ({

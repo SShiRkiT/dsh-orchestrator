@@ -108,7 +108,6 @@ Choose an `action` for `worktree_manage`. Use `worktreeId` or `childId` to ident
 | `merge` | Choose `merge`, `squash` or `ff-only` as `strategy`. Inspect first: `autoStageDirty: true` stages and commits pending changes. |
 | `discard` | Drop a worktree. `force: true` can destroy uncommitted or unmerged work. |
 | `prune` | Clean up orphans. Pass `dryRun: true` explicitly to preview first. It is not the default. |
-| `recheckout` | Supply only `childId` to create a fresh worktree for an eligible resident child without waking it. |
 
 After a non-batch merge, the default is to keep a `synced` worktree. If the original subagent is eligible, use `send_message` directly. No new checkout is necessary. Before waking it, the plugin checks for uncommitted changes and unmerged commits and updates to the latest mainline commit only when safe. Merged batch worktrees stay locked and cannot be resumed directly.
 

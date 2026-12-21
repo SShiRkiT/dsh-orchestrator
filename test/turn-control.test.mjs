@@ -32,9 +32,9 @@ test('exports the exact recency reminder and keeps only the lightweight turn-con
   assert.equal(HANDOFF_RECENCY_REMINDER, REMINDER)
   const { turns } = harness()
   assert.deepEqual(Object.keys(turns).sort(), [
-    'assistant', 'begin', 'clear', 'deliver', 'handoff', 'result', 'status', 'stopping', 'transport', 'turnEnded',
+    'begin', 'clear', 'deliver', 'handoff', 'result', 'status', 'stopping', 'transport', 'turnEnded',
   ])
-  for (const removed of ['isClosingSummaryStep', 'blockedToolsForStep', 'guardClosingStep']) {
+  for (const removed of ['assistant', 'isClosingSummaryStep', 'blockedToolsForStep', 'guardClosingStep']) {
     assert.equal(turns[removed], undefined, removed)
   }
   for (const removed of ['HANDOFF_SUMMARY_SOURCE_KIND', 'CLOSING_SUMMARY_BLOCKED_TOOLS']) {
@@ -122,7 +122,6 @@ test('deliver appends the reminder on success without calling concludeTurn or mu
     assert.equal(ok.content[0].text, MESSAGE_TEXT, shape)
     assert.equal(result.content[0].text, `${MESSAGE_TEXT}\n${REMINDER}`, shape)
     turns.result(call, { isError: false, concludesTurn: false })
-    turns.assistant(turn.agent, { turn: turn.turn, message: { content: '已派发。' } })
     await turns.stopping(turn)
     assert.deepEqual(messages, [], shape)
     assert.equal(result.content[0].text.split(REMINDER).length - 1, 1, shape)
@@ -184,14 +183,6 @@ test('handoff and deliver success never conclude or inject a summary notice, in 
   for (const kind of ['delegate', 'send_message']) {
     for (const visible of [true, false]) {
       const { turns, turn, exec, messages, warnings, calls } = harness()
-      turns.assistant(turn.agent, {
-        turn: turn.turn,
-        message: {
-          content: visible
-            ? [{ type: 'thinking', thinking: 't' }, { type: 'text', text: '已交接给子代理处理。' }]
-            : [{ type: 'thinking', thinking: 'dispatch' }, { type: 'tool-call', name: kind }],
-        },
-      })
       const call = exec(kind, `${kind}-${visible}`)
       let result
       if (kind === 'delegate') {

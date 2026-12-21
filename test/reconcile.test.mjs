@@ -8,7 +8,6 @@ import {
   inspectHostChildState,
   inspectParentSettlementNotice,
   isAutoResumeMessage,
-  makeParentNoticeActionKey,
   makeResumeActionKey,
   makeRetryActionKey,
   makeSettleActionKey,
@@ -46,16 +45,13 @@ function observed(value, { id = 'child', signal } = {}) {
   return { sessionQuery, calls, get disposed() { return disposed } }
 }
 
-test('四类幂等键区分根、子会话、运行和序号，并使用确定性缺省值', () => {
+test('三类幂等键区分根、子会话、运行和序号，并使用确定性缺省值', () => {
   assert.equal(settleKey, 'settle:root:child:run:4')
   assert.equal(resumeKey, 'resume:root:child:run:4')
   assert.equal(retryKey, 'retry:root:child:run:4:1')
   assert.equal(makeSettleActionKey({ parentId: 'p', childId: 'c', runId: '' }), 'settle:p:c:attempt-0')
   assert.equal(makeResumeActionKey({ childId: 'c', attemptSeq: 4 }), 'resume:unknown:c:attempt-4')
   assert.equal(makeRetryActionKey({ childId: 'c', retryOrdinal: 0 }), 'retry:unknown:c:attempt-0:0')
-  assert.equal(makeParentNoticeActionKey({}), 'notice:unknown:unknown:generic:0')
-  assert.equal(makeParentNoticeActionKey({ parentId: 'p', childId: 'c', kind: 'retry', seqOrId: 'msg' }),
-    'notice:p:c:retry:msg')
 })
 
 test('账本提交 prepared → accepted → done，保留请求身份及写序', async () => {
@@ -63,13 +59,13 @@ test('账本提交 prepared → accepted → done，保留请求身份及写序'
   const written = []
   const ledger = createActionLedger({ store: { putAction: (row) => written.push(row) }, now: () => time++ })
   assert.deepEqual(ledger.canInitiate(settleKey), { allowed: true, reason: 'new', record: null })
-  assert.equal(ledger.hasProcessedRun('settle', { ...ids, runId }), false)
+  assert.equal(ledger.get(settleKey), null)
   const prepared = await ledger.prepare(settleKey, { ...ids, runId, detail: { offset: 1 } })
   assert.equal(prepared.ok, true)
   assert.equal(prepared.record.kind, 'settle')
   assert.match(prepared.record.requestId, /^req-[0-9a-f-]{36}$/)
   assert.equal(prepared.record.createdAt, 10)
-  assert.equal(ledger.hasProcessedRun('settle', { ...ids, runId }), true)
+  assert.equal(ledger.get(settleKey)?.phase, 'prepared')
   assert.equal(ledger.canInitiate(settleKey).reason, 'in-flight')
   assert.deepEqual(await ledger.prepare(settleKey), { ok: false, reason: 'in-flight', record: prepared.record })
 
@@ -93,22 +89,17 @@ test('账本提交 prepared → accepted → done，保留请求身份及写序'
   assert.equal(await ledger.markDone('missing'), null)
 })
 
-test('unknown 默认禁止盲重发；显式允许后复用同一 requestId', async () => {
+test('unknown 始终禁止盲重发，水合后仍保留原记录与终态', async () => {
   const ledger = createActionLedger()
-  const first = await ledger.prepare(resumeKey, { ...ids, interruptedRunId: runId, requestId: 'stable' })
+  await ledger.prepare(resumeKey, { ...ids, interruptedRunId: runId, requestId: 'stable' })
   const unknown = await ledger.markUnknown(resumeKey, { detail: { reason: 'timeout' } })
   assert.equal(unknown.runId, runId)
-  assert.equal(ledger.hasProcessedRun('resume', { ...ids, runId }), true)
+  assert.equal(ledger.get(resumeKey)?.phase, 'unknown')
   assert.equal(ledger.canInitiate(resumeKey).reason, 'delivery-unknown')
   assert.equal((await ledger.prepare(resumeKey)).ok, false)
   const restored = createActionLedger({ initialActions: ledger.list() })
-  assert.deepEqual(restored.canInitiate(resumeKey, { allowRetryUnknown: true }), {
-    allowed: true, reason: 'unknown-retry-allowed', record: unknown,
-  })
-  const again = await restored.prepare(resumeKey, { allowRetryUnknown: true, requestId: 'different' })
-  assert.equal(again.ok, true)
-  assert.equal(again.record.requestId, first.record.requestId)
-  assert.equal(again.record.createdAt, first.record.createdAt)
+  assert.equal(restored.canInitiate(resumeKey).reason, 'delivery-unknown')
+  assert.equal((await restored.prepare(resumeKey)).ok, false)
   await restored.markDone(resumeKey)
   restored.hydrate([unknown])
   assert.equal(restored.canInitiate(resumeKey).reason, 'already-done')
@@ -402,7 +393,7 @@ test('热重载先水合保护层、重试和去重账本，再重挂运行中�
   const ledger = createActionLedger()
   const { summary, actionLedger } = await reconcileOnStartup({ ...opts, actionLedger: ledger })
   assert.equal(actionLedger, ledger)
-  assert.equal(actionLedger.hasProcessedRun('settle', { ...ids, runId }), true)
+  assert.equal(actionLedger.get(settleKey)?.phase, 'done')
   assert.deepEqual(calls, [
     ['worktrees', snapshot.worktrees],
     ['leases', snapshot.leases, { now: at }],

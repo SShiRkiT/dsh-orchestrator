@@ -7,15 +7,14 @@ import {
   READ_ONLY_DISABLED, READ_ONLY_NOTICE, createDelegateTool, dispatchWriteParameters,
 } from '../lib/delegate.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
+import { createBatchResults } from '../lib/batch-results.js'
 import { mainAgentRule } from '../lib/rules.js'
 import { createSessionTools } from '../lib/session-tools.js'
 import { installToolSurface } from '../lib/tool-surface.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 
-/** Mutable plain/volatile route fields; readOnlyEnabled is deliberately absent unless a case sets it. */
-const routeCfg = (extra = {}) => ({
-  workerProvider: { get: () => 'nexus-deepseek' },
-  workerModel: { get: () => 'deepseek-v4.1-flash' },
+/** Mutable plain/volatile plugin fields; readOnlyEnabled is deliberately absent unless a case sets it. */
+const pluginCfg = (extra = {}) => ({
   workerReasoningEffort: { get: () => '' },
   ...extra,
 })
@@ -40,7 +39,7 @@ function delegateHarness(t, { config = {}, resolveSessionConfig, isWorktreeEnabl
       resolveMaxDepth: () => 2,
       async startActivation(spec) { starts.push(spec); return { childId: `child-${starts.length}` } },
     },
-    config: routeCfg(config),
+    config: pluginCfg(config),
     leases,
     resolveSessionConfig,
     isWorktreeEnabled,
@@ -68,8 +67,9 @@ function orchestrateHarness(t, { config = {}, resolveSessionConfig, isWorktreeEn
   const tool = createOrchestrateTool({
     defineTool: (definition) => definition,
     subagents,
-    config: routeCfg(config),
+    config: pluginCfg(config),
     leases,
+    results: createBatchResults(),
     resolveSessionConfig,
     isWorktreeEnabled,
     worktrees: { create() { creates += 1; return { ok: false, code: 'not-git-repo' } } },
@@ -248,10 +248,10 @@ test('B1 projection: default session policy exposes both tools and PTC reference
   assert.equal(policy.readOnlyEnabled, true, 'session defaults to read-only declarations on')
   assert.equal(policy.peerReadOnlyConsultEnabled, false, 'peer consultation stays an independent opt-in')
   const delegate = createDelegateTool({
-    defineTool: (definition) => definition, subagents: {}, config: routeCfg(), leases: createWriteLeases(),
+    defineTool: (definition) => definition, subagents: {}, config: pluginCfg(), leases: createWriteLeases(),
   })
   const orchestrate = createOrchestrateTool({
-    defineTool: (definition) => definition, subagents: {}, config: routeCfg(), leases: createWriteLeases(),
+    defineTool: (definition) => definition, subagents: {}, config: pluginCfg(), leases: createWriteLeases(), results: createBatchResults(),
   })
   const entries = new Map([['delegate', delegate], ['orchestrate', orchestrate]])
   const tools = { getAll: () => [...entries.values()], get: (name) => entries.get(name) }

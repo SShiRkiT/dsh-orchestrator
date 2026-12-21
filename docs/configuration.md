@@ -45,9 +45,7 @@ History inheritance sends completed turns to the subagent’s model provider and
 
 | Key | Default | Effect |
 | --- | --- | --- |
-| `workerProvider` | `""` | Legacy provider, migrated together with `workerModel`. |
-| `workerModel` | `""` | Legacy model name. An existing DSH subagent default takes precedence on upgrade. |
-| `workerReasoningEffort` | `""` | Blank uses the selected model’s default effort. |
+| `workerReasoningEffort` | `""` | Reasoning effort applied to the official DSH default subagent route. Blank uses the selected model’s default effort. |
 | `workerAgentPreset` | `""` | Blank inherits the main agent’s preset. |
 | `scenarioRoutingEntries` | `[]` | Up to 64 routes, each with its own switch. |
 | `scenarioRoutingEnabled` | `false` | Legacy aggregate flag. The panel updates it from enabled entries on save. |

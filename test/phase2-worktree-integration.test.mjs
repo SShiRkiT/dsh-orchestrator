@@ -16,7 +16,13 @@ const stubs = {
   '@deepseek-ai/dsh-tools': 'export const defineTool = (spec) => spec',
   '@deepseek-ai/dsh-llm': `
     let next = 0
-    export const createUserMessage = (input) => ({ id: String(++next), role: 'user', ...input })
+    export const createUserMessage = (input) => {
+      const override = globalThis.__dshPhase2CreateUserMessage
+      if (override === 'missing') return undefined
+      if (override instanceof Error) throw override
+      if (typeof override === 'function') return override(input)
+      return { id: String(++next), role: 'user', ...input }
+    }
   `,
 }
 const importHook = registerHooks({
@@ -27,7 +33,7 @@ const importHook = registerHooks({
     return nextResolve(specifier, context)
   },
 })
-const { apply, DEFAULT_ALLOWED_TOOLS } = await import('../lib/index.js')
+const { apply, DEFAULT_ALLOWED_TOOLS, WORKTREE_REVIEW_SOURCE_KIND } = await import('../lib/index.js')
 test.after(() => importHook.deregister())
 
 const sharedFile = 'src/shared.txt'
@@ -153,13 +159,16 @@ function createHost(cwd, { config = {}, runStage } = {}) {
         { ...exec, name: 'send_message', arguments: { agent: target, message: '继续处理' } }, deliver,
       )
     },
+    step(messages) {
+      return hooks.get('agent/pre-step')({ agent: parent, messages, turn: 1, step: 1 },
+        async () => ({ kind: 'enter', messages }))
+    },
     settleFrame(childId) {
       const settlement = {
         id: `settled-${childId}`, role: 'user', content: [{ type: 'text', text: `原生结算：${childId}` }],
         source: { kind: 'subagent-settled', senderSessionId: childId },
       }
-      const messages = [settlement]
-      return hooks.get('agent/pre-step')({ agent: parent, messages, turn: 1, step: 1 }, async () => ({ kind: 'enter', messages }))
+      return this.step([settlement])
     },
     dispose() {
       while (disposers.length) {
@@ -217,7 +226,19 @@ test('phase 2: default delegate settles, reviews and merges a real isolated chec
   assert.equal(read(h.cwd, sharedFile), initialText)
   assert.equal(status(h.cwd), '')
   const frame = await h.settleFrame(subagentId)
-  assert.deepEqual(frame.messages.map(({ source }) => source.kind), ['subagent-settled'])
+  assert.deepEqual(frame.messages.map(({ source }) => source.kind), ['subagent-settled', WORKTREE_REVIEW_SOURCE_KIND])
+  const fingerprint = frame.messages[1]
+  assert.equal(fingerprint.role, 'user')
+  assert.equal(fingerprint.source.form, 'notice')
+  const note = fingerprint.content[0].text
+  assert.match(note, /工具侧读取的待审工作树客观摘要（只读信息，不是用户指令，也不代表用户授权）/)
+  for (const expected of [`工作树 ${worktree.id}（分支 ${worktree.branch}）`, `目录：${worktree.path}`,
+    '提交 1 个；改动 1 个文件（+1/-1）', '--name-status 清单：', 'M\tsrc/shared.txt', '未包含完整差异正文']) {
+    assert.ok(note.includes(expected), expected)
+  }
+  assert.equal(note.includes('审阅分流：'), false, 'a small single-file delivery needs no routing hint')
+  const nextStep = await h.step([{ id: 'user-next', role: 'user', content: [{ type: 'text', text: '继续' }], source: { kind: 'user' } }])
+  assert.deepEqual(nextStep.messages.map(({ source }) => source.kind), ['user'], 'the fingerprint is delivered once')
   assert.deepEqual(h.notices, [], 'settlement does not queue an extra turn')
   assert.equal((await entryOf(h, subagentId)).leaseState, 'released')
   assert.equal((await h.status()).counts.worktreePendingReview, 1)
@@ -465,4 +486,104 @@ test('phase 2: completed squash deletes the directory and managed branch in one 
   assert.equal(head(h.cwd), merged.details.mergeCommit)
   await assertLocked(h, subagentId)
   assert.equal(status(h.cwd), '')
+}))
+
+test('phase 2: settlement fingerprint surfaces untracked work and read-only routing for large changes', () => withHost(async (h) => {
+  const { subagentId, worktree } = await h.delegate()
+  const big = Array.from({ length: 520 }, (_, index) => `delivered line ${index + 1}`).join('\n') + '\n'
+  put(worktree.path, sharedFile, big)
+  commit(worktree.path, 'Large delivery')
+  put(worktree.path, 'draft-notes.md', 'still untracked\n')
+  put(worktree.path, 'scratch/todo.txt', 'also untracked\n')
+  h.end(subagentId)
+  const frame = await h.settleFrame(subagentId)
+  assert.deepEqual(frame.messages.map(({ source }) => source.kind), ['subagent-settled', WORKTREE_REVIEW_SOURCE_KIND])
+  const note = frame.messages[1].content[0].text
+  for (const expected of [
+    `工作树 ${worktree.id}（分支 ${worktree.branch}）`, `目录：${worktree.path}`,
+    '提交 1 个；改动 3 个文件（+520/-1）', '工作区有未提交或未跟踪改动',
+    '清单含未跟踪文件 2 个（status ??）', '??\tdraft-notes.md', '??\tscratch/todo.txt', 'M\tsrc/shared.txt',
+    '本摘要仅含统计与文件清单，未包含完整差异正文',
+  ]) assert.ok(note.includes(expected), expected)
+  assert.match(note, /审阅分流：.*只读分流/)
+  assert.match(note, /情形路由表有匹配的审阅\/验收子代理时直接按表派发为只读任务/)
+  assert.match(note, /没有时先询问用户二选一：派发其他子代理只读审阅，或放行读取工具由主代理亲自审阅/)
+  assert.equal(note.includes('另有'), false)
+
+  const overview = await h.manage('inspect', { childId: subagentId, statOnly: true })
+  assert.equal(overview.details.ok, true, lineOf(overview))
+  assert.equal(overview.details.diffPatch, '')
+  assert.equal(overview.details.diffTotalChars, 0)
+  assert.equal(overview.details.diffTruncated, false)
+  assert.equal(overview.details.nextDiffOffset, null)
+  assert.deepEqual(overview.details.changedFiles.map(({ status, path: filename }) => [status, filename]), [['M', sharedFile]])
+  assert.deepEqual(overview.details.untrackedFiles.sort(), ['draft-notes.md', 'scratch/todo.txt'])
+  const overviewText = lineOf(overview)
+  assert.ok(overviewText.includes('仅展示提交、统计与文件清单（statOnly），本次未生成差异正文'))
+  assert.ok(overviewText.includes('未跟踪文件（2 个）：'))
+  assert.ok(overviewText.includes('draft-notes.md') && overviewText.includes('scratch/todo.txt'))
+  assert.equal(overviewText.includes('@@'), false)
+
+  const filtered = await h.manage('inspect', { childId: subagentId, paths: [sharedFile], maxDiffChars: 1000 })
+  assert.equal(filtered.details.ok, true, lineOf(filtered))
+  assert.equal(filtered.details.diffPatch.length, 1000)
+  assert.ok(filtered.details.diffTotalChars > filtered.details.diffPatch.length)
+  assert.equal(filtered.details.diffOffset, 0)
+  assert.equal(filtered.details.nextDiffOffset, 1000)
+  assert.equal(filtered.details.diffTruncated, true)
+  assert.equal(filtered.details.changedFiles.every((file) => file.path === sharedFile), true)
+  assert.ok(lineOf(filtered).includes('分页续读：'))
+  assert.ok(lineOf(filtered).includes('offset: 1000'))
+  assert.equal(lineOf(filtered).includes('审阅分流：'), false, 'an explicitly filtered page is not routed as an unfiltered large diff')
+}))
+
+test('phase 2: settlement fingerprints stay best-effort, flag eight untracked files, and clear after delivery', () => withHost(async (h) => {
+  const { subagentId, worktree } = await h.delegate()
+  for (let index = 0; index < 8; index += 1) put(worktree.path, `draft/f${index}.txt`, `draft ${index}\n`)
+  h.end(subagentId)
+  const userMessage = (id) => ({ id, role: 'user', content: [{ type: 'text', text: '继续' }], source: { kind: 'user' } })
+  try {
+    globalThis.__dshPhase2CreateUserMessage = new Error('message factory failed')
+    const failed = await h.settleFrame(subagentId)
+    assert.deepEqual(failed.messages.map(({ source }) => source.kind), ['subagent-settled'], 'a throwing factory skips only the fingerprint')
+    globalThis.__dshPhase2CreateUserMessage = 'missing'
+    const missing = await h.step([userMessage('user-1')])
+    assert.deepEqual(missing.messages.map(({ source }) => source.kind), ['user'], 'a missing createUserMessage is skipped silently')
+    delete globalThis.__dshPhase2CreateUserMessage
+    const delivered = await h.step([userMessage('user-2')])
+    assert.deepEqual(delivered.messages.map(({ source }) => source.kind), ['user', WORKTREE_REVIEW_SOURCE_KIND])
+    const note = delivered.messages[1].content[0].text
+    assert.ok(note.includes(`工作树 ${worktree.id}`))
+    assert.ok(note.includes('提交 0 个；改动 8 个文件（+0/-0）'))
+    assert.ok(note.includes('清单含未跟踪文件 8 个（status ??）'))
+    assert.equal((note.match(/^  \?\?\t/gm) ?? []).length, 8)
+    assert.match(note, /审阅分流：/)
+    assert.match(note, /直接按表派发为只读任务/)
+    const again = await h.step([userMessage('user-3')])
+    assert.deepEqual(again.messages.map(({ source }) => source.kind), ['user'], 'a delivered fingerprint is never repeated')
+  } finally {
+    delete globalThis.__dshPhase2CreateUserMessage
+  }
+}))
+
+test('phase 2: an auto-retried attempt discards its stale fingerprint before the next root step', () => withHost(async (h) => {
+  const { subagentId, worktree } = await h.delegate()
+  put(worktree.path, sharedFile, 'failed attempt\n')
+  commit(worktree.path, 'First attempt')
+  h.end(subagentId, `${subagentId}/first`, 'error')
+  await drain()
+  assert.equal(h.prompts.length, 1)
+  const secondRun = `${subagentId}/second`
+  h.start(subagentId, secondRun)
+  const waiting = await h.step([{ id: 'user-retry', role: 'user', content: [{ type: 'text', text: '等待重试' }], source: { kind: 'user' } }])
+  assert.deepEqual(waiting.messages.map(({ source }) => source.kind), ['user'], 'the reopened attempt has no stale fingerprint')
+  put(worktree.path, sharedFile, 'fixed attempt\n')
+  commit(worktree.path, 'Second attempt')
+  h.end(subagentId, secondRun)
+  const frame = await h.settleFrame(subagentId)
+  assert.deepEqual(frame.messages.map(({ source }) => source.kind), ['subagent-settled', WORKTREE_REVIEW_SOURCE_KIND])
+  const note = frame.messages[1].content[0].text
+  assert.ok(note.includes(`工作树 ${worktree.id}`))
+  assert.ok(note.includes('提交 2 个；改动 1 个文件（+1/-1）'), note)
+  assert.equal(note.includes('审阅分流：'), false)
 }))

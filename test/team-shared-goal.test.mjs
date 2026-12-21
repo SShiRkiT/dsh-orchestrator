@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { createDelegateTool } from '../lib/delegate.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
+import { createBatchResults } from '../lib/batch-results.js'
 import { SESSION_TOOLS_NAMESPACE } from '../lib/session-tools.js'
 
 // Load the real plugin assembly without requiring the desktop host packages.
@@ -202,7 +203,7 @@ function dispatchers() {
   const exec = { agent: { id: 'root' }, signal: new AbortController().signal }
   const route = { provider: 'test', model: 'test', readOnly: true }
   const delegate = createDelegateTool(dependencies)
-  const orchestrate = createOrchestrateTool(dependencies)
+  const orchestrate = createOrchestrateTool({ ...dependencies, results: createBatchResults() })
   return {
     launches,
     delegate: (args) => delegate.execute({ ...route, description: '单个任务', prompt: '完整委派说明', ...args }, exec),

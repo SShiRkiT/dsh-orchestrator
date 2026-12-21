@@ -9,6 +9,7 @@ import {
   createDelegateTool,
 } from '../lib/delegate.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
+import { createBatchResults } from '../lib/batch-results.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 import { HARNESS_ERROR_BASE, WriteScopeError, isHarnessError } from '../lib/write-scope-tool.js'
 
@@ -20,11 +21,7 @@ import { HARNESS_ERROR_BASE, WriteScopeError, isHarnessError } from '../lib/writ
  * *same* table into both, which is why the cross-tool cases live here.
  */
 
-const config = {
-  workerProvider: { get: () => 'nexus-deepseek' },
-  workerModel: { get: () => 'deepseek-v4.1-flash' },
-  workerReasoningEffort: { get: () => '' },
-}
+const config = { workerReasoningEffort: { get: () => '' } }
 
 const exec = () => ({ agent: { id: 'main-1' }, signal: new AbortController().signal })
 
@@ -84,6 +81,7 @@ function makeOrchestrator({ leases, gate, ...options } = {}) {
     subagents,
     config,
     leases,
+    results: createBatchResults(),
     ...options,
     ...(options.getWorkspaceRoot === undefined && options.resolveWorkingDirectory === undefined
       ? { getWorkspaceRoot: () => 'C:/repo' } : {}),
@@ -264,7 +262,8 @@ test('a batch result never carries the declaration, even while another lease is 
 
   const { tool: orchestrate } = makeOrchestrator({ leases })
   const result = await orchestrate.execute(batch(['src/a.js'], [{ id: 1 }]), exec())
-  assert.deepEqual(Object.keys(result).sort(), ['agentsStarted', 'errors', 'kind', 'results'])
+  assert.deepEqual(Object.keys(result).sort(), ['agentsStarted', 'details', 'errors', 'kind', 'results'])
+  assert.match(result.details.batchId, /^batch-main-/)
   assert.deepEqual(result.results, [{ index: 0, output: 'ok-0', stopReason: 'completed' }])
   // `writeScope` stays dispatch metadata: it is neither an item, a result nor an error.
   assert.equal(JSON.stringify(result).includes('writeScope'), false)

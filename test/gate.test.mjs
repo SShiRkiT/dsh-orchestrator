@@ -12,7 +12,6 @@ import {
   hiddenTools,
   installGate,
   isDelegatedChild,
-  restrictEach,
 } from '../lib/gate.js'
 
 test('supervision state binds exact turns and reserves only todo before normal declaration', () => {
@@ -252,9 +251,9 @@ const refusal = (tool) =>
   `orchestrator: "${tool}" is not available to the main agent. The main agent only plans; hand every action to a worker with the delegate or orchestrate tools.`
 
 /**
- * A stand-in agent whose `restrict` behaves like the host's (only inherited names, unknown
- * ones throw), so the `restrictEach` helper stays covered. The gate itself must never call
- * it: `restricted` is asserted empty by every installGate test.
+ * A stand-in agent whose `restrict` records calls and rejects unknown names like the host.
+ * The gate itself must never call it: `restricted` is asserted empty by every installGate
+ * test.
  */
 function fakeAgent({ globals = ['edit', 'write', 'str_replace_editor'], scope = [], guardError } = {}) {
   const restricted = []
@@ -421,18 +420,6 @@ test('run_code checked in the whitelist is allowed outright, arguments and all',
   )
   // Everything outside the whitelist is still refused in the same breath.
   assert.equal(guard({ name: 'read' }), refusal('read'))
-})
-
-// ---- restrictEach ----------------------------------------------------------------------
-
-test('restrictEach keeps going after one name is refused and reports it in skipped', () => {
-  const { agent, restricted } = fakeAgent()
-  const { applied, skipped } = restrictEach(agent, ['edit', 'subagent', 'write'])
-  assert.deepEqual(applied, ['edit', 'write'])
-  assert.deepEqual(restricted, ['edit', 'write'])
-  assert.equal(skipped.length, 1)
-  assert.match(skipped[0], /^subagent \(/)
-  assert.match(skipped[0], /unknown global tool "subagent"/)
 })
 
 // ---- installGate -----------------------------------------------------------------------

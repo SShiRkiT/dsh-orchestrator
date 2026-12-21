@@ -23,6 +23,8 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Check generated client bundle
+        run: node scripts/build-client.mjs --check
       - name: Check JavaScript syntax
         shell: bash
         run: |

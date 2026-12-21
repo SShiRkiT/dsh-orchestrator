@@ -45,9 +45,7 @@
 
 | 配置项 | 默认值 | 作用 |
 | --- | --- | --- |
-| `workerProvider` | `""` | 旧版默认模型的服务商，与 `workerModel` 成对迁移。 |
-| `workerModel` | `""` | 旧版模型名。升级时优先采用 DSH 的默认子代理模型。 |
-| `workerReasoningEffort` | `""` | 留空使用所选模型的默认思考强度。 |
+| `workerReasoningEffort` | `""` | 作用于 DSH 官方默认子代理路由的思考强度；留空使用所选模型的默认值。 |
 | `workerAgentPreset` | `""` | 留空继承主代理的 Agent Preset。 |
 | `scenarioRoutingEntries` | `[]` | 最多 64 条情形路由，逐条启用。 |
 | `scenarioRoutingEnabled` | `false` | 兼容旧记录的汇总值，面板保存时按启用条目更新。 |

@@ -15,7 +15,6 @@ import {
   formatWorkspaceModelFile,
   formatWorkspaceRoutingPrompt,
   isScenarioEntryEnabled,
-  migrateLegacyScenarioSwitch,
   parseFallbackRoute,
   parseFallbackRoutes,
   parseScenarioRoutingEntries,
@@ -699,33 +698,6 @@ test('单条路由的可选 enabled/fallbackRoutes 仅在显式提供时出现�
 })
 
 function sixteenOrMore() { return Array.from({ length: 17 }, () => ({ provider: 'p', model: 'm' })) }
-
-test('migrateLegacyScenarioSwitch 无损迁移旧总开关，不修改输入也不丢条目', () => {
-  const routes = [{ provider: 'p2', model: 'm2' }]
-  const entries = [
-    { ...entry },
-    { ...entry, scenario: '保留启用', enabled: true },
-    { ...entry, scenario: '保留禁用', enabled: false },
-    { scenario: '带链', provider: 'p', model: 'm', agentPreset: 'preset', fallbackRoutes: routes },
-  ]
-  const migrated = migrateLegacyScenarioSwitch(entries, false)
-  assert.equal(migrated.length, entries.length)
-  assert.deepEqual(migrated.map((row) => row.scenario), entries.map((row) => row.scenario))
-  assert.deepEqual(migrated[0], { ...entry, enabled: false })
-  assert.equal(migrated[1].enabled, true)
-  assert.equal(migrated[2].enabled, false)
-  assert.deepEqual(migrated[3], { ...entries[3], enabled: false })
-  for (let i = 0; i < entries.length; i += 1) assert.notEqual(migrated[i], entries[i])
-  assert.equal(Object.hasOwn(entries[0], 'enabled'), false)
-  assert.equal(Object.hasOwn(entries[3], 'enabled'), false)
-  migrated[0].scenario = 'changed'
-  assert.equal(entries[0].scenario, entry.scenario)
-  const enabled = migrateLegacyScenarioSwitch(entries, true)
-  assert.deepEqual(enabled[0], entry)
-  assert.equal(Object.hasOwn(enabled[0], 'enabled'), false)
-  assert.deepEqual(enabled[3], entries[3])
-  for (let i = 0; i < entries.length; i += 1) assert.notEqual(enabled[i], entries[i])
-})
 
 test('isScenarioEntryEnabled 显式单条开关优先于总开关', () => {
   assert.equal(isScenarioEntryEnabled({ enabled: true }, false), true)

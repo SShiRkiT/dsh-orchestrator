@@ -6,7 +6,7 @@ import test from 'node:test'
 import { TOOL_GUIDANCE_SECTION_PREFIX } from '../lib/api.js'
 import {
   DELEGATE_TOOL, WRITE_SCOPE_TOOL_CODES, WriteScopeError, buildActivation, createDelegateTool, dispatchWorkspaceRoot,
-  dispatchWriteParameters, languageNote, readAgentPresetOverride, readRoute, resolveEffectiveAgentPreset,
+  dispatchWriteParameters, languageNote, readAgentPresetOverride, resolveEffectiveAgentPreset,
 } from '../lib/delegate.js'
 import {
   INHERIT_AGENT_PRESET_SENTINEL, buildForkActivation, buildSpawnActivation,
@@ -18,10 +18,12 @@ import { createStateStore } from '../lib/state-store.js'
 import { HANDOFF_RECENCY_REMINDER } from '../lib/turn-control.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 
-const cfg = (provider, model, effort = '') => ({
+const cfg = (effort = '') => ({ workerReasoningEffort: { get: () => effort } })
+/** Legacy plugin fields a profile may still carry; current code never reads them. */
+const legacyCfg = (provider, model, effort = '') => ({
+  ...cfg(effort),
   workerProvider: { get: () => provider },
   workerModel: { get: () => model },
-  workerReasoningEffort: { get: () => effort },
 })
 
 /** An absolute declaration, so no test needs a `cwd` to resolve it. */
@@ -29,26 +31,6 @@ const SCOPE = ['C:/repo/src/a.js']
 
 /** A fresh lease table per tool: the tool now refuses a dispatch that declares nothing. */
 const leases = () => createWriteLeases()
-
-test('readRoute returns provider and model, and omits an empty effort', () => {
-  assert.deepEqual(readRoute(cfg('nexus-deepseek', 'deepseek-v4.1-flash')), {
-    provider: 'nexus-deepseek',
-    model: 'deepseek-v4.1-flash',
-  })
-})
-
-test('readRoute carries a named effort and trims whitespace', () => {
-  assert.deepEqual(readRoute(cfg(' nexus-claude ', ' claude-opus-5.5 ', ' high ')), {
-    provider: 'nexus-claude',
-    model: 'claude-opus-5.5',
-    reasoningEffort: 'high',
-  })
-})
-
-test('readRoute refuses an unconfigured route instead of inheriting the parent silently', () => {
-  assert.throws(() => readRoute(cfg('', 'm')), /worker route is not configured/)
-  assert.throws(() => readRoute(cfg('p', '  ')), /worker route is not configured/)
-})
 
 test('buildActivation shapes the spawn request with the route and parent delivery', () => {
   const parent = { id: 'main' }
@@ -122,7 +104,7 @@ test('delegate prefers the live working directory over a stale header for shared
       resolveMaxDepth: () => 1,
       async startActivation(spec) { starts.push(spec); return { childId: 'live-child' } },
     },
-    config: cfg('p', 'm'), leases, resolveWorkingDirectory: service, isWorktreeEnabled: () => false,
+    config: cfg(), leases, resolveWorkingDirectory: service, isWorktreeEnabled: () => false,
   })
   const result = await tool.execute({ description: 'live cwd', prompt: 'write', cwd: 'nested/writer', writeScope: ['out.txt'] }, exec)
   assert.equal(starts.length, 1)
@@ -147,7 +129,7 @@ test('the worker header asks for a final summary instead of a send_message repor
 })
 
 test('the tool is concurrency-safe, named delegate, and takes optional route overrides', () => {
-  const tool = createDelegateTool({ defineTool: (d) => d, subagents: {}, config: cfg('p', 'm'), leases: leases() })
+  const tool = createDelegateTool({ defineTool: (d) => d, subagents: {}, config: cfg(), leases: leases() })
   assert.equal(tool.name, DELEGATE_TOOL)
   assert.equal(tool.isConcurrencySafe(), true)
   assert.deepEqual(Object.keys(tool.parameters).sort(), [
@@ -183,7 +165,7 @@ test('the tool is concurrency-safe, named delegate, and takes optional route ove
 })
 
 test('execute rejects a missing prompt or description before touching the route', async () => {
-  const tool = createDelegateTool({ defineTool: (d) => d, subagents: {}, config: cfg('p', 'm'), leases: leases() })
+  const tool = createDelegateTool({ defineTool: (d) => d, subagents: {}, config: cfg(), leases: leases() })
   await assert.rejects(
     () => tool.execute({ description: 'x', writeScope: SCOPE }, { agent: {} }),
     /non-empty prompt/,
@@ -200,7 +182,7 @@ test('execute refuses a missing writeScope with write-scope-missing and starts n
   const tool = createDelegateTool({
     defineTool: (d) => d,
     subagents,
-    config: cfg('p', 'm'),
+    config: cfg(),
     leases: leases(),
   })
   const exec = { agent: { id: 'main' }, signal: new AbortController().signal }
@@ -223,7 +205,7 @@ test('execute refuses an empty or malformed writeScope without a lease or a work
   const tool = createDelegateTool({
     defineTool: (d) => d,
     subagents,
-    config: cfg('p', 'm'),
+    config: cfg(),
     leases: leases(),
   })
   const exec = { agent: { id: 'main' }, signal: new AbortController().signal }
@@ -237,14 +219,9 @@ test('execute refuses an empty or malformed writeScope without a lease or a work
   assert.equal(started, false)
 })
 
-test('execute reads the route per call, so a changed route applies to the next delegation', async () => {
+test('execute resolves the default route per call, so a changed route applies to the next delegation', async () => {
   const seen = []
-  let route = ['nexus-deepseek', 'deepseek-v4.1-flash']
-  const config = {
-    workerProvider: { get: () => route[0] },
-    workerModel: { get: () => route[1] },
-    workerReasoningEffort: { get: () => '' },
-  }
+  let route = { provider: 'nexus-deepseek', model: 'deepseek-v4.1-flash' }
   const subagents = {
     resolveMaxDepth: () => 2,
     startActivation: async (spec) => {
@@ -252,12 +229,15 @@ test('execute reads the route per call, so a changed route applies to the next d
       return { childId: 'child-' + seen.length }
     },
   }
-  const tool = createDelegateTool({ defineTool: (d) => d, subagents, config, leases: leases() })
+  const tool = createDelegateTool({
+    defineTool: (d) => d, subagents, config: cfg(), leases: leases(),
+    resolveDefaultRoute: () => ({ ...route }),
+  })
   // The merged A2 dispatch policy requires a workspace root; the mock workspace is
   // C:/repo, matching SCOPE.
   const exec = { agent: { id: 'main' }, signal: new AbortController().signal, cwd: 'C:/repo' }
   const first = await tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, exec)
-  route = ['nexus-claude', 'claude-opus-5.5']
+  route = { provider: 'nexus-claude', model: 'claude-opus-5.5' }
   await tool.execute({ description: 'b', prompt: 'y', writeScope: ['C:/repo/src/b.js'] }, exec)
   assert.equal(first.kind, 'activation')
   assert.equal(first.subagentId, 'child-1')
@@ -270,7 +250,7 @@ test('execute reads the route per call, so a changed route applies to the next d
 test('execute fails loudly without a calling agent and does not start anything', async () => {
   let started = false
   const subagents = { resolveMaxDepth: () => 1, startActivation: async () => { started = true } }
-  const tool = createDelegateTool({ defineTool: (d) => d, subagents, config: cfg('p', 'm'), leases: leases() })
+  const tool = createDelegateTool({ defineTool: (d) => d, subagents, config: cfg(), leases: leases() })
   await assert.rejects(
     () => tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, { signal: new AbortController().signal }),
     /requires a calling agent/,
@@ -281,7 +261,7 @@ test('execute fails loudly without a calling agent and does not start anything',
 test('an aborted signal stops execute before a worker is started', async () => {
   let started = false
   const subagents = { resolveMaxDepth: () => 1, startActivation: async () => { started = true } }
-  const tool = createDelegateTool({ defineTool: (d) => d, subagents, config: cfg('p', 'm'), leases: leases() })
+  const tool = createDelegateTool({ defineTool: (d) => d, subagents, config: cfg(), leases: leases() })
   const ac = new AbortController()
   ac.abort()
   await assert.rejects(
@@ -297,7 +277,7 @@ test('a successful start reports the child and its declared scope', async () => 
   const tool = createDelegateTool({
     defineTool: (d) => d,
     subagents,
-    config: cfg('p', 'm'),
+    config: cfg(),
     leases: leases(),
     onStarted(parent, child, args) {
       seen.push({ parent, child, args })
@@ -319,7 +299,7 @@ test('a successful start reports the child and its declared scope', async () => 
 test('strict auto probes non-Git isolation before matching; adaptive skips the probe', async () => {
   const exec = { agent: { id: 'parent', cwd: '/repo' }, signal: new AbortController().signal }
   const args = { description: 'new', prompt: 'task', writeScope: ['a.js'] }
-  const config = { ...cfg('p', 'm'), childReusePolicy: 'strict' }
+  const config = { ...cfg(), childReusePolicy: 'strict' }
   const events = []
   const tool = createDelegateTool({
     defineTool: d => d, config, leases: leases(),
@@ -352,7 +332,7 @@ test('adaptive, independent and legacy defaults launch directly; strict checks t
   for (const policy of [undefined, 'adaptive', 'independent', 'strict']) {
     const events = []
     const tool = createDelegateTool({
-      defineTool: (d) => d, config: cfg('p', 'm', 'high'),
+      defineTool: (d) => d, config: cfg('high'),
       resolveSessionConfig: () => ({
         readOnlyEnabled: true, delegateInheritContextEnabled: true,
         ...(policy && { childReusePolicy: policy }),
@@ -404,8 +384,6 @@ test('strict reuse requires durable matching evidence and uses the last end time
     provider: 'q', model: 'n', reasoningEffort: 'high', agentPreset: 'ptc', contextMode: 'fork',
     sourceCwd: '/elsewhere', isolation: 'worktree', teamTaskId: 'other',
   })) assert.equal(isReuseCompatible(record, { ...profile, [key]: value }), false, key)
-  await store.putWorktree({ id: 'wt', priorChildId: 'old' })
-  assert.equal(store.getWorktree('wt').priorChildId, 'old')
   await store.close()
 })
 
@@ -417,7 +395,7 @@ test('a broken onStarted cannot affect dispatch or its result', async () => {
   const throwing = createDelegateTool({
     defineTool: (d) => d,
     subagents,
-    config: cfg('p', 'm'),
+    config: cfg(),
     leases: leases(),
     onStarted() {
       throw new Error('supervision is broken')
@@ -431,7 +409,7 @@ test('a broken onStarted cannot affect dispatch or its result', async () => {
   const rejecting = createDelegateTool({
     defineTool: (d) => d,
     subagents,
-    config: cfg('p', 'm'),
+    config: cfg(),
     leases: leases(),
     onStarted: async () => {
       throw new Error('async supervision is broken')
@@ -448,7 +426,7 @@ test('a broken onStarted cannot affect dispatch or its result', async () => {
 const exec = () => ({ agent: { id: 'main' }, signal: new AbortController().signal, cwd: 'C:/repo' })
 
 /** A delegate tool whose subagent service records the route every worker starts on. */
-function recordingTool(config) {
+function recordingTool(config, options = {}) {
   const seen = []
   const subagents = {
     resolveMaxDepth: () => 1,
@@ -457,20 +435,24 @@ function recordingTool(config) {
       return { childId: 'child-' + seen.length }
     },
   }
-  return { seen, tool: createDelegateTool({ defineTool: (d) => d, subagents, config, leases: leases() }) }
+  return { seen, tool: createDelegateTool({ defineTool: (d) => d, subagents, config, leases: leases(), ...options }) }
 }
 
-test('without an override the configured route is used unchanged', async () => {
-  const { seen, tool } = recordingTool(cfg('nexus-deepseek', 'deepseek-v4.1-flash', 'high'))
+test('without an override the resolved default route is used unchanged, including the configured effort', async () => {
+  const { seen, tool } = recordingTool(cfg('high'), {
+    resolveDefaultRoute: () => ({ provider: 'nexus-deepseek', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' }),
+  })
   await tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, exec())
   assert.deepEqual(seen, [
     { provider: 'nexus-deepseek', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' },
   ])
 })
 
-test('an explicit provider and model replace the configured route for that worker', async () => {
-  // An empty configured route would throw if it were read, so the override must short-circuit it.
-  const { seen, tool } = recordingTool(cfg('', ''))
+test('an explicit provider and model replace the default route for that worker', async () => {
+  // The default resolver must not be consulted when the call names its own route.
+  const { seen, tool } = recordingTool(cfg(), {
+    resolveDefaultRoute: () => { throw new Error('the override must skip the default resolver') },
+  })
   await tool.execute(
     { description: 'a', prompt: 'x', writeScope: SCOPE, provider: 'nexus-claude', model: 'claude-opus-5.5' },
     exec(),
@@ -479,7 +461,7 @@ test('an explicit provider and model replace the configured route for that worke
 })
 
 test('provider and model must be given together, and nothing starts', async () => {
-  const { seen, tool } = recordingTool(cfg('nexus-deepseek', 'deepseek-v4.1-flash'))
+  const { seen, tool } = recordingTool(cfg())
   for (const args of [
     { provider: 'nexus-claude' },
     { model: 'claude-opus-5.5' },
@@ -495,7 +477,7 @@ test('provider and model must be given together, and nothing starts', async () =
 })
 
 test('a non-string override field is refused instead of coerced', async () => {
-  const { seen, tool } = recordingTool(cfg('p', 'm'))
+  const { seen, tool } = recordingTool(cfg())
   await assert.rejects(
     () => tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE, provider: 7, model: 'm' }, exec()),
     /"provider" must be a string/,
@@ -504,7 +486,7 @@ test('a non-string override field is refused instead of coerced', async () => {
 })
 
 test('reasoning_effort passes through with the override and is trimmed', async () => {
-  const { seen, tool } = recordingTool(cfg('', ''))
+  const { seen, tool } = recordingTool(cfg())
   await tool.execute(
     {
       description: 'a',
@@ -528,7 +510,7 @@ test('the description keeps the main-agent rule and the execute contract, withou
   const tool = createDelegateTool({
     defineTool: (d) => d,
     subagents: {},
-    config: { ...cfg('p', 'm'), readOnlyEnabled: { get: () => false } },
+    config: { ...cfg(), readOnlyEnabled: { get: () => false } },
     leases: leases(),
     allowedTools: allowed,
   })
@@ -588,7 +570,7 @@ test('a delegated child no longer sees this tool, so there is no worker variant'
   const tool = createDelegateTool({
     defineTool: (definition) => definition,
     subagents: {},
-    config: cfg('p', 'm'),
+    config: cfg(),
     leases: leases(),
     allowedTools: ['delegate', 'orchestrate'],
   })
@@ -611,7 +593,7 @@ test('when dispatch mode is off, delegate drops the main-agent rule and refuses 
   const tool = createDelegateTool({
     defineTool: (d) => d,
     subagents,
-    config: { ...cfg('p', 'm'), enabled: { get: () => enabled } },
+    config: { ...cfg(), enabled: { get: () => enabled } },
     leases: leaseTable,
     allowedTools: ['delegate', 'orchestrate'],
   })
@@ -686,7 +668,7 @@ test('delegate resolves agent_preset > session workerAgentPreset > global config
   const tool = createDelegateTool({
     defineTool: (d) => d,
     subagents,
-    config: { ...cfg('p', 'm'), workerAgentPreset: { get: () => globalPreset } },
+    config: { ...cfg(), workerAgentPreset: { get: () => globalPreset } },
     resolveSessionConfig: () => sessionConfig,
     leases: leaseTable,
   })
@@ -742,7 +724,7 @@ test('delegate resolves agent_preset > session workerAgentPreset > global config
 })
 
 test('O1: delegate defines the static tool guidance contract', () => {
-  const tool = createDelegateTool({ defineTool: (d) => d, subagents: {}, config: cfg('p', 'm'), leases: leases() })
+  const tool = createDelegateTool({ defineTool: (d) => d, subagents: {}, config: cfg(), leases: leases() })
   const guidance = tool.guidance
   const expected = toolGuidanceFor(DELEGATE_TOOL)
   assert.equal(guidance, expected)
@@ -759,7 +741,7 @@ test('O1: delegate defines the static tool guidance contract', () => {
 test('O6: delegate declarations ignore live capacity and unrelated root policy', () => {
   const allowed = ['delegate', 'orchestrate', 'delegate_status', 'todo_write']
   const tool = createDelegateTool({
-    defineTool: (d) => d, subagents: {}, config: cfg('p', 'm'), leases: leases(), allowedTools: allowed,
+    defineTool: (d) => d, subagents: {}, config: cfg(), leases: leases(), allowedTools: allowed,
   })
   const capacity = { running: 2, limit: 5, available: 3 }
   assert.equal(tool.describeFor(allowed, { capacity }), tool.description)
@@ -786,7 +768,7 @@ test('3A: an empty route follows the parent model with a paired-null profile, nu
         return { childId: 'follow-child' }
       },
     },
-    config: cfg('', ''),
+    config: cfg(),
     leases: leaseTable,
     isWorktreeEnabled: () => false,
     llm: () => {
@@ -821,7 +803,7 @@ test('3A: an empty route follows the parent model with a paired-null profile, nu
   assert.equal(leaseTable.size, 1)
 })
 
-function routeSourceTool({ config = cfg('p', 'm'), effective, ...options } = {}) {
+function routeSourceTool({ config = cfg(), effective, ...options } = {}) {
   const started = []
   const specs = []
   const tool = createDelegateTool({
@@ -907,7 +889,7 @@ test('3A: routeSource reports scenario only for an enabled entry matching provid
 test('3A: routeSource reads config scenario entries without a session table, and a session table wins', async () => {
   {
     const config = {
-      ...cfg('p', 'm'),
+      ...cfg(),
       scenarioRoutingEnabled: true,
       scenarioRoutingEntries: [{ scenario: '配置情景', provider: 'cfg-provider', model: 'cfg-model' }],
     }
@@ -920,7 +902,7 @@ test('3A: routeSource reads config scenario entries without a session table, and
   }
   {
     const config = {
-      ...cfg('p', 'm'),
+      ...cfg(),
       scenarioRoutingEnabled: false,
       scenarioRoutingEntries: [{ scenario: '配置情景', provider: 'cfg-provider', model: 'cfg-model' }],
     }
@@ -932,7 +914,7 @@ test('3A: routeSource reads config scenario entries without a session table, and
   }
   {
     const config = {
-      ...cfg('p', 'm'),
+      ...cfg(),
       scenarioRoutingEnabled: true,
       scenarioRoutingEntries: [{ scenario: '旧配置情景', provider: 'both-provider', model: 'both-model' }],
     }
@@ -952,7 +934,10 @@ test('3A: routeSource reads config scenario entries without a session table, and
 
 test('3A: routeSource is default without an override and ad-hoc when no enabled entry matches', async () => {
   {
-    const { tool, started, specs } = routeSourceTool({ config: cfg('p', 'm', 'high') })
+    const { tool, started, specs } = routeSourceTool({
+      config: cfg('high'),
+      resolveDefaultRoute: () => ({ provider: 'p', model: 'm', reasoningEffort: 'high' }),
+    })
     await tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, exec())
     assert.deepEqual(started[0].routeSource, { kind: 'default' })
     assert.deepEqual(started[0].activeRoute, { provider: 'p', model: 'm', reasoningEffort: 'high' })
@@ -1005,7 +990,7 @@ test('3A: delegate uses resolveDefaultRoute after override and session workerRou
           return { childId: 'child-' + specs.length }
         },
       },
-      config: cfg('', ''),
+      config: cfg(),
       leases: leases(),
       isWorktreeEnabled: () => false,
       resolveDefaultRoute(parent, effectiveArg) {
@@ -1059,7 +1044,7 @@ test('3A: delegate follows the parent when resolveDefaultRoute returns undefined
         return { childId: 'official-unset' }
       },
     },
-    config: cfg('legacy-provider', 'legacy-model'),
+    config: legacyCfg('legacy-provider', 'legacy-model'),
     leases: leases(),
     isWorktreeEnabled: () => false,
     resolveDefaultRoute: () => undefined,
@@ -1076,36 +1061,31 @@ test('3A: delegate follows the parent when resolveDefaultRoute returns undefined
   assert.equal(result.subagentId, 'official-unset')
 })
 
-test('3A: without resolveDefaultRoute a half-configured route still throws the original error with no side effects', async () => {
-  for (const config of [cfg('provider-only', ''), cfg('', 'model-only')]) {
-    const attempted = []
-    const leaseTable = leases()
-    const acquire = leaseTable.acquire
-    leaseTable.acquire = (...args) => {
-      attempted.push('lease')
-      return acquire.apply(leaseTable, args)
-    }
-    let started = 0
+test('3A: without resolveDefaultRoute residual legacy route fields are ignored and the child follows the parent', async () => {
+  for (const config of [legacyCfg('provider-only', ''), legacyCfg('', 'model-only'), legacyCfg('legacy-provider', 'legacy-model', 'high')]) {
+    const specs = []
+    const started = []
     const tool = createDelegateTool({
       defineTool: (d) => d,
       subagents: {
         resolveMaxDepth: () => 1,
-        startActivation: async () => {
-          started += 1
-          return { childId: 'never' }
+        startActivation: async (spec) => {
+          specs.push(spec)
+          return { childId: 'follow-parent' }
         },
       },
       config,
-      leases: leaseTable,
-      worktrees: { create: () => { attempted.push('worktree'); return { ok: true, worktree: {} } } },
-      isWorktreeEnabled: () => true,
+      leases: leases(),
+      isWorktreeEnabled: () => false,
+      onStarted(_parent, _child, startedArgs) { started.push(startedArgs) },
     })
-    await assert.rejects(
-      () => tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE, isolation: 'worktree' }, exec()),
-      /worker route is not configured \(set workerProvider and workerModel\)/,
-    )
-    assert.deepEqual(attempted, [])
-    assert.equal(started, 0)
+    const result = await tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, exec())
+    assert.equal(result.subagentId, 'follow-parent')
+    assert.equal(specs.length, 1)
+    assert.equal('agentOptions' in specs[0], false)
+    assert.equal(started[0].activeRoute, null)
+    assert.equal(started[0].dispatchProfile.provider, null)
+    assert.equal(started[0].dispatchProfile.model, null)
   }
 })
 
@@ -1137,12 +1117,13 @@ test('O2: delegate refuses an invalid route from llm.resolveCallConfig before an
           startActivation: async () => {
             started += 1
             return { childId: 'never' }
-          },
         },
-        config: cfg('p', 'm', 'high'),
-        leases: leaseTable,
-        worktrees: { create: () => { attempted.push('worktree'); return { ok: false, code: 'not-git-repo' } } },
-        llm: form === 'getter' ? () => service : service,
+      },
+      config: cfg('high'),
+      resolveDefaultRoute: () => route,
+      leases: leaseTable,
+      worktrees: { create: () => { attempted.push('worktree'); return { ok: false, code: 'not-git-repo' } } },
+      llm: form === 'getter' ? () => service : service,
         onStarted: () => { notified += 1 },
       })
       const call = exec()
@@ -1185,7 +1166,7 @@ test('O2: the delegate route pre-flight validates a per-call override instead of
         throw new Error('must not start')
       },
     },
-    config: cfg('configured-provider', 'configured-model'),
+    config: cfg(),
     leases: leaseTable,
     llm: {
       async resolveCallConfig(route) {
@@ -1229,7 +1210,8 @@ test('O2: delegate refuses NO_ADAPTER from resolveCallConfig before any Worktree
           return { childId: 'no-adapter-child' }
         },
       },
-      config: cfg('missing-provider', 'm'),
+      config: cfg(),
+      resolveDefaultRoute: () => ({ provider: 'missing-provider', model: 'm' }),
       leases: leaseTable,
       isWorktreeEnabled: () => true,
       worktrees: { create: () => { attempted.push('worktree'); return { ok: true, worktree: {} } } },
@@ -1274,7 +1256,8 @@ test('O2: delegate skips the route pre-flight when llm or its resolveCallConfig 
           return { childId: 'no-llm-child' }
         },
       },
-      config: cfg('p', 'm'),
+      config: cfg(),
+      resolveDefaultRoute: () => ({ provider: 'p', model: 'm' }),
       leases: leaseTable,
       isWorktreeEnabled: () => false,
       llm,
@@ -1291,7 +1274,7 @@ test('O2: delegate skips the route pre-flight when llm or its resolveCallConfig 
 })
 
 test('delegate output.render ends every successful activation receipt with the handoff recency reminder', async () => {
-  const { tool } = recordingTool(cfg('p', 'm'))
+  const { tool } = recordingTool(cfg())
   const args = { description: 'a', prompt: 'x', writeScope: SCOPE }
   const value = await tool.execute(args, exec())
   const rendered = tool.output.render(args, value)
@@ -1331,7 +1314,7 @@ test('M13-60 A2 delegate 派发链：结构化 rc.4 FS_SANDBOX_DENIED 补充具�
   const tool = createDelegateTool({
     defineTool: (definition) => definition,
     subagents: { resolveMaxDepth: () => 1, async startActivation() { attempts += 1; throw host } },
-    config: cfg('p', 'm'), leases: leaseTable, getWorkspaceRoot: () => base, isWorktreeEnabled: () => false,
+    config: cfg(), leases: leaseTable, getWorkspaceRoot: () => base, isWorktreeEnabled: () => false,
   })
   const exec = { agent: { id: 'diag-main', session: { header: { cwd: base } } }, signal: new AbortController().signal }
   await assert.rejects(
@@ -1362,7 +1345,7 @@ test('M13-60 A2 delegate 派发链：宿主错误省略路径时回退到派发�
     const tool = createDelegateTool({
       defineTool: (definition) => definition,
       subagents: { resolveMaxDepth: () => 1, async startActivation() { throw error } },
-      config: cfg('p', 'm'), leases: leaseTable, getWorkspaceRoot: () => base, isWorktreeEnabled: () => false,
+      config: cfg(), leases: leaseTable, getWorkspaceRoot: () => base, isWorktreeEnabled: () => false,
     })
     return { tool, leaseTable }
   }
@@ -1421,7 +1404,7 @@ test('M13-60 A2 delegate 派发失败时，普通字符串、仅消息提及沙�
     const tool = createDelegateTool({
       defineTool: (definition) => definition,
       subagents: { resolveMaxDepth: () => 1, async startActivation() { throw thrown } },
-      config: cfg('p', 'm'), leases: leaseTable, getWorkspaceRoot: () => base, isWorktreeEnabled: () => false,
+      config: cfg(), leases: leaseTable, getWorkspaceRoot: () => base, isWorktreeEnabled: () => false,
     })
     await assert.rejects(
       () => tool.execute({ description: 'passthrough', prompt: 'write', isolation: 'shared', writeScope: ['file.txt'] }, exec),

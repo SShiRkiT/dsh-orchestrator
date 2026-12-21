@@ -6,11 +6,7 @@ import { createDelegateStatusTool } from '../lib/delegate-status.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 
-const ROUTE = { provider: 'nexus-deepseek', model: 'deepseek-v4.1-flash' }
-const cfg = () => ({
-  workerProvider: { get: () => ROUTE.provider }, workerModel: { get: () => ROUTE.model },
-  workerReasoningEffort: { get: () => '' },
-})
+const cfg = () => ({ workerReasoningEffort: { get: () => '' } })
 const execFor = (id, signal = new AbortController().signal) => ({ agent: { id }, signal, cwd: 'C:/repo' })
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function waitUntil(predicate, timeoutMs = 1500) {

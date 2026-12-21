@@ -8,7 +8,7 @@ import {
   ORCHESTRATE_CALL_DEDUPE_LIMIT,
   buildStagePrompt,
   collectText,
-  createOrchestrateTool,
+  createOrchestrateTool as createRealOrchestrateTool,
   parseOrchestrateArgs,
   readStageOutput,
   runOrchestration,
@@ -20,11 +20,30 @@ import { createBatchResults } from '../lib/batch-results.js'
 import { createDelegateStatusTool } from '../lib/delegate-status.js'
 
 const ROUTE = { provider: 'nexus-deepseek', model: 'deepseek-v4.1-flash' }
-const cfg = (provider = ROUTE.provider, model = ROUTE.model, effort = '') => ({
-  workerProvider: { get: () => provider },
-  workerModel: { get: () => model },
-  workerReasoningEffort: { get: () => effort },
-})
+/** Test config hint: the official default route the fixture stands for. */
+const DEFAULT_ROUTE = Symbol('test default route')
+/**
+ * Test config: only `workerReasoningEffort` is real plugin config. The provider/model pair
+ * describes the official default route the host provides, injected as a resolver below.
+ */
+const cfg = (provider = ROUTE.provider, model = ROUTE.model, effort = '') => {
+  const normalized = effort.trim().toLowerCase() === 'off' ? '' : effort.trim()
+  const config = { workerReasoningEffort: { get: () => effort } }
+  Object.defineProperty(config, DEFAULT_ROUTE, {
+    value: provider === '' || model === '' ? undefined : {
+      provider, model, ...(normalized === '' ? {} : { reasoningEffort: normalized }),
+    },
+  })
+  return config
+}
+/** Build the tool; a fixture's official default route becomes its resolver unless a test overrides it. */
+const createOrchestrateTool = (options) => {
+  const hinted = options.config?.[DEFAULT_ROUTE]
+  const withDefault = hinted === undefined || options.resolveDefaultRoute !== undefined
+    ? options
+    : { ...options, resolveDefaultRoute: () => ({ ...hinted }) }
+  return createRealOrchestrateTool({ results: createBatchResults(), ...withDefault })
+}
 // The merged A2 dispatch policy requires a workspace root; the mock workspace is
 // C:/repo, matching TEST_SCOPE. A missing-cwd case below passes its own bare exec.
 const exec = (signal = new AbortController().signal) => ({ agent: { id: 'main' }, signal, cwd: 'C:/repo' })
@@ -100,6 +119,24 @@ function trackedSubagents(handler) {
 
 const textResult = (text) => ({ output: [{ type: 'text', text }], stopReason: 'completed' })
 
+test('createOrchestrateTool requires a complete batch results store synchronously', () => {
+  const base = { defineTool: (d) => d, subagents: {}, config: cfg(), leases: createWriteLeases() }
+  const isRequiredError = (error) => error instanceof TypeError &&
+    error.message === 'createOrchestrateTool requires a batch results store (results)'
+  assert.throws(() => createRealOrchestrateTool(base), isRequiredError)
+  for (const results of [
+    undefined,
+    null,
+    {},
+    { open: 1, begin: () => {}, record: () => {}, finish: () => {} },
+    { open: () => {}, begin: () => {}, record: () => {} },
+    { open: () => {}, begin: () => {}, record: () => {}, finish: null },
+  ]) {
+    assert.throws(() => createRealOrchestrateTool({ ...base, results }), isRequiredError)
+  }
+  assert.doesNotThrow(() => createRealOrchestrateTool({ ...base, results: createBatchResults() }))
+})
+
 test('the tool is named orchestrate, takes optional route overrides and defaults maxConcurrency to 3', () => {
   const definition = tool()
   assert.match(definition.parameters.maxConcurrency.description, /1–16，默认 3/)
@@ -161,7 +198,7 @@ test('the tool is named orchestrate, takes optional route overrides and defaults
   assert.equal(LIMITS.stages.max, 8)
 })
 
-test('every worker uses the configured route, caller delivery and the stage outputSchema', async () => {
+test('every worker uses the resolved default route, caller delivery and the stage outputSchema', async () => {
   const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }
   const { subagents, calls } = trackedSubagents(async () => textResult('done'))
   const definition = tool(cfg(), subagents)
@@ -196,13 +233,26 @@ test('every worker uses the configured route, caller delivery and the stage outp
   }
 })
 
-test('an unconfigured worker route fails before any worker starts', async () => {
+test('without a default route residual legacy fields are ignored and workers follow the parent', async () => {
   const { subagents, calls } = trackedSubagents(async () => textResult('x'))
-  await assert.rejects(
-    () => tool(cfg('', 'm'), subagents).execute({ items: [1], stages: [{ name: 's', prompt: 'p' }] }, exec()),
-    /worker route is not configured/,
-  )
-  assert.equal(calls.length, 0)
+  const definition = createRealOrchestrateTool({
+    defineTool: (d) => d,
+    subagents,
+    results: createBatchResults(),
+    config: {
+      ...cfg(),
+      workerProvider: { get: () => 'legacy-provider' },
+      workerModel: { get: () => 'legacy-model' },
+    },
+    leases: createWriteLeases(),
+    getWorkspaceRoot: () => 'C:/repo',
+  })
+  const result = await definition.execute({
+    items: [1], stages: [{ name: 's', prompt: 'p' }], writeScope: TEST_SCOPE,
+  }, exec())
+  assert.equal(calls.length, 1)
+  assert.equal('agentOptions' in calls[0], false)
+  assert.equal(result.agentsStarted, 1)
 })
 
 test('invalid arguments and stage schemas fail globally before any worker starts', async () => {
@@ -625,12 +675,42 @@ test('a worker stopping with reason "aborted" is an item failure, not a call abo
   assert.match(result.errors[0].message, /stopped with reason "aborted"/)
 })
 
-test('an oversized serialized result is an explicit error, never truncated', async () => {
-  const { subagents } = trackedSubagents(async () => textResult('x'.repeat(LIMITS.serializedResultChars + 10)))
-  await assert.rejects(
-    () => tool(cfg(), subagents).execute({ items: [1], stages: [{ name: 's', prompt: 'p' }] }, exec()),
-    /character limit/,
-  )
+test('an oversized serialized foreground result returns a compact receipt and stores the full result', async () => {
+  const big = 'x'.repeat(LIMITS.serializedResultChars + 10)
+  const results = createBatchResults()
+  const { subagents } = trackedSubagents(async () => textResult(big))
+  const definition = createOrchestrateTool({
+    defineTool: (d) => d, subagents, config: cfg(), leases: createWriteLeases(), results,
+    getWorkspaceRoot: () => 'C:/repo',
+  })
+  const receipt = await definition.execute({
+    items: [1], stages: [{ name: 's', prompt: 'p' }], writeScope: TEST_SCOPE, background: false,
+  }, exec())
+  assert.equal(receipt.compact, true)
+  assert.equal(receipt.background, false)
+  assert.equal(receipt.status, 'completed')
+  assert.match(receipt.batchId, /^batch-main-/)
+  assert.equal('results' in receipt, false)
+  assert.equal(JSON.stringify(receipt).includes(big), false)
+  assert.ok(JSON.stringify(receipt).length < 2000)
+  assert.match(receipt.hint, /delegate_status/)
+  let offset = 0
+  let text = ''
+  let last
+  do {
+    last = await results.read({ owner: 'main', batchId: receipt.batchId, offset })
+    text += last.text
+    offset = last.nextOffset === null ? offset : last.nextOffset
+  } while (last.nextOffset !== null)
+  assert.equal(last.totalChars, text.length)
+  const stored = JSON.parse(text)
+  assert.deepEqual(stored, {
+    kind: 'orchestration',
+    agentsStarted: 1,
+    results: [{ index: 0, output: big, stopReason: 'completed' }],
+    errors: [],
+    details: { batchId: receipt.batchId },
+  })
 })
 
 test('execute refuses a missing agent or signal before starting a worker', async () => {
@@ -723,10 +803,12 @@ test('runOrchestration can be driven directly with a plan and a declared scope',
   })
 })
 
-test('an explicit provider and model apply to every worker of the call and skip the configured route', async () => {
-  // An empty configured route would throw if it were read, so the override must short-circuit it.
+test('an explicit provider and model apply to every worker of the call and skip the default route', async () => {
+  // The resolver would fail if consulted, so the override must short-circuit it.
   const { subagents, calls } = trackedSubagents(async () => textResult('done'))
-  const result = await tool(cfg('', ''), subagents).execute(
+  const result = await tool(cfg(), subagents, createWriteLeases(), () => {
+    throw new Error('the override must skip the default resolver')
+  }).execute(
     {
       provider: 'nexus-claude',
       model: 'claude-opus-5.5',
@@ -803,7 +885,7 @@ test('all stages can override the route without reading an unconfigured panel', 
   assert.deepEqual(calls.map((spec) => spec.agentOptions), [route, { ...route, reasoningEffort: 'high' }])
 })
 
-test('3A: an empty worker route follows the parent model and omits agentOptions', async () => {
+test('3A: without a default route workers follow the parent model and omit agentOptions', async () => {
   const { subagents, calls } = trackedSubagents(async () => textResult('done'))
   let preflightCalls = 0
   let llmReads = 0
@@ -833,45 +915,36 @@ test('3A: an empty worker route follows the parent model and omits agentOptions'
   assert.deepEqual(result.errors, [])
 })
 
-test('3A: a half-configured worker route still fails before any Worktree or lease and starts no worker', async () => {
-  for (const [label, config] of [
-    ['provider only', cfg('panel-provider', '')],
-    ['model only', cfg('', 'panel-model')],
+test('3A: without a default route residual legacy fields are ignored and inherited stages follow the parent', async () => {
+  for (const [label, legacy] of [
+    ['provider only', { workerProvider: { get: () => 'panel-provider' }, workerModel: { get: () => '' } }],
+    ['model only', { workerProvider: { get: () => '' }, workerModel: { get: () => 'panel-model' } }],
+    ['complete legacy pair', { workerProvider: { get: () => 'legacy-provider' }, workerModel: { get: () => 'legacy-model' } }],
   ]) {
-    for (const isolation of ['worktree', 'shared']) {
-      const { subagents, calls } = trackedSubagents(async () => textResult('done'))
-      const attemptedWrites = []
-      const leaseTable = createWriteLeases()
-      const acquire = leaseTable.acquire
-      leaseTable.acquire = (...args) => {
-        attemptedWrites.push('lease')
-        return acquire.apply(leaseTable, args)
-      }
-      const definition = createOrchestrateTool({
-        defineTool: (d) => d,
-        subagents,
-        config,
-        probeGitRepo: () => ({ isGit: true, headCommit: 'head' }),
-        worktrees: { create: () => attemptedWrites.push('worktree') },
-        leases: leaseTable,
-      })
-      await assert.rejects(
-        () => definition.execute({
-          cwd: 'C:/repo',
-          items: [1, 2],
-          stages: [
-            { name: 'one', prompt: 'p', provider: 'stage-provider', model: 'stage-model' },
-            { name: 'two', prompt: 'p' },
-          ],
-          isolation,
-          writeScope: TEST_SCOPE,
-        }, exec()),
-        /worker route is not configured \(set workerProvider and workerModel\)/,
-        `${label}/${isolation}`,
-      )
-      assert.deepEqual(attemptedWrites, [], `${label}/${isolation}`)
-      assert.equal(calls.length, 0, `${label}/${isolation}`)
-    }
+    const { subagents, calls } = trackedSubagents(async () => textResult('done'))
+    const definition = createRealOrchestrateTool({
+      defineTool: (d) => d,
+      subagents,
+      results: createBatchResults(),
+      config: { ...cfg('high'), ...legacy },
+      leases: createWriteLeases(),
+      getWorkspaceRoot: () => 'C:/repo',
+    })
+    const result = await definition.execute({
+      cwd: 'C:/repo',
+      items: [1],
+      isolation: 'shared',
+      writeScope: TEST_SCOPE,
+      stages: [
+        { name: 'one', prompt: 'p', provider: 'stage-provider', model: 'stage-model' },
+        { name: 'two', prompt: 'p' },
+      ],
+    }, exec())
+    assert.equal(result.agentsStarted, 2, label)
+    assert.deepEqual(calls.map((spec) => spec.agentOptions), [
+      { provider: 'stage-provider', model: 'stage-model' },
+      undefined,
+    ], label)
   }
 })
 
@@ -1216,7 +1289,8 @@ test('the declared scope reaches the worker prompt but never the result payload'
   assert.match(prompt, /"id":"a"/, 'the item still reaches the worker unchanged')
 
   // §6.7.2: the declaration is dispatch metadata, not part of the result channel.
-  assert.deepEqual(Object.keys(result).sort(), ['agentsStarted', 'errors', 'kind', 'results'])
+  assert.deepEqual(Object.keys(result).sort(), ['agentsStarted', 'details', 'errors', 'kind', 'results'])
+  assert.match(result.details.batchId, /^batch-main-/)
   assert.equal(JSON.stringify(result).includes('writeScope'), false)
   assert.equal(JSON.stringify(result).includes('src/a.js'), false)
   for (const entry of result.results) {
@@ -1750,7 +1824,11 @@ test('3A: resolveDefaultRoute returning undefined leaves agentOptions out to fol
   const definition = createOrchestrateTool({
     defineTool: (d) => d,
     subagents,
-    config: cfg('legacy-provider', 'legacy-model'),
+    config: {
+      ...cfg(),
+      workerProvider: { get: () => 'legacy-provider' },
+      workerModel: { get: () => 'legacy-model' },
+    },
     leases: createWriteLeases(),
     resolveDefaultRoute() {
       resolverCalls += 1
@@ -2647,18 +2725,22 @@ test('stage record: a rejected save fails the stage instead of reporting a succe
 
 const CALL_DEDUPE_TEST_LIMIT = ORCHESTRATE_CALL_DEDUPE_LIMIT
 
-test('legacy small results without results wiring keep the old shape and ordinary rendering', async () => {
-  const { subagents, calls } = trackedSubagents(async () => textResult('legacy'))
+test('small foreground results always carry batch details and pickup guidance', async () => {
+  const { subagents, calls } = trackedSubagents(async () => textResult('small'))
   const definition = createOrchestrateTool({
     defineTool: (entry) => entry, subagents, config: cfg(), leases: createWriteLeases(), getWorkspaceRoot: () => 'C:/repo',
   })
-  const result = await definition.execute({ items: [1], stages: [{ name: 's', prompt: 'p' }], writeScope: TEST_SCOPE }, exec())
-  assert.deepEqual(Object.keys(result).sort(), ['agentsStarted', 'errors', 'kind', 'results'])
-  assert.equal('details' in result, false)
+  const result = await definition.execute({
+    items: [1], stages: [{ name: 's', prompt: 'p' }], writeScope: TEST_SCOPE, background: false,
+  }, exec())
+  assert.deepEqual(Object.keys(result).sort(), ['agentsStarted', 'details', 'errors', 'kind', 'results'])
+  assert.match(result.details.batchId, /^batch-main-/)
   assert.equal(calls.length, 1)
   const text = definition.output.render({}, result)[0].text
-  assert.equal(text, 'orchestration finished: 1/1 items, 0 errors, 1 workers started')
-  assert.equal(/delegate_status|batchId|取件/.test(text), false)
+  assert.ok(text.startsWith('orchestration finished: 1/1 items, 0 errors, 1 workers started'))
+  assert.ok(text.includes(result.details.batchId))
+  assert.ok(text.includes('delegate_status(action: "result", batchId: "' + result.details.batchId + '", offset: 0)'))
+  assert.match(text, /取件/)
 })
 
 test('C1 dedupe: a concurrent duplicate of one foreground host call shares one execution and receipt', async () => {
@@ -2777,8 +2859,9 @@ test('C1 dedupe: missing or blank exec.callId never guesses from identical argum
 
 test('C1 dedupe ledger is bounded: the oldest settled call is released while recent calls still replay', async () => {
   const { subagents, calls } = trackedSubagents(async () => textResult('ok'))
+  const results = createBatchResults({ maxBatches: CALL_DEDUPE_TEST_LIMIT + 10 })
   const definition = createOrchestrateTool({
-    defineTool: (entry) => entry, subagents, config: cfg(), leases: createWriteLeases(), getWorkspaceRoot: () => 'C:/repo',
+    defineTool: (entry) => entry, subagents, config: cfg(), leases: createWriteLeases(), results, getWorkspaceRoot: () => 'C:/repo',
   })
   const agent = { id: 'main' }
   const run = (i) => definition.execute({

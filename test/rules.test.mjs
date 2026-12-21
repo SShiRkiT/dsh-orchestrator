@@ -292,10 +292,25 @@ test('worktree_manage 指引说明迭代期默认保留原位对齐，最终交�
   assert.match(text, /保证工作区干净/)
   // Existing boundaries stay present verbatim.
   assert.match(text, /必须先评审再显式 merge 或 discard/)
-  assert.match(text, /不要直接操作内部工作树绕过本工具/)
+  assert.doesNotMatch(text, /不要直接操作内部工作树绕过本工具/)
   const rule = mainAgentRule(['delegate', WORKTREE_MANAGE_TOOL])
   assert.ok(rule.includes('须用 worktree_manage 评审后显式合回或丢弃。'))
   assert.equal(rule.includes('deleteAfterMerge'), false, 'the root rule stays concise; the detail lives in tool guidance')
+})
+
+test('worktree_manage 指引说明只读评审边界、分页无损失与按路由表的只读分流', () => {
+  const { text } = toolGuidanceFor(WORKTREE_MANAGE_TOOL)
+  assert.match(text, /评审可只读进行/)
+  assert.match(text, /inspect 的 paths 过滤目标路径/)
+  assert.match(text, /offset 按 nextDiffOffset 分页无损续读差异/)
+  assert.match(text, /statOnly 只取统计与文件清单（不含差异正文）/)
+  assert.match(text, /或直接只读工作树文件；合回、丢弃与清理统一走本工具/)
+  assert.match(text, /按情形路由表只读分流/)
+  assert.match(text, /有匹配的审阅\/验收子代理时直接按表派发/)
+  assert.match(text, /没有时先询问用户二选一：派发其他子代理只读审阅，或放行读取工具由主代理亲自审阅/)
+  assert.doesNotMatch(text, /不要直接操作内部工作树绕过本工具/)
+  const rule = mainAgentRule(['delegate', WORKTREE_MANAGE_TOOL])
+  assert.equal(/statOnly|nextDiffOffset|审阅\/验收子代理/.test(rule), false, 'the root rule stays free of tool parameter detail')
 })
 
 test('static guidance identifies each dispatch tool once without a second parameter manual', () => {

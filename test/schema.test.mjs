@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDelegateTool } from '../lib/delegate.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
+import { createBatchResults } from '../lib/batch-results.js'
 import { createWorktreeManageTool } from '../lib/worktree-manage.js'
 import {
   SchemaError,
@@ -64,12 +65,8 @@ function walk(node, path, problems, property = false) {
   }
 }
 
-const route = { provider: 'p', model: 'm' }
-const config = {
-  workerProvider: { get: () => route.provider },
-  workerModel: { get: () => route.model },
-  workerReasoningEffort: { get: () => '' },
-}
+/** Only the plugin-owned effort remains; the official route comes from the host service. */
+const config = { workerReasoningEffort: { get: () => '' } }
 
 function authorProblems(tool) {
   const problems = []
@@ -96,7 +93,7 @@ test('both dispatch parameter schemas match the baseline apart from description 
     cwd: string, writeScope: { type: 'array', items: string }, readOnly: { type: 'boolean', default: false },
     isolation: { type: 'string', enum: ['auto', 'worktree', 'shared'] }, team_task_id: string, ...routes,
   }
-  const deps = { defineTool: (d) => d, subagents: {}, config }
+  const deps = { defineTool: (d) => d, subagents: {}, config, results: createBatchResults() }
   assert.deepEqual(parameterShapes(createDelegateTool(deps).parameters), {
     ...common, description: requiredString, prompt: requiredString, allowNewReason: string,
   })
@@ -135,7 +132,7 @@ test('delegate schemas stay inside the host author dialect', () => {
 })
 
 test('orchestrate schemas stay inside the host author dialect and expose the stated inputs', () => {
-  const tool = createOrchestrateTool({ defineTool: (d) => d, subagents: {}, config })
+  const tool = createOrchestrateTool({ defineTool: (d) => d, subagents: {}, config, results: createBatchResults() })
   assert.deepEqual(authorProblems(tool), [])
   assert.deepEqual(Object.keys(tool.parameters).sort(), [
     'agent_preset',
@@ -188,7 +185,7 @@ test('worktree_manage schemas stay inside the host author dialect and expose rev
   const tool = createWorktreeManageTool()
   assert.deepEqual(authorProblems(tool), [])
   assert.equal(tool.parameters.action.required, true)
-  assert.deepEqual(tool.parameters.action.enum, ['list', 'inspect', 'merge', 'discard', 'prune', 'recheckout'])
+  assert.deepEqual(tool.parameters.action.enum, ['list', 'inspect', 'merge', 'discard', 'prune'])
   assert.deepEqual(tool.parameters.strategy.enum, ['merge', 'squash', 'ff-only'])
   assert.equal(tool.parameters.force.default, false)
 })

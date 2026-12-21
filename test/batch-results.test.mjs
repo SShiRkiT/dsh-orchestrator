@@ -907,7 +907,7 @@ test('存储失败显式报错：打开失败不降级，块/清单/提交写入
   assert.equal(facility.active.size, 0)
 })
 
-test('损坏与缺失显式报错：缺块、篡改块、无效元数据；打开失败释放私域', async () => {
+test('损坏与缺失显式报错：缺块、篡改块仍阻断读取；打开跳过坏元数据并保留正常批次', async () => {
   const facility = createFakeFacility()
   const options = { facility, now: () => 1000 }
   const store = createBatchResults(options)
@@ -943,19 +943,143 @@ test('损坏与缺失显式报错：缺块、篡改块、无效元数据；打�
     error.code === 'CORRUPT_DATA' && (error.details.reason === 'digest-mismatch' || error.details.reason === 'length-mismatch'))
   await third.close()
 
-  const badFacility = createFakeFacility()
-  const good = createBatchResults({ facility: badFacility, now: () => 1 })
-  await good.open()
-  await good.begin({ owner: 'root-meta', batchId: 'b-meta', itemCount: 1, stageCount: 1 })
-  await good.close()
-  const metaRows = badFacility.rawTable('batches')
-  const [metaKey, metaValue] = [...metaRows][0]
-  metaRows.set(metaKey, { ...metaValue, itemCount: 0 })
-  const broken = createBatchResults({ facility: badFacility, now: () => 2 })
-  await assert.rejects(broken.open(), (error) =>
-    error instanceof BatchResultsError && error.code === 'CORRUPT_DATA' && error.cause?.code === 'invalid-record')
-  assert.equal(badFacility.active.size, 0)
+  const tolerantFacility = createFakeFacility()
+  const warnings = []
+  const logger = { warn: (message) => warnings.push(message) }
+  const seed = createBatchResults({ facility: tolerantFacility, now: () => 1 })
+  await seed.open()
+  const goodOwner = 'root-meta'
+  await seed.begin({ owner: goodOwner, batchId: 'b-good', itemCount: 1, stageCount: 1 })
+  await seed.record({ owner: goodOwner, batchId: 'b-good', itemIndex: 0, stageIndex: 0, childId: 'good-child', output: '正常阶段' })
+  const goodResult = { results: [{ index: 0, output: '正常结果', stopReason: 'completed' }], errors: [], details: {} }
+  await seed.finish({ owner: goodOwner, batchId: 'b-good', status: 'completed', result: goodResult })
+  await seed.begin({ owner: 'root-meta', batchId: 'b-meta', itemCount: 1, stageCount: 1 })
+  await seed.close()
+
+  const metaRows = tolerantFacility.rawTable('batches')
+  const badEntry = [...metaRows].find(([, value]) => value.batchId === 'b-meta')
+  assert.ok(badEntry)
+  metaRows.set(badEntry[0], { ...badEntry[1], itemCount: 0 })
+  const broken = createBatchResults({ facility: tolerantFacility, now: () => 2, logger })
+  const info = await broken.open()
+  assert.equal(info.persistent, true)
+  assert.equal(info.batches, 1)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /batch results/)
+  assert.match(warnings[0], /batch metadata/)
+  assert.match(warnings[0], /b_/)
+  await assert.rejects(broken.read({ owner: 'root-meta', batchId: 'b-meta' }), (error) =>
+    error instanceof BatchResultsError && error.code === 'CORRUPT_DATA')
+  assert.deepEqual(JSON.parse((await broken.read({ owner: goodOwner, batchId: 'b-good' })).text), goodResult)
+  assert.equal(JSON.parse((await broken.read({ owner: goodOwner, batchId: 'b-good', stageIndex: 0 })).text)[0].output, '正常阶段')
+  await broken.begin({ owner: 'root-after', batchId: 'b-after', itemCount: 1, stageCount: 1 })
+  await broken.record({ owner: 'root-after', batchId: 'b-after', itemIndex: 0, stageIndex: 0, childId: 'after-child', output: '新建正常' })
+  assert.equal(JSON.parse((await broken.read({ owner: 'root-after', batchId: 'b-after', stageIndex: 0 })).text)[0].output, '新建正常')
+  assert.equal(metaRows.get(badEntry[0]).itemCount, 0, 'corrupt metadata stays on disk for inspection')
   await broken.close()
+  assert.equal(tolerantFacility.active.size, 0)
+})
+
+test('启动跳过损坏的阶段清单：告警并回收其孤儿块，正常批次与其他阶段仍可读写', async () => {
+  const warnings = []
+  const logger = { warn: (message) => warnings.push(message) }
+  const facility = createFakeFacility()
+  const seed = createBatchResults({ facility, now: () => 10 })
+  await seed.open()
+  await seed.begin({ owner: 'root-good', batchId: 'b-good', itemCount: 1, stageCount: 1 })
+  await seed.record({ owner: 'root-good', batchId: 'b-good', itemIndex: 0, stageIndex: 0, childId: 'good-child', output: '正常阶段' })
+  const goodResult = { results: [{ index: 0, output: '正常结果', stopReason: 'completed' }], errors: [], details: {} }
+  await seed.finish({ owner: 'root-good', batchId: 'b-good', status: 'completed', result: goodResult })
+  await seed.begin({ owner: 'root-bad', batchId: 'b-bad', itemCount: 1, stageCount: 2 })
+  await seed.record({ owner: 'root-bad', batchId: 'b-bad', itemIndex: 0, stageIndex: 0, childId: 'bad-child', output: '损坏阶段' })
+  await seed.record({ owner: 'root-bad', batchId: 'b-bad', itemIndex: 0, stageIndex: 1, childId: 'kept-child', output: '保留阶段' })
+  await seed.close()
+
+  const batchRows = facility.rawTable('batches')
+  const stageRows = facility.rawTable('stages')
+  const chunkRows = facility.rawTable('chunks')
+  const badMetaKey = [...batchRows].find(([, value]) => value.batchId === 'b-bad')[0]
+  const badHash = badMetaKey.slice(2)
+  const corruptStageKey = 's_' + badHash + '_0_0'
+  const keptStageKey = 's_' + badHash + '_0_1'
+  assert.ok(stageRows.has(corruptStageKey))
+  assert.ok(stageRows.has(keptStageKey))
+  const orphanChunks = [...chunkRows.keys()].filter((key) => key.startsWith('c_' + badHash + '_s0_0_'))
+  const keptChunks = [...chunkRows.keys()].filter((key) => key.startsWith('c_' + badHash + '_s0_1_'))
+  assert.ok(orphanChunks.length > 0)
+  assert.ok(keptChunks.length > 0)
+  stageRows.set(corruptStageKey, { ...stageRows.get(corruptStageKey), blob: null })
+
+  const reopened = createBatchResults({ facility, now: () => 20, logger })
+  const info = await reopened.open()
+  assert.equal(info.persistent, true)
+  assert.equal(info.batches, 2)
+  assert.equal(info.interrupted, 1)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /batch results/)
+  assert.match(warnings[0], /stage manifest/)
+  assert.ok(warnings[0].includes(corruptStageKey))
+  for (const key of orphanChunks) assert.equal(chunkRows.has(key), false)
+  for (const key of keptChunks) assert.equal(chunkRows.has(key), true)
+  assert.equal(stageRows.has(corruptStageKey), true, 'corrupt manifest stays on disk for inspection')
+
+  await assert.rejects(reopened.read({ owner: 'root-bad', batchId: 'b-bad', itemIndex: 0, stageIndex: 0 }), (error) =>
+    error instanceof BatchResultsError && error.code === 'CORRUPT_DATA')
+  assert.equal(JSON.parse((await reopened.read({ owner: 'root-bad', batchId: 'b-bad', itemIndex: 0, stageIndex: 1 })).text).output, '保留阶段')
+  assert.deepEqual(JSON.parse((await reopened.read({ owner: 'root-good', batchId: 'b-good' })).text), goodResult)
+  assert.equal(JSON.parse((await reopened.read({ owner: 'root-good', batchId: 'b-good', stageIndex: 0 })).text)[0].output, '正常阶段')
+  await reopened.begin({ owner: 'root-after', batchId: 'b-after', itemCount: 1, stageCount: 1 })
+  await reopened.record({ owner: 'root-after', batchId: 'b-after', itemIndex: 0, stageIndex: 0, childId: 'after-child', output: '新批次正常' })
+  assert.equal(JSON.parse((await reopened.read({ owner: 'root-after', batchId: 'b-after', stageIndex: 0 })).text)[0].output, '新批次正常')
+  await reopened.close()
+  assert.equal(facility.active.size, 0)
+})
+
+test('启动跳过键不匹配的批次元数据与阶段清单：告警后继续，其他有效批次不受影响', async () => {
+  const warnings = []
+  const logger = { warn: (message) => warnings.push(message) }
+  const facility = createFakeFacility()
+  const seed = createBatchResults({ facility, now: () => 100 })
+  await seed.open()
+  await seed.begin({ owner: 'root-keep', batchId: 'b-keep', itemCount: 1, stageCount: 1 })
+  await seed.record({ owner: 'root-keep', batchId: 'b-keep', itemIndex: 0, stageIndex: 0, childId: 'keep-child', output: '保留输出' })
+  const keepResult = { results: [{ index: 0, output: '保留结果', stopReason: 'completed' }], errors: [], details: {} }
+  await seed.finish({ owner: 'root-keep', batchId: 'b-keep', status: 'completed', result: keepResult })
+  await seed.begin({ owner: 'root-moved', batchId: 'b-moved', itemCount: 1, stageCount: 1 })
+  await seed.record({ owner: 'root-moved', batchId: 'b-moved', itemIndex: 0, stageIndex: 0, childId: 'moved-child', output: '被移走的元数据' })
+  await seed.begin({ owner: 'root-staged', batchId: 'b-staged', itemCount: 1, stageCount: 1 })
+  await seed.record({ owner: 'root-staged', batchId: 'b-staged', itemIndex: 0, stageIndex: 0, childId: 'staged-child', output: '被移走的清单' })
+  await seed.close()
+
+  const batchRows = facility.rawTable('batches')
+  const stageRows = facility.rawTable('stages')
+  const movedMetaKey = [...batchRows].find(([, value]) => value.batchId === 'b-moved')[0]
+  const stagedMetaKey = [...batchRows].find(([, value]) => value.batchId === 'b-staged')[0]
+  const wrongMetaKey = 'b_' + 'A'.repeat(43)
+  assert.equal(batchRows.has(wrongMetaKey), false)
+  batchRows.set(wrongMetaKey, batchRows.get(movedMetaKey))
+  batchRows.delete(movedMetaKey)
+  const stagedHash = stagedMetaKey.slice(2)
+  const wrongStageKey = 's_' + stagedHash + '_1_0'
+  stageRows.set(wrongStageKey, stageRows.get('s_' + stagedHash + '_0_0'))
+  stageRows.delete('s_' + stagedHash + '_0_0')
+
+  const reopened = createBatchResults({ facility, now: () => 200, logger })
+  const info = await reopened.open()
+  assert.equal(info.persistent, true)
+  assert.equal(info.batches, 2)
+  assert.equal(info.interrupted, 1)
+  assert.equal(warnings.length, 2)
+  assert.ok(warnings.some((message) => /batch metadata/.test(message) && /key does not match/.test(message)))
+  assert.ok(warnings.some((message) => /stage manifest/.test(message) && /key does not match/.test(message)))
+  assert.equal(batchRows.has(wrongMetaKey), true)
+  assert.equal(stageRows.has(wrongStageKey), true)
+  assert.deepEqual(JSON.parse((await reopened.read({ owner: 'root-keep', batchId: 'b-keep' })).text), keepResult)
+  assert.equal(JSON.parse((await reopened.read({ owner: 'root-keep', batchId: 'b-keep', stageIndex: 0 })).text)[0].output, '保留输出')
+  await reopened.begin({ owner: 'root-after', batchId: 'b-after', itemCount: 1, stageCount: 1 })
+  await reopened.record({ owner: 'root-after', batchId: 'b-after', itemIndex: 0, stageIndex: 0, childId: 'after-child', output: '新批次正常' })
+  assert.equal(JSON.parse((await reopened.read({ owner: 'root-after', batchId: 'b-after', stageIndex: 0 })).text)[0].output, '新批次正常')
+  await reopened.close()
 })
 
 test('回滚失败只记录警告并留下可回收孤儿块，重开时 GC 回收且不误伤有效批次', async () => {

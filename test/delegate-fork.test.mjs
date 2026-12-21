@@ -3,6 +3,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { buildActivation, createDelegateTool } from '../lib/delegate.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
+import { createBatchResults } from '../lib/batch-results.js'
 import { buildSpawnActivation } from '../lib/worker.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 
@@ -43,11 +44,7 @@ function fixture(options = {}) {
   }
   if (options.noGetProvider) delete subagents.getProvider
   if (options.getProvider) subagents.getProvider = options.getProvider
-  const config = {
-    workerProvider: 'configured-provider', workerModel: 'configured-model',
-    workerReasoningEffort: 'high', readOnlyEnabled: true,
-    ...options.config,
-  }
+  const config = { workerReasoningEffort: 'high', readOnlyEnabled: true, ...options.config }
   const persistence = {
     async beforeLaunch(write) {
       events.push('persist-launch')
@@ -278,8 +275,9 @@ test('the spawn builder and orchestrate remain on spawn when delegate inheritanc
   const specs = []
   const tool = createOrchestrateTool({
     defineTool: (definition) => definition,
-    config: { workerProvider: 'model-provider', workerModel: 'model', delegateInheritContextEnabled: true },
+    config: { delegateInheritContextEnabled: true },
     leases: createWriteLeases(),
+    results: createBatchResults(),
     subagents: {
       resolveMaxDepth: () => 1,
       getProvider() { assert.fail('orchestrate must not inspect the fork provider') },

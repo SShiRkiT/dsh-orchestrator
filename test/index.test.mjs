@@ -10,10 +10,7 @@ import { REPEAT_TOOL_REMINDER_SOURCE_KIND } from '../lib/supervise.js'
 import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION } from '../lib/api.js'
 import { allowGuard } from '../lib/gate.js'
 import { HANDOFF_RECENCY_REMINDER } from '../lib/turn-control.js'
-import {
-  ROOT_RULES_REPLACEMENT, ROOT_RULES_RETIREMENT,
-  SCENARIO_ROUTING_REPLACEMENT, SCENARIO_ROUTING_RETIREMENT,
-} from '../lib/rules.js'
+import { ROOT_RULES_REPLACEMENT, ROOT_RULES_RETIREMENT } from '../lib/rules.js'
 import { encodeRecordKey } from '../lib/state-store.js'
 import { WriteScopeError } from '../lib/write-scope-tool.js'
 
@@ -153,7 +150,7 @@ function fakeCtx({
     allowedExternalCwdRoots: [],
     mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
     delegateInheritContextEnabled: false, workerAgentPreset: '',
-    workerProvider: '', workerModel: '', workerReasoningEffort: '',
+    workerReasoningEffort: '',
     scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
     autoRetryEnabled: true, autoRetryMaxAttempts: 2, workerFallbackEnabled: false,
     workerFallbackMode: 'manual', workerFallbackRoutes: [],
@@ -228,8 +225,6 @@ function fakeCtx({
     delegateInheritContextEnabled: { get: () => state.delegateInheritContextEnabled },
     allowedTools: { get: () => state.allowed },
     allowedExternalCwdRoots: { get: () => state.allowedExternalCwdRoots },
-    workerProvider: { get: () => state.workerProvider },
-    workerModel: { get: () => state.workerModel },
     workerReasoningEffort: { get: () => state.workerReasoningEffort },
     workerAgentPreset: { get: () => state.workerAgentPreset },
     scenarioRoutingEnabled: { get: () => state.scenarioRoutingEnabled },
@@ -516,7 +511,7 @@ test('compact prompts: unrelated changes keep declarations stable; inheritance a
   const policy = root()
   const guidance = names.map((name) => h.ctx.tools.registered(name, agent).guidance)
   Object.assign(h.state, {
-    childIdleTimeoutMinutes: 43, workerProvider: 'test-route', workerModel: 'other-worker',
+    childIdleTimeoutMinutes: 43, workerReasoningEffort: 'high',
     scenarioRoutingEnabled: true, scenarioRoutingEntries: [{ scenario: '审计', provider: 'audit', model: 'test' }],
   })
   assert.equal(root(), policy)
@@ -3986,234 +3981,6 @@ test('workerAgentPreset config, session Remote, delegate description downgrade, 
   assert.match(promptText, /表中列出 agent_preset 时一并填入对应层的 agent_preset 参数/)
 })
 
-test('agent/created synchronously reconciles forked child model selection against agent.options', async () => {
-  const { created } = start()
-
-  // Scenario 1a: forked child seeded with parent neon route, options requests minimax-m4 + xhigh
-  const selectedA = []
-  let activeA = { provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }
-  const { agent: childA } = fakeAgent({ id: 'child-fork-a', depth: 1 })
-  childA.options = {
-    provider: 'workbuddy',
-    model: 'minimax-m4',
-    reasoningEffort: 'xhigh',
-    subagentDepth: 1,
-  }
-  childA.model = {
-    current: () => activeA,
-    select: (next) => {
-      selectedA.push(next)
-      activeA = next
-    },
-  }
-  const pendingA = created({ agent: childA, source: 'create' })
-  // Must run synchronously before any await so the child's first turn sees the selected route.
-  assert.deepEqual(selectedA, [
-    { provider: 'workbuddy', model: 'minimax-m4', reasoningEffort: 'xhigh' },
-  ])
-  assert.deepEqual(childA.model.current(), {
-    provider: 'workbuddy',
-    model: 'minimax-m4',
-    reasoningEffort: 'xhigh',
-  })
-  await pendingA
-
-  // Scenario 1b: forked child seeded with parent neon route, options requests hydrogen without effort
-  const selectedB = []
-  const { agent: childB } = fakeAgent({ id: 'child-fork-b', header: { delegationDepth: 1 } })
-  childB.options = {
-    provider: 'magpie-anthropic',
-    model: 'agy-cli/gemini-4-hydrogen',
-  }
-  childB.model = {
-    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }),
-    select: (next) => selectedB.push(next),
-  }
-  const pendingB = created({ agent: childB, source: 'create' })
-  assert.deepEqual(selectedB, [
-    { provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-hydrogen' },
-  ])
-  assert.equal(Object.hasOwn(selectedB[0], 'reasoningEffort'), false)
-  await pendingB
-})
-
-test('agent/created skips model.select for matching fork route, spawn child, and cold resume', async () => {
-  const { created } = start()
-
-  // Scenario 2: forked child options match parent seed model and reasoningEffort exactly
-  const sameCalls = []
-  const { agent: sameChild } = fakeAgent({ id: 'child-same', depth: 1 })
-  sameChild.options = {
-    provider: 'magpie-anthropic',
-    model: 'agy-cli/gemini-4-neon',
-    reasoningEffort: 'high',
-    subagentDepth: 1,
-  }
-  sameChild.model = {
-    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }),
-    select: (next) => sameCalls.push(next),
-  }
-  await created({ agent: sameChild, source: 'create' })
-  assert.deepEqual(sameCalls, [])
-
-  // Scenario 4: spawn child (no seed, current() falls back to agent.options)
-  const spawnCalls = []
-  const { agent: spawnChild } = fakeAgent({ id: 'child-spawn', depth: 1 })
-  spawnChild.options = {
-    provider: 'commandcode',
-    model: 'deepseek/deepseek-v4.1-flash',
-    reasoningEffort: 'max',
-    subagentDepth: 1,
-  }
-  spawnChild.model = {
-    current: () => ({
-      provider: spawnChild.options.provider,
-      model: spawnChild.options.model,
-      reasoningEffort: spawnChild.options.reasoningEffort,
-    }),
-    select: (next) => spawnCalls.push(next),
-  }
-  await created({ agent: spawnChild, source: 'create' })
-  assert.deepEqual(spawnCalls, [])
-
-  // Scenario 5: cold resume (source === 'resume') must never overwrite persisted selection
-  const resumeCalls = []
-  const { agent: resumedChild } = fakeAgent({ id: 'child-resume', header: { delegationDepth: 1 } })
-  resumedChild.options = {
-    provider: 'workbuddy',
-    model: 'minimax-m4',
-    reasoningEffort: 'xhigh',
-  }
-  resumedChild.model = {
-    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }),
-    select: (next) => resumeCalls.push(next),
-  }
-  await created({ agent: resumedChild, source: 'resume' })
-  assert.deepEqual(resumeCalls, [])
-})
-
-test('agent/created reconciles forked child when only reasoningEffort differs', async () => {
-  const { created } = start()
-
-  // Scenario 3a: same provider/model, different target reasoningEffort
-  const callsA = []
-  const { agent: childA } = fakeAgent({ id: 'child-effort-change', depth: 1 })
-  childA.options = {
-    provider: 'magpie-responses',
-    model: 'chu-codex/gpt-6.1-sol',
-    reasoningEffort: 'xhigh',
-    subagentDepth: 1,
-  }
-  childA.model = {
-    current: () => ({ provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol', reasoningEffort: 'high' }),
-    select: (next) => callsA.push(next),
-  }
-  await created({ agent: childA, source: 'create' })
-  assert.deepEqual(callsA, [
-    { provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol', reasoningEffort: 'xhigh' },
-  ])
-
-  // Scenario 3b: same provider/model, target omits reasoningEffort -> key must be omitted
-  const callsB = []
-  const { agent: childB } = fakeAgent({ id: 'child-effort-omit', depth: 1 })
-  childB.options = {
-    provider: 'magpie-responses',
-    model: 'chu-codex/gpt-6.1-sol',
-    subagentDepth: 1,
-  }
-  childB.model = {
-    current: () => ({ provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol', reasoningEffort: 'high' }),
-    select: (next) => callsB.push(next),
-  }
-  await created({ agent: childB, source: 'create' })
-  assert.deepEqual(callsB, [
-    { provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol' },
-  ])
-  assert.equal(Object.hasOwn(callsB[0], 'reasoningEffort'), false)
-
-  // Scenario 3c: current omits reasoningEffort, target sets one
-  const callsC = []
-  const { agent: childC } = fakeAgent({ id: 'child-effort-add', depth: 1 })
-  childC.options = {
-    provider: 'magpie-responses',
-    model: 'chu-codex/gpt-6.1-sol',
-    reasoningEffort: 'max',
-    subagentDepth: 1,
-  }
-  childC.model = {
-    current: () => ({ provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol' }),
-    select: (next) => callsC.push(next),
-  }
-  await created({ agent: childC, source: 'create' })
-  assert.deepEqual(callsC, [
-    { provider: 'magpie-responses', model: 'chu-codex/gpt-6.1-sol', reasoningEffort: 'max' },
-  ])
-})
-
-test('agent/created and syncDelegatedChildModel safely skip root agents, incomplete options, and warn on errors', async () => {
-  const { created, logs } = start()
-
-  // Scenario 6a: root agent (not a delegated child) is never touched
-  const rootCalls = []
-  const { agent: root } = fakeAgent({ id: 'root-main' })
-  root.options = { provider: 'workbuddy', model: 'minimax-m4', reasoningEffort: 'xhigh' }
-  root.model = {
-    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon', reasoningEffort: 'high' }),
-    select: (next) => rootCalls.push(next),
-  }
-  await created({ agent: root, source: 'create' })
-  assert.deepEqual(rootCalls, [])
-
-  // Scenario 6b: delegated child missing provider or model is skipped
-  const missingCalls = []
-  for (const options of [
-    { provider: '', model: 'minimax-m4', subagentDepth: 1 },
-    { provider: 'workbuddy', model: '   ', subagentDepth: 1 },
-    { subagentDepth: 1 },
-  ]) {
-    const { agent: child } = fakeAgent({ id: 'child-missing', depth: 1 })
-    child.options = options
-    child.model = {
-      current: () => ({ provider: 'p', model: 'm' }),
-      select: (next) => missingCalls.push(next),
-    }
-    await created({ agent: child, source: 'create' })
-  }
-  assert.deepEqual(missingCalls, [])
-
-  // Scenario 6c: undefined current() or missing model API skips without error
-  const emptyCurrentCalls = []
-  const { agent: noCurrent } = fakeAgent({ id: 'child-no-current', depth: 1 })
-  noCurrent.options = { provider: 'workbuddy', model: 'minimax-m4', subagentDepth: 1 }
-  noCurrent.model = {
-    current: () => undefined,
-    select: (next) => emptyCurrentCalls.push(next),
-  }
-  await created({ agent: noCurrent, source: 'create' })
-  assert.deepEqual(emptyCurrentCalls, [])
-  assert.equal(mod.syncDelegatedChildModel({ id: 'child-no-model', options: { provider: 'p', model: 'm', subagentDepth: 1 } }), false)
-
-  // Scenario 6d: model.select() throwing logs a warning and does not break agent/created
-  const { agent: throwingSelect } = fakeAgent({ id: 'child-throw-select', depth: 1 })
-  throwingSelect.options = { provider: 'workbuddy', model: 'minimax-m4', subagentDepth: 1 }
-  throwingSelect.model = {
-    current: () => ({ provider: 'magpie-anthropic', model: 'agy-cli/gemini-4-neon' }),
-    select: () => { throw new Error('session closed') },
-  }
-  await assert.doesNotReject(() => created({ agent: throwingSelect, source: 'create' }))
-  assert.equal(logs.warn.some((line) => line.includes('child-throw-select') && line.includes('session closed')), true)
-
-  // Scenario 6e: model.current() throwing logs a warning and does not break agent/created
-  const { agent: throwingCurrent } = fakeAgent({ id: 'child-throw-current', depth: 1 })
-  throwingCurrent.options = { provider: 'workbuddy', model: 'minimax-m4', subagentDepth: 1 }
-  throwingCurrent.model = {
-    current: () => { throw new Error('projection unavailable') },
-    select: () => { throw new Error('must not be called') },
-  }
-  await assert.doesNotReject(() => created({ agent: throwingCurrent, source: 'create' }))
-  assert.equal(logs.warn.some((line) => line.includes('child-throw-current') && line.includes('projection unavailable')), true)
-})
-
 test('handoff receipts carry the recency reminder while the tool surface and system prompt stay stable and only repeated polling concludes', async () => {
   const sections = []
   const contexts = []
@@ -4263,9 +4030,9 @@ test('handoff receipts carry the recency reminder while the tool surface and sys
   assert.equal(surfaceBefore.includes('todo_write'), true)
   assert.deepEqual(promptBefore.map(([kind, name, order]) => [kind, name, order]), [
     ['section', ROOT_RULES_SECTION, 3101],
-    ['section', SCENARIO_ROUTING_SECTION, 3102],
     ['context', 'orchestrator:child-write-scope-override', 130],
     ['context', 'orchestrator:root-capacity', 131],
+    ['context', SCENARIO_ROUTING_SECTION, 132],
   ])
   const postExecute = h.handlers.get('tools/post-execute')
   assert.equal(typeof postExecute, 'function')
@@ -4473,15 +4240,14 @@ test('M13-59: root capacity uses only the dynamic official context; static promp
   })
   assert.deepEqual(sections.map(({ name, order }) => ({ name, order })), [
     { name: ROOT_RULES_SECTION, order: 3101 },
-    { name: SCENARIO_ROUTING_SECTION, order: 3102 },
   ])
   assert.equal(ROOT_RULES_SECTION, 'orchestrator:root-rules')
   assert.equal(SCENARIO_ROUTING_SECTION, 'orchestrator:scenario-model-routing')
-  const [rules, routing] = sections
+  const [rules] = sections
+  const routing = contexts.find(({ name }) => name === SCENARIO_ROUTING_SECTION)
+  assert.ok(routing, 'scenario routing has its own dynamic context hook')
   assert.equal(rules.replacement, ROOT_RULES_REPLACEMENT)
   assert.equal(rules.retirement, ROOT_RULES_RETIREMENT)
-  assert.equal(routing.replacement, SCENARIO_ROUTING_REPLACEMENT)
-  assert.equal(routing.retirement, SCENARIO_ROUTING_RETIREMENT)
   assert.equal(rules.interpolate, false)
   assert.equal(routing.interpolate, false)
   assert.equal(typeof rules.text, 'function')
@@ -4640,6 +4406,7 @@ test('M13-59: root capacity uses only the dynamic official context; static promp
   assert.deepEqual(contexts.map(({ name, order }) => ({ name, order })), [
     { name: 'orchestrator:child-write-scope-override', order: 130 },
     { name: 'orchestrator:root-capacity', order: 131 },
+    { name: SCENARIO_ROUTING_SECTION, order: 132 },
   ])
   for (const definition of contexts) assert.equal(definition.interpolate, false)
   assert.equal(contexts[0].text({ agent: root.agent }), '')
@@ -4739,10 +4506,10 @@ test('M13-59: root capacity context has a stable order when the host provides no
 
 test('P2-2C 3A: official defaultRoute drives delegate and orchestrate; unset official follows the parent model', async () => {
   // Official defaultRoute present: both dispatch tools receive the official route (provider /
-  // model from the official service, reasoning effort still owned by the plugin).
+  // model from the official service, reasoning effort still owned by the plugin), even when the
+  // parsed plugin config still carries removed legacy route fields.
   {
     const specs = []
-    const patches = []
     const official = { defaultRoute: () => ({ provider: 'official-p', model: 'official-m' }) }
     const h = start({
       subagents: {
@@ -4758,8 +4525,9 @@ test('P2-2C 3A: official defaultRoute drives delegate and orchestrate; unset off
       },
     }, (harness) => {
       harness.ctx.get = (name) => name === 'subagentModelSelection' ? official : undefined
-      harness.ctx.settings = { patch: (...args) => { patches.push(args); return { ok: true } } }
     })
+    h.config.workerProvider = { get: () => 'legacy-p' }
+    h.config.workerModel = { get: () => 'legacy-m' }
     h.state.workerReasoningEffort = 'high'
     const exec = phase2Exec(process.cwd())
     const delegateValue = await toolNamed(h, 'delegate').execute(
@@ -4772,14 +4540,13 @@ test('P2-2C 3A: official defaultRoute drives delegate and orchestrate; unset off
     assert.equal(specs.length, 2)
     assert.deepEqual(specs[1].agentOptions, { provider: 'official-p', model: 'official-m', reasoningEffort: 'high' },
       'orchestrate receives the same official resolver')
-    assert.equal(patches.length, 0, 'an already present official default never calls settings.patch')
   }
 
-  // Official service present but defaultRoute() unset, plugin legacy route empty: follow the
-  // parent model, i.e. the activation carries no agentOptions at all.
+  // Official service present but defaultRoute() unset: follow the parent model, i.e. the
+  // activation carries no agentOptions at all. Residual legacy plugin fields never revive
+  // the removed global route fallback.
   {
     const specs = []
-    const patches = []
     const official = { defaultRoute: () => undefined }
     const h = start({
       subagents: {
@@ -4788,266 +4555,16 @@ test('P2-2C 3A: official defaultRoute drives delegate and orchestrate; unset off
       },
     }, (harness) => {
       harness.ctx.get = (name) => name === 'subagentModelSelection' ? official : undefined
-      harness.ctx.settings = { patch: (...args) => { patches.push(args); return { ok: true } } }
     })
+    h.config.workerProvider = { get: () => 'legacy-p' }
+    h.config.workerModel = { get: () => 'legacy-m' }
+    h.state.workerReasoningEffort = 'high'
     const exec = phase2Exec(process.cwd())
     const value = await toolNamed(h, 'delegate').execute(
       { description: 'follow parent', prompt: 'do it', isolation: 'shared', writeScope: ['c.js'] }, exec)
     assert.equal(value.subagentId, 'route-parent-1')
     assert.equal(Object.hasOwn(specs[0], 'agentOptions'), false,
-      'unset official with no legacy route means the child follows the parent model')
-    assert.equal(patches.length, 0, 'nothing to migrate: settings stays untouched')
-  }
-})
-
-test('P2-2C 3A: startup migrates the legacy worker route into official settings and persists one durable marker', async (t) => {
-  const calls = []
-  let officialRoute
-  const official = { defaultRoute: () => officialRoute }
-  const settings = {
-    async patch(namespace, ops) {
-      calls.push({ namespace, ops })
-      const value = ops?.[0]?.value
-      if (value !== undefined) officialRoute = { ...value }
-      return { ok: true }
-    },
-  }
-  const { harness: h, services, facility } = storageHarness(t, {})
-  const opened = []
-  const originalOpen = facility.open.bind(facility)
-  facility.open = async (spec) => {
-    const domain = await originalOpen(spec)
-    // Other plugin sub-stores open their own domain; only the orchestrator state
-    // domain declares the durable actions table.
-    if (spec?.tables?.actions) opened.push(domain)
-    return domain
-  }
-  services.set('subagentModelSelection', official)
-  services.set('settings', settings)
-  h.state.workerProvider = 'legacy-p'
-  h.state.workerModel = 'legacy-m'
-  await coldRestartDelay()
-
-  assert.equal(calls.length, 1, 'the legacy route is patched exactly once at startup')
-  assert.equal(calls[0].namespace, 'subagent-model-selection-settings')
-  assert.deepEqual(calls[0].ops, [{ op: 'set', path: ['defaultModel'], value: { provider: 'legacy-p', model: 'legacy-m' } }])
-  assert.deepEqual(officialRoute, { provider: 'legacy-p', model: 'legacy-m' })
-
-  const rows = opened.flatMap((domain) => [...domain.table('actions').entries()].map(([encoded, value]) => ({ encoded, value })))
-  const markers = rows.filter(({ value }) => value?.key === mod.OFFICIAL_ROUTE_MIGRATION_KEY)
-  assert.equal(mod.OFFICIAL_ROUTE_MIGRATION_KEY, 'migration:official-default-model:v1')
-  assert.equal(markers.length, 1, 'startup writes exactly one durable migration row')
-  const marker = markers[0].value
-  assert.equal(markers[0].encoded, encodeRecordKey(mod.OFFICIAL_ROUTE_MIGRATION_KEY))
-  assert.equal(marker.kind, 'migration')
-  assert.equal(marker.phase, 'done')
-  assert.ok(Number.isFinite(marker.detail?.at))
-  assert.equal(marker.createdAt, marker.detail.at)
-  assert.equal(marker.updatedAt, marker.createdAt)
-})
-
-test('P2-2C 3A: a durable done marker makes the migration one-shot on later startups', async (t) => {
-  const at = Date.now()
-  const calls = []
-  const official = { defaultRoute: () => undefined }
-  const settings = { patch: async (...args) => { calls.push(args); return { ok: true } } }
-  const { harness: h, services } = storageHarness(t, {
-    actions: [{ key: mod.OFFICIAL_ROUTE_MIGRATION_KEY, kind: 'migration', phase: 'done', detail: { at }, createdAt: at, updatedAt: at }],
-  })
-  services.set('subagentModelSelection', official)
-  services.set('settings', settings)
-  h.state.workerProvider = 'legacy-p'
-  h.state.workerModel = 'legacy-m'
-  await coldRestartDelay()
-  assert.equal(calls.length, 0, 'migrated=true from the actions table skips settings.patch on restart')
-  assert.equal(h.logs.warn.some((line) => /failed to migrate the legacy worker route/.test(line)), false)
-})
-
-test('P2-2C 3A: DSH 0.3.0 settings.mutate migrates the legacy worker route at startup and releases the plugin fallback', async (t) => {
-  const calls = []
-  let officialRoute
-  const specs = []
-  const official = { defaultRoute: () => officialRoute }
-  const settings = {
-    async mutate(namespace, ops) {
-      calls.push({ namespace, ops })
-      const value = ops?.[0]?.value
-      if (value !== undefined) officialRoute = { ...value }
-      return true
-    },
-  }
-  const subagents = {
-    resolveMaxDepth: () => 1,
-    async startActivation(spec) {
-      specs.push(spec)
-      return {
-        childId: `route-mutate-${specs.length}`,
-        result: Promise.resolve({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }),
-        dispose: async () => {},
-      }
-    },
-  }
-  const { harness: h, services, facility } = storageHarness(t, {}, { subagents })
-  const opened = []
-  const originalOpen = facility.open.bind(facility)
-  facility.open = async (spec) => {
-    const domain = await originalOpen(spec)
-    if (spec?.tables?.actions) opened.push(domain)
-    return domain
-  }
-  services.set('subagentModelSelection', official)
-  services.set('settings', settings)
-  h.state.workerProvider = 'legacy-p'
-  h.state.workerModel = 'legacy-m'
-  await coldRestartDelay()
-
-  assert.equal(calls.length, 1, 'the legacy route is written exactly once at startup')
-  assert.equal(calls[0].namespace, 'subagent-model-selection-settings')
-  assert.deepEqual(calls[0].ops, [{ op: 'set', path: ['defaultModel'], value: { provider: 'legacy-p', model: 'legacy-m' } }])
-  assert.deepEqual(officialRoute, { provider: 'legacy-p', model: 'legacy-m' })
-
-  const rows = opened.flatMap((domain) => [...domain.table('actions').entries()].map(([encoded, value]) => ({ encoded, value })))
-  const markers = rows.filter(({ value }) => value?.key === mod.OFFICIAL_ROUTE_MIGRATION_KEY)
-  assert.equal(markers.length, 1, 'the successful mutate leaves exactly one durable marker')
-  assert.equal(markers[0].encoded, encodeRecordKey(mod.OFFICIAL_ROUTE_MIGRATION_KEY))
-  assert.equal(markers[0].value.kind, 'migration')
-  assert.equal(markers[0].value.phase, 'done')
-  assert.ok(Number.isFinite(markers[0].value.detail?.at))
-  assert.equal(h.logs.warn.some((line) => /migrate|迁移|持久化失败/.test(line)), false,
-    'a supported mutate transport neither warns nor falls back to the plugin route')
-
-  // A settled migration clears the startup fallback. With the official default cleared
-  // and only a half-written legacy pair left behind, an unsettled fallback would try to
-  // read the legacy route and throw; a settled migration lets the child follow the parent.
-  officialRoute = undefined
-  h.state.workerModel = ''
-  const exec = phase2Exec(process.cwd())
-  const value = await toolNamed(h, 'delegate').execute(
-    { description: 'after migration', prompt: 'do it', isolation: 'shared', writeScope: ['after-migration.js'] }, exec)
-  assert.equal(value.subagentId, 'route-mutate-1')
-  assert.equal(Object.hasOwn(specs[0], 'agentOptions'), false,
-    'settled migration restores fallbackToPluginWhenOfficialUnset = false')
-})
-
-test('P2-2C 3A: settings and subagentModelSelection registered after apply retry the migration via ctx.inject and persist the marker', async (t) => {
-  const calls = []
-  let officialRoute
-  const specs = []
-  const official = { defaultRoute: () => officialRoute }
-  const settings = {
-    async mutate(namespace, ops) {
-      calls.push({ namespace, ops })
-      const value = ops?.[0]?.value
-      if (value !== undefined) officialRoute = { ...value }
-      return true
-    },
-  }
-  const subagents = {
-    resolveMaxDepth: () => 1,
-    async startActivation(spec) {
-      specs.push(spec)
-      return {
-        childId: `route-late-${specs.length}`,
-        result: Promise.resolve({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }),
-        dispose: async () => {},
-      }
-    },
-  }
-  let injectDeps
-  let injectCallback
-  const { harness: h, services, facility } = storageHarness(t, {}, {
-    subagents,
-    configure(harness) {
-      harness.ctx.inject = (deps, callback) => {
-        injectDeps = deps
-        injectCallback = callback
-        return () => {}
-      }
-    },
-  })
-  const opened = []
-  const originalOpen = facility.open.bind(facility)
-  facility.open = async (spec) => {
-    const domain = await originalOpen(spec)
-    if (spec?.tables?.actions) opened.push(domain)
-    return domain
-  }
-  const persistedMarkers = () => opened
-    .flatMap((domain) => [...domain.table('actions').entries()].map(([encoded, value]) => ({ encoded, value })))
-    .filter(({ value }) => value?.key === mod.OFFICIAL_ROUTE_MIGRATION_KEY)
-  h.state.workerProvider = 'legacy-p'
-  h.state.workerModel = 'legacy-m'
-  await coldRestartDelay()
-
-  assert.deepEqual(injectDeps, ['settings', 'subagentModelSelection'])
-  assert.equal(typeof injectCallback, 'function', 'apply registers the optional late-injection hook')
-  assert.equal(calls.length, 0, 'the first startup pass finds no official service and writes nothing')
-  assert.equal(persistedMarkers().length, 0, 'no marker is stored before the host services become ready')
-
-  // DSH may register these two services only after apply; the injection callback then
-  // retries the migration once with the same real mutate transport.
-  services.set('subagentModelSelection', official)
-  services.set('settings', settings)
-  injectCallback()
-  injectCallback()
-  await coldRestartDelay()
-
-  assert.equal(calls.length, 1, 'concurrent late readiness callbacks never duplicate the migration')
-  assert.equal(calls[0].namespace, 'subagent-model-selection-settings')
-  assert.deepEqual(calls[0].ops, [{ op: 'set', path: ['defaultModel'], value: { provider: 'legacy-p', model: 'legacy-m' } }])
-  assert.deepEqual(officialRoute, { provider: 'legacy-p', model: 'legacy-m' })
-  const markers = persistedMarkers()
-  assert.equal(markers.length, 1, 'the late retry persists one durable done marker')
-  assert.equal(markers[0].encoded, encodeRecordKey(mod.OFFICIAL_ROUTE_MIGRATION_KEY))
-  assert.equal(markers[0].value.kind, 'migration')
-  assert.equal(markers[0].value.phase, 'done')
-  assert.ok(Number.isFinite(markers[0].value.detail?.at))
-  assert.equal(h.logs.warn.some((line) => /migrate|迁移|持久化失败/.test(line)), false,
-    'a successful late retry neither warns nor falls back to the plugin route')
-
-  injectCallback()
-  await coldRestartDelay()
-  assert.equal(calls.length, 1, 'a settled migration is never repeated by later injection callbacks')
-
-  officialRoute = undefined
-  h.state.workerModel = ''
-  const exec = phase2Exec(process.cwd())
-  const value = await toolNamed(h, 'delegate').execute(
-    { description: 'after late migration', prompt: 'do it', isolation: 'shared', writeScope: ['after-late-migration.js'] }, exec)
-  assert.equal(value.subagentId, 'route-late-1')
-  assert.equal(Object.hasOwn(specs[0], 'agentOptions'), false,
-    'settled late migration restores fallbackToPluginWhenOfficialUnset = false')
-})
-
-test('P2-2C 3A: a rejected or missing settings transport fails the migration safely and keeps the legacy route usable', async (t) => {
-  for (const mode of ['rejected', 'missing']) {
-    const specs = []
-    const calls = []
-    const official = { defaultRoute: () => undefined }
-    const h = start({
-      subagents: {
-        resolveMaxDepth: () => 1,
-        async startActivation(spec) { specs.push(spec); return { childId: `route-fallback-${specs.length}` } },
-      },
-    }, (harness) => {
-      harness.ctx.get = (name) => name === 'subagentModelSelection' ? official : undefined
-      harness.state.workerProvider = 'legacy-p'
-      harness.state.workerModel = 'legacy-m'
-      if (mode === 'rejected') {
-        harness.ctx.settings = { patch: async (...args) => { calls.push(args); return { ok: false, error: 'settings are read-only' } } }
-      }
-    })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    assert.equal(h.logs.warn.some((line) => /failed to migrate the legacy worker route/.test(line)), true, mode)
-    if (mode === 'rejected') assert.equal(calls.length, 1, 'a rejected patch is attempted once')
-    else assert.equal(h.ctx.settings, undefined, 'no settings transport is installed')
-
-    const exec = phase2Exec(process.cwd())
-    const value = await toolNamed(h, 'delegate').execute(
-      { description: 'legacy fallback', prompt: 'do it', isolation: 'shared', writeScope: ['d.js'] }, exec)
-    assert.equal(value.subagentId, 'route-fallback-1', mode)
-    assert.deepEqual(specs[0].agentOptions, { provider: 'legacy-p', model: 'legacy-m' },
-      mode + ': migration failure must not break delegation or lose the legacy plugin route')
+      'unset official with residual legacy fields means the child follows the parent model')
   }
 })
 
@@ -6396,7 +5913,7 @@ test('Leaf W2 wiring: a synced worktree is realigned to mainline HEAD before sen
   assert.notEqual(advanced, afterMerge)
   assert.equal(gitIn(first.worktree.path, 'rev-parse', 'HEAD'), afterMerge, 'the tree is still at the old base until the wake')
 
-  // The preflight still accepts the target: no recheckout and no worktree-child-locked.
+  // The preflight still accepts the target: no worktree-child-locked.
   const preStep = await beforeMessage(harness, exec, 'w2-reuse-1')
   assert.notEqual(preStep?.kind, 'deny')
 
@@ -6417,7 +5934,7 @@ test('Leaf W2 wiring: a synced worktree is realigned to mainline HEAD before sen
   assert.equal(gitIn(first.worktree.path, 'status', '--porcelain'), '')
   assert.ok(fs.existsSync(path.join(first.worktree.path, 'main-advance.txt')), 'the retained tree now contains the mainline advance')
   assert.equal(fs.existsSync(first.worktree.path), true, 'the same directory was reused')
-  assert.equal(starts.length, 1, 'no new activation or recheckout was needed')
+  assert.equal(starts.length, 1, 'no new activation was needed')
   assert.equal(hostDeliveries, 1, 'the host received exactly one resume delivery for the same child')
   const managed = await manage.execute({ action: 'inspect', worktreeId: first.worktree.id }, exec)
   assert.equal(managed.details.worktree.state, 'synced')

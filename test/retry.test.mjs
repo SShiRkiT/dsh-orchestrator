@@ -6,7 +6,6 @@ import {
   createWakeupSuppressor,
   FAILURE_CLASSES,
   fallbackPromptText,
-  isMissingClosingMessage,
   MAX_RETRIES,
   retryFailedNotice,
   retryPromptText,
@@ -49,22 +48,6 @@ test('the retry budget is the documented one', () => {
   assert.equal(RETRY_WINDOW_MS, 120000)
   assert.equal(MAX_RETRIES, 2)
   assert.equal(RETRY_SOURCE_KIND, 'orchestrator-retry')
-})
-
-test('only an errored child that left no text is a silent failure', () => {
-  assert.equal(isMissingClosingMessage(SILENT_FAILURE), true)
-  // The lifecycle event carries the same output under its own name.
-  assert.equal(isMissingClosingMessage({ stopReason: 'error' }), true)
-  assert.equal(isMissingClosingMessage({ stopReason: 'error', lastAssistantMessage: [] }), true)
-  // A closing message reached the parent, so a retry would duplicate the work.
-  assert.equal(isMissingClosingMessage({ stopReason: 'error', output: [{ type: 'text', text: 'done' }] }), false)
-  assert.equal(isMissingClosingMessage({ stopReason: 'error', output: [{ type: 'text', text: '' }] }), true)
-  // A child that completed, was stopped, or ran out of room is not this failure.
-  assert.equal(isMissingClosingMessage({ stopReason: 'completed', output: [] }), false)
-  assert.equal(isMissingClosingMessage({ stopReason: 'aborted', output: [] }), false)
-  assert.equal(isMissingClosingMessage({ stopReason: 'max-tokens', output: [] }), false)
-  assert.equal(isMissingClosingMessage(undefined), false)
-  assert.equal(isMissingClosingMessage(null), false)
 })
 
 test('an untracked child is never retried', async () => {

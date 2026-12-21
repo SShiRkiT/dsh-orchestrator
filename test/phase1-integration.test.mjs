@@ -455,8 +455,15 @@ test('a confirmed local Dispatch switch controls native and PTC read guards for 
 
 test('Team-off dispatch accepts the same optional fields with global and session settings', async (t) => {
   const storage = sessionStorage()
-  const h = harness(t, { host: { ...storage.host, agentTeams: { isEnabled: () => false } },
-    config: { enabled: true, readOnlyEnabled: true, superviseEnabled: false, workerProvider: 'test', workerModel: 'panel' } })
+  const h = harness(t, {
+    host: {
+      ...storage.host,
+      agentTeams: { isEnabled: () => false },
+      // The official default subagent route is the only global route source.
+      subagentModelSelection: { defaultRoute: () => ({ provider: 'test', model: 'panel' }) },
+    },
+    config: { enabled: true, readOnlyEnabled: true, superviseEnabled: false },
+  })
   const remote = storage.remote
   const root = h.parent.session.id
   const initial = await remote.get(root)
@@ -495,7 +502,7 @@ test('Team-off dispatch accepts the same optional fields with global and session
 test('ADR-0009: native main model changes and cold legacy creation never select root models', async (t) => {
   const legacy = {
     sessionId: 'legacy', revision: 3, updatedAt: 100,
-    config: { mainRoute: { provider: 'retired', model: 'pinned' }, readOnlyEnabled: true },
+    config: { readOnlyEnabled: true },
   }
   const storage = sessionStorage(new Map([[encodeRecordKey(legacy.sessionId), legacy]]))
   let globalRoute = { provider: 'global', model: 'first' }
@@ -522,7 +529,6 @@ test('ADR-0009: native main model changes and cold legacy creation never select 
   const restored = await storage.remote.get(resumed.id)
   assert.equal(restored.storageReady, true)
   assert.equal(restored.config.readOnlyEnabled, true)
-  assert.equal(Object.hasOwn(restored.config, 'mainRoute'), false)
   const cleared = await storage.remote.clear(a.id, pinned.revision)
   assert.equal(cleared.enabled, false)
   await drain()
@@ -530,6 +536,73 @@ test('ADR-0009: native main model changes and cold legacy creation never select 
   assert.equal(currentSelection.mock.callCount(), 0)
   assert.equal(mutate.mock.callCount(), 0)
   assert.equal(resolveCallConfig.mock.callCount(), 0)
+})
+
+test('stored mainRoute and retired fields hydrate, stay in raw history on read, and are dropped by the next save without selecting root models', async (t) => {
+  const workerRoute = { provider: 'worker', model: 'retained' }
+  const legacy = {
+    sessionId: 'legacy', revision: 3, updatedAt: 100,
+    config: {
+      mainRoute: { provider: 'retired', model: 'pinned' },
+      retiredScenarioRoutes: [{ scenario: '旧场景', provider: 'retired', model: 'pinned' }],
+      workerRoute, readOnlyEnabled: true, allowedTools: ['delegate'],
+    },
+  }
+  const key = encodeRecordKey(legacy.sessionId)
+  const stored = structuredClone(legacy)
+  const storage = sessionStorage(new Map([[key, legacy]]))
+  const currentSelection = t.mock.fn()
+  const mutate = t.mock.fn()
+  const resolveCallConfig = t.mock.fn()
+  const host = {
+    ...storage.host, agentDefaultModel: { currentSelection, mutate }, llm: { resolveCallConfig },
+  }
+  const h = harness(t, { host })
+  const select = t.mock.fn()
+  h.parent.model = { select }
+  const resumed = h.makeRoot(legacy.sessionId, { model: { select }, announce: false })
+  await h.event('agent/created', { agent: resumed, source: 'resume' })
+  const restored = await storage.remote.get(resumed.id)
+  assert.equal(restored.storageReady, true)
+  assert.equal(restored.enabled, true)
+  assert.equal(restored.revision, 3)
+  assert.equal(restored.config.readOnlyEnabled, true)
+  assert.deepEqual(restored.config.workerRoute, workerRoute)
+  assert.deepEqual(restored.config.allowedTools, ['delegate'])
+  assert.equal(Object.hasOwn(restored.config, 'mainRoute'), false)
+  assert.equal(Object.hasOwn(restored.config, 'retiredScenarioRoutes'), false)
+  assert.deepEqual(storage.rows.get(key), stored, 'reading leaves raw history untouched')
+  for (const [field, patch] of [
+    ['mainRoute', { mainRoute: null }],
+    ['mainRoute', { readOnlyEnabled: false, mainRoute: { provider: 'retired', model: 'pinned' } }],
+    ['retiredScenarioRoutes', { retiredScenarioRoutes: [] }],
+  ]) {
+    const rejected = await storage.remote.setConfig(resumed.id, patch, restored.revision)
+    assert.equal(rejected.error.code, 'INVALID_ARGUMENT')
+    assert.equal(rejected.error.message, `unknown config field: ${field}`)
+    assert.deepEqual(storage.rows.get(key), stored, 'a rejected write leaves raw history untouched')
+  }
+  const saved = await storage.remote.setConfig(resumed.id, { superviseUnlimited: true }, restored.revision)
+  assert.equal(saved.error, undefined)
+  assert.equal(saved.storageReady, true)
+  assert.equal(saved.enabled, true)
+  assert.equal(saved.revision, 4)
+  assert.equal(saved.config.superviseUnlimited, true)
+  assert.equal(saved.config.readOnlyEnabled, true)
+  assert.deepEqual(saved.config.workerRoute, workerRoute)
+  assert.deepEqual(saved.config.allowedTools, ['delegate'])
+  assert.equal(Object.hasOwn(saved.config, 'mainRoute'), false)
+  assert.equal(Object.hasOwn(saved.config, 'retiredScenarioRoutes'), false)
+  const persisted = storage.rows.get(key)
+  assert.equal(persisted.revision, 4)
+  assert.deepEqual(persisted.config, {
+    workerRoute, readOnlyEnabled: true, allowedTools: ['delegate'], superviseUnlimited: true,
+  })
+  assert.equal(Object.hasOwn(persisted.config, 'mainRoute'), false)
+  assert.equal(Object.hasOwn(persisted.config, 'retiredScenarioRoutes'), false)
+  assert.deepEqual(await storage.remote.get(resumed.id), saved)
+  await drain()
+  for (const fn of [currentSelection, select, mutate, resolveCallConfig]) assert.equal(fn.mock.callCount(), 0)
 })
 
 test('ADR-0009: scenario prompts isolate session overrides and immediately inherit after clear', async (t) => {

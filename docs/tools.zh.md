@@ -108,7 +108,6 @@
 | `merge` | `strategy` 为 `merge`、`squash` 或 `ff-only`。`autoStageDirty: true` 会暂存并提交未提交的改动，使用前先检查。 |
 | `discard` | 丢弃工作树。`force: true` 可能丢失未提交或未合回的改动。 |
 | `prune` | 清理孤立项。先显式传 `dryRun: true` 预览，默认并非预览。 |
-| `recheckout` | 仅传 `childId`，为符合条件的驻留子代理另建工作树，不会自动唤醒。 |
 
 非批次委派合回后默认保留 `synced` 工作树。原子代理仍可复用时直接用 `send_message`，不必先换树。唤醒前会检查未提交改动和未合回提交，确认安全后才同步最新主线。批次工作树合回后仍锁定，不能直接续跑。
 
