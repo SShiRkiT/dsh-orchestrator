@@ -889,6 +889,7 @@ function RoutePicker({ t, scopes, orch, loadCatalog, loadAgentPresets, modelDire
     const pending = scenarioRouting?.settle?.()
     return pending ? Promise.resolve(pending).then(() => draft.flush()) : draft.flush()
   }
+  flushDraftRef.current = flushDraft
   React.useEffect(() => { setConfirmClearOpen(false); setSwitchError(null) }, [open, sessionId, sessionEnabled])
 
   const close = () => {
@@ -896,20 +897,19 @@ function RoutePicker({ t, scopes, orch, loadCatalog, loadAgentPresets, modelDire
     setScenarioModalOpen(false)
     setMoreOpen(false)
     setOpen(false)
-    return flushDraft()
+    return flushDraftRef.current?.()
   }
   const closeMore = () => {
     setMoreOpen(false)
     const trigger = moreOpen === 'behavior' ? behaviorTrigger : moreTrigger
     trigger.current?.focus?.({ preventScroll: true })
-    return flushDraft()
+    return flushDraftRef.current?.()
   }
   const closeScenarioModal = () => {
     setScenarioModalOpen(false)
     scenarioTrigger.current?.focus?.({ preventScroll: true })
-    return flushDraft()
+    return flushDraftRef.current?.()
   }
-  flushDraftRef.current = flushDraft
   React.useEffect(() => {
     const doc = docOf(anchor.current)
     if (!open || !doc) return undefined
@@ -1005,7 +1005,7 @@ function RoutePicker({ t, scopes, orch, loadCatalog, loadAgentPresets, modelDire
         onClick: () => {
           if (open) close()
           else {
-            void flushDraft()
+            void flushDraftRef.current?.()
             setOpen(true)
           }
         },

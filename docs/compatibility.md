@@ -4,11 +4,11 @@
 
 ## Choose a plugin version
 
-Released plugin version 2.0.3 supports DSH Desktop and Web GUI. The interface follows the host’s Chinese or English locale. It targets DSH `>=0.3.0-rc.1 <0.4.0-0` and requires Node.js 22 or later. Check [DSH’s own requirements](https://github.com/deepseek-ai/deepseek-harness) as the host may require a newer runtime.
+Released plugin version 2.0.4 supports DSH Desktop and Web GUI. The interface follows the host’s Chinese or English locale. It targets DSH `>=0.3.0-rc.1 <0.4.0-0` and requires Node.js 22 or later. Check [DSH’s own requirements](https://github.com/deepseek-ai/deepseek-harness) as the host may require a newer runtime.
 
 | Plugin | DSH range |
 | --- | --- |
-| v2.0.0–v2.0.3 | `>=0.3.0-rc.1 <0.4.0-0` |
+| v2.0.0–v2.0.4 | `>=0.3.0-rc.1 <0.4.0-0` |
 | v1.2.1–v1.2.3 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `>=0.3.0-0 <0.4.0-0` |
 | v1.1.5–v1.2.0 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `0.3.0-alpha.1` |
 | v1.0.0–v1.1.4 | `>=0.2.2-rc.2 <0.2.3-0` |

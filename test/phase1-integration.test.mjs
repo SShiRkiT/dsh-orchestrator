@@ -403,9 +403,9 @@ test('SDK executions with an outer parent token use the same root whitelist and 
   assert.equal(dispatch('delegate', delegate), undefined)
   assert.equal(dispatch('orchestrate', orchestrate), undefined)
   assert.equal(dispatch('skill', { name: 'rtree-workflow' }), undefined)
-  assert.match(dispatch('working_directory', {}), /main agent only plans/)
+  assert.match(dispatch('working_directory', {}), /not in the current allowedTools whitelist/)
   h.config.allowedTools = ['delegate', 'orchestrate']
-  assert.match(dispatch('skill', { name: 'rtree-workflow' }), /main agent only plans/)
+  assert.match(dispatch('skill', { name: 'rtree-workflow' }), /not in the current allowedTools whitelist/)
   h.config.enabled = false
   assert.equal(dispatch('working_directory', {}), undefined)
   for (const [name, args] of [['delegate', delegate], ['orchestrate', orchestrate]]) {
@@ -437,8 +437,8 @@ test('a confirmed local Dispatch switch controls native and PTC read guards for 
     assert.equal(names.includes('delegate'), dispatch)
     assert.equal(names.includes('working_directory'), !dispatch)
     if (dispatch) {
-      assert.match(refusal, /main agent only plans/)
-      assert.match(h.check('working_directory', agent), /main agent only plans/)
+      assert.match(refusal, /not in the current allowedTools whitelist/)
+      assert.match(h.check('working_directory', agent), /not in the current allowedTools whitelist/)
     } else {
       assert.equal(refusal, undefined)
       assert.equal(h.check('working_directory', agent), undefined)

@@ -7494,3 +7494,118 @@ test('2B regression: Escape in plugin-page numeric fields clears their shared dr
   assert.equal(saveButton().props.disabled, true, 'Escape clears the staged count through draft.resetField')
   assert.equal(orch.calls.length, 0)
 })
+
+test('2B regression: enabling session-only mode then turning off dispatch flushes via outside pointerdown and Escape', async (test) => {
+  const orch = fakeScope({ initial: { enabled: true } })
+  let state = sessionState('S1', false, [], 4)
+  const calls = []
+  const sessionRemote = {
+    async call(method, ...args) {
+      calls.push(plain([method, ...args]))
+      if (method === 'get') return state
+      assert.equal(method, 'setConfig')
+      const [, config, revision] = args
+      assert.equal(revision, state.revision)
+      state = sessionState('S1', true, state.allowedTools, state.revision + 1, true, { ...(state.config ?? {}), ...plain(config) })
+      return state
+    },
+  }
+  const picker = mountPicker({ scopes: { worker: fakeScope(), orch, official: fakeScope() }, sessionId: 'S1', sessionRemote })
+  test.after(picker.view.unmount)
+  picker.open(); await settleSessionPanel(); await settleSessionPanel()
+  const allowed = mountAllowed(orch, {}, picker.view)
+  test.after(() => allowed.view.unmount())
+  const setConfigs = () => calls.filter((entry) => entry[0] === 'setConfig')
+  const field = () => nodes(picker.view.tree).find((node) => node.props?.field === 'enabled')
+  await changeBox(allowed.session(), true)
+  await settleSessionPanel(); await settleSessionPanel()
+  assert.equal(setConfigs().length, 1)
+  assert.equal(state.config.enabled, true)
+  await field().props.onChange(false)
+  assert.equal(setConfigs().length, 1, 'staging stays buffered until the panel closes')
+  for (const entry of [...fakeDocument.listeners]) {
+    if (entry.type === 'pointerdown') entry.fn({ target: {} })
+  }
+  await settleSessionPanel(); await settleSessionPanel(); await settleSessionPanel()
+  assert.equal(setConfigs().length, 2, 'outside pointerdown flushes the active session draft')
+  assert.deepEqual(plain(setConfigs()[1][2]), { enabled: false })
+  assert.equal(setConfigs()[1][3], 5)
+  assert.equal(state.config.enabled, false)
+
+  picker.open(); await settleSessionPanel(); await settleSessionPanel()
+  await field().props.onChange(true)
+  for (const entry of [...fakeDocument.listeners]) {
+    if (entry.type === 'keydown') entry.fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  }
+  await settleSessionPanel(); await settleSessionPanel(); await settleSessionPanel()
+  assert.equal(setConfigs().length, 3, 'Escape flushes the active session draft')
+  assert.deepEqual(plain(setConfigs()[2][2]), { enabled: true })
+  assert.equal(setConfigs()[2][3], 6)
+})
+
+test('2B regression: clearing session-only mode then editing shared dispatch flushes via outside pointerdown', async (test) => {
+  const orch = fakeScope({ initial: { enabled: true } })
+  let state = sessionState('S1', true, [], 4, true, { enabled: true })
+  const sessionRemote = {
+    async call(method) {
+      if (method === 'get') return state
+      if (method === 'clear') {
+        state = sessionState('S1', false, [], state.revision + 1, true, null)
+        return state
+      }
+      throw new Error('unexpected session write: ' + method)
+    },
+  }
+  const picker = mountPicker({ scopes: { worker: fakeScope(), orch, official: fakeScope() }, sessionId: 'S1', sessionRemote })
+  test.after(picker.view.unmount)
+  picker.open(); await settleSessionPanel(); await settleSessionPanel()
+  const allowed = mountAllowed(orch, {}, picker.view)
+  test.after(() => allowed.view.unmount())
+  await changeBox(allowed.session(), false)
+  await settleSessionPanel()
+  const confirm = nodes(picker.view.tree).find((node) => node.type === T.SessionClearConfirmDialog)
+  assert.ok(confirm, 'disabling session-only mode opens the clear confirmation dialog')
+  await confirm.props.onConfirm()
+  await settleSessionPanel(); await settleSessionPanel()
+  const field = () => nodes(picker.view.tree).find((node) => node.props?.field === 'enabled')
+  await field().props.onChange(false)
+  assert.equal(orch.getSnapshot().value.enabled, true, 'shared edit stays staged until close')
+  for (const entry of [...fakeDocument.listeners]) {
+    if (entry.type === 'pointerdown') entry.fn({ target: {} })
+  }
+  await settleSessionPanel(); await settleSessionPanel(); await settleSessionPanel()
+  assert.equal(orch.getSnapshot().value.enabled, false, 'outside pointerdown flushes shared draft after clearing session scope')
+})
+
+test('2B regression: a failed session draft auto-flushes on next open without racing session get', async (test) => {
+  let state = sessionState('S1', true, ['delegate'], 4, true, { enabled: true })
+  let setAttempts = 0
+  let failFirst = true
+  const sessionRemote = {
+    async call(method, ...args) {
+      if (method === 'get') return state
+      assert.equal(method, 'setConfig')
+      setAttempts++
+      if (failFirst) { failFirst = false; throw new Error('transient session failure') }
+      const [, config, revision] = args
+      assert.equal(revision, state.revision)
+      state = sessionState('S1', true, state.allowedTools, state.revision + 1, true, { ...(state.config ?? {}), ...plain(config) })
+      return state
+    },
+  }
+  const picker = mountPicker({ scopes: { worker: fakeScope(), orch: fakeScope(), official: fakeScope() }, sessionId: 'S1', sessionRemote })
+  test.after(picker.view.unmount)
+  picker.open(); await settleSessionPanel(); await settleSessionPanel()
+  const field = () => nodes(picker.view.tree).find((node) => node.props?.field === 'enabled')
+  await field().props.onChange(false)
+  picker.open(); await settleSessionPanel(); await settleSessionPanel(); await settleSessionPanel()
+  assert.equal(setAttempts, 1)
+  assert.equal(state.config.enabled, true)
+  const alertText = () => nodes(picker.view.tree).find((node) => node.props?.role === 'alert')?.kids?.[0]
+  assert.equal(alertText(), 'transient session failure')
+  picker.open(); await settleSessionPanel(); await settleSessionPanel(); await settleSessionPanel()
+  assert.equal(setAttempts, 2, 'reopening flushes the failed session draft before session get sets loading')
+  assert.equal(state.config.enabled, false)
+  assert.equal(state.revision, 5)
+  assert.equal(alertText(), undefined)
+})

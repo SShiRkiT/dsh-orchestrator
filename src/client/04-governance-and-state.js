@@ -626,8 +626,11 @@ function useConfigDraft(options) {
     const submitted = { ...c.patch }
     const baseSnapshot = c.snapshot
     const baseRevisions = c.revisions
-    const task = (async () => {
-      await Promise.resolve()
+    let finish
+    const task = new Promise((resolve) => { finish = resolve })
+    c.inFlightPromise = task
+    redraw()
+    ;(async () => {
       let outcome = null
       try {
         outcome = await now.commit({ snapshot: baseSnapshot, patch: submitted, revisions: baseRevisions })
@@ -655,12 +658,11 @@ function useConfigDraft(options) {
       c.revisions = latest.current.revisions ?? c.revisions
       c.seenSignature = configDraftSignature(latest.current.snapshot, latest.current.revisions)
       return null
-    })().finally(() => {
+    })().then((result) => {
       if (c.inFlightPromise === task) c.inFlightPromise = null
       redraw()
+      finish(result)
     })
-    c.inFlightPromise = task
-    redraw()
     return task
   }
   const discard = () => {

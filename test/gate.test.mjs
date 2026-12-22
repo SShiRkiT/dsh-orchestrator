@@ -248,7 +248,7 @@ const CATALOG = [...ALLOWED, ...HOST_TOOLS]
 
 /** The one home for the refusal text; a copy here is what keeps the wording honest. */
 const refusal = (tool) =>
-  `orchestrator: "${tool}" is not available to the main agent. The main agent only plans; hand every action to a worker with the delegate or orchestrate tools.`
+  `orchestrator: "${tool}" is not available to the main agent. It is not in the current allowedTools whitelist; use an allowed tool or hand off work with the delegate or orchestrate tools.`
 
 /**
  * A stand-in agent whose `restrict` records calls and rejects unknown names like the host.

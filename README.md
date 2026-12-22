@@ -164,7 +164,7 @@ Each batch supports up to 64 items and 8 stages. Concurrency defaults to 3 and c
 
 | Plugin | DSH range |
 | --- | --- |
-| v2.0.0–v2.0.3 | `>=0.3.0-rc.1 <0.4.0-0` |
+| v2.0.0–v2.0.4 | `>=0.3.0-rc.1 <0.4.0-0` |
 | v1.2.1–v1.2.3 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `>=0.3.0-0 <0.4.0-0` |
 | v1.1.5–v1.2.0 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `0.3.0-alpha.1` |
 | v1.0.0–v1.1.4 | `>=0.2.2-rc.2 <0.2.3-0` |

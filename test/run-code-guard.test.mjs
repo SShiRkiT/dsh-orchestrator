@@ -7,7 +7,7 @@ function refusalFor(name) {
   return (
     'orchestrator: "run_code" cannot reach the Node.js or host runtime ("' +
     name +
-    '"). The main agent only plans; hand every action to a worker with the delegate or orchestrate tools.'
+    '"). Use allowed tools via tools.* or hand off work with the delegate or orchestrate tools.'
   )
 }
 
@@ -183,4 +183,28 @@ test('an inactive gate lets everything through', () => {
   assert.equal(runCodeRefusal(call('process.exit(0)'), false), undefined)
   // The default is active: an omitted flag still refuses a host import.
   assert.equal(runCodeRefusal(call('await import("node:fs")')), refusalFor('import'))
+})
+
+test('mismatched quotes inside a string literal never terminate the string early', () => {
+  // Single-quoted shell command containing double quotes and require/process/fetch.
+  const bashCmd = "tools['rtree-bash']({ command: 'python -m rtree_workflow | node -e \"const d = JSON.parse(require(\\'fs\\').readFileSync(0, \\'utf8\\')); process.stdout.write(d)\"' })"
+  assert.equal(findForbiddenIdentifier(bashCmd), undefined)
+  assert.equal(runCodeRefusal(call(bashCmd)), undefined)
+
+  // Double-quoted English prose containing apostrophes before forbidden words.
+  const prose = 'const msg = "don\'t require process or fetch; it\'s global"'
+  assert.equal(findForbiddenIdentifier(prose), undefined)
+  assert.equal(runCodeRefusal(call(prose)), undefined)
+
+  // Escaped same-kind quotes inside strings stay text, while real code after the closing quote is still caught.
+  assert.equal(findForbiddenIdentifier("const a = 'it\\'s process and require'"), undefined)
+  assert.equal(findForbiddenIdentifier('const a = "say \\"require\\" and fetch"'), undefined)
+  assert.equal(findForbiddenIdentifier('const a = \'node -e "ok"\'; process.exit(0)'), 'process')
+  assert.equal(findForbiddenIdentifier('const a = "don\'t worry"; require("node:fs")'), 'require')
+})
+
+test('runCodeRefusal states host runtime restriction without claiming main agent only plans', () => {
+  const text = runCodeRefusal(call('require("node:fs")'))
+  assert.equal(text, refusalFor('require'))
+  assert.doesNotMatch(text, /main agent only plans/i)
 })
