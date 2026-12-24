@@ -6,8 +6,8 @@ const manifest = JSON.parse(await readFile(new URL('../package.json', import.met
 // DSH includes prereleases across patch versions. Exclude even the first 0.5.0 prerelease.
 const hostRange = '>=0.4.0-alpha.1 <0.5.0-0'
 
-test('the manifest declares version 2.1.0 and the supported DSH range', () => {
-  assert.equal(manifest.version, '2.1.0')
+test('the manifest declares version 2.1.1 and the supported DSH range', () => {
+  assert.equal(manifest.version, '2.1.1')
   assert.equal(manifest.engines.dsh, hostRange)
 })
 

@@ -1081,3 +1081,87 @@ test('O1: registered() keeps the main run_code exception, Team gating and disabl
   assert.equal(tools.registrations.get('run_code', mainAgent), rawRunCode)
   dispose()
 })
+
+test('DSH 0.4.0 getRegistration() (prototype method) keeps registrations.get/getAll identity aligned for Native and PTC', () => {
+  const entries = new Map([
+    ['delegate', { name: 'delegate', description: 'raw delegate' }],
+    ['orchestrate', { name: 'orchestrate', description: 'raw orchestrate' }],
+    [DELEGATE_STATUS_TOOL_NAME, { name: DELEGATE_STATUS_TOOL_NAME, description: 'raw status' }],
+    [WORKTREE_MANAGE_TOOL, { name: WORKTREE_MANAGE_TOOL, description: 'raw worktree' }],
+    ['edit', { name: 'edit', description: 'raw edit' }],
+  ])
+
+  class Dsh040ToolsService {
+    constructor() {
+      this.registrations = {
+        get: (name, scope) => this.getRegistration(name, scope),
+        getAll: () => [...entries.values()],
+      }
+    }
+    getRegistration(name) {
+      return entries.get(name)
+    }
+    get(name, scope) {
+      return this.registrations.get(name, scope)
+    }
+    getAll(scope) {
+      return this.registrations.getAll(scope)
+    }
+  }
+
+  const tools = new Dsh040ToolsService()
+  const originalRootGet = tools.get
+  let enabled = true
+  const dispose = installToolSurface({
+    tools,
+    allowed: ['delegate', 'orchestrate', DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL],
+    enabled: () => enabled,
+    describeDelegate: () => 'projected delegate',
+    describeOrchestrate: () => 'projected orchestrate',
+    resolveSessionConfig: () => ({ childReusePolicy: 'reuse-first', delegateInheritContextEnabled: false }),
+  })
+
+  // Must not wrap ToolsService.prototype.get when getRegistration seam is present.
+  assert.equal(Object.hasOwn(tools, 'get'), false)
+  assert.equal(tools.get, originalRootGet)
+
+  // Declared list and registrations.get must share strict object identity (ToolStep.declares & PTC binding).
+  const declared = tools.registrations.getAll(mainAgent)
+  assert.deepEqual(namesOf(declared), ['delegate', 'orchestrate', DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL])
+  for (const entry of declared) {
+    assert.equal(
+      tools.registrations.get(entry.name, mainAgent),
+      entry,
+      `registrations.get(${entry.name}) must match registrations.getAll identity`,
+    )
+  }
+
+  // Raw getRegistration keeps unprojected identity for guidanceText() and filters hidden names.
+  assert.equal(tools.getRegistration('delegate', mainAgent), entries.get('delegate'))
+  assert.equal(tools.getRegistration('orchestrate', mainAgent), entries.get('orchestrate'))
+  assert.equal(tools.getRegistration(DELEGATE_STATUS_TOOL_NAME, mainAgent), entries.get(DELEGATE_STATUS_TOOL_NAME))
+  assert.equal(tools.getRegistration(WORKTREE_MANAGE_TOOL, mainAgent), entries.get(WORKTREE_MANAGE_TOOL))
+  assert.equal(tools.getRegistration('edit', mainAgent), undefined)
+  assert.equal(tools.registrations.get('edit', mainAgent), undefined)
+
+  // Child agent cannot see root-only or denied dispatch tools.
+  assert.equal(tools.getRegistration('delegate', childAgent), undefined)
+  assert.equal(tools.getRegistration(DELEGATE_STATUS_TOOL_NAME, childAgent), undefined)
+  assert.equal(tools.getRegistration(WORKTREE_MANAGE_TOOL, childAgent), undefined)
+  assert.equal(tools.getRegistration('edit', childAgent), entries.get('edit'))
+  assert.equal(tools.registrations.get('edit', childAgent), entries.get('edit'))
+
+  // Dispatch mode off hides orchestrator tools and exposes host tools.
+  enabled = false
+  assert.equal(tools.getRegistration('delegate', mainAgent), undefined)
+  assert.equal(tools.registrations.get('delegate', mainAgent), undefined)
+  assert.equal(tools.getRegistration('edit', mainAgent), entries.get('edit'))
+  assert.equal(tools.registrations.get('edit', mainAgent), entries.get('edit'))
+
+  // Dispose deletes the own shadow property so prototype.getRegistration and registrations restore cleanly.
+  dispose()
+  assert.equal(Object.hasOwn(tools, 'getRegistration'), false)
+  assert.equal(tools.getRegistration, Dsh040ToolsService.prototype.getRegistration)
+  assert.equal(tools.getRegistration('delegate', mainAgent), entries.get('delegate'))
+  assert.equal(tools.registrations.get('delegate', mainAgent), entries.get('delegate'))
+})
