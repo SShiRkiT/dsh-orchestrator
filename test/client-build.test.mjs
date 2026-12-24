@@ -56,7 +56,7 @@ test('the assembled bundle keeps the loader shell and one six-space marker per p
   assert.equal(lines.at(-1), '')
   const markers = lines.filter((line) => line.includes('[client-part:'))
   assert.deepEqual(markers, CLIENT_PARTS.map(partMarker))
-  assert.equal(CLIENT_PARTS.length, 9)
+  assert.equal(CLIENT_PARTS.length, 10)
   for (const part of CLIENT_PARTS) {
     assert.equal(partMarker(part), `      // === [client-part: ${part}] ===`)
   }

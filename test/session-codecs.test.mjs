@@ -13,7 +13,7 @@ import {
 const EXPECTED_FIELDS = [
   'mainAgentCollaborationEnabled', 'childReusePolicy', 'childIdleTimeoutMinutes', 'deleteWorktreeAfterMerge',
   'autoRetryEnabled', 'autoRetryMaxAttempts', 'workerFallbackEnabled', 'workerFallbackMode', 'workerFallbackRoutes',
-  'enabled', 'worktreeIsolationEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
+  'enabled', 'worktreeIsolationEnabled', 'peerReadOnlyConsultEnabled',
   'delegateInheritContextEnabled', 'workerRoute', 'workerAgentPreset', 'scenarioRoutingEnabled',
   'scenarioRoutingEntries', 'superviseIntervalSeconds', 'superviseMaxNoticesPerChild', 'superviseUnlimited',
   'allowedTools',
@@ -56,12 +56,12 @@ test('shared constants keep the canonical bounds, defaults, routing limits and R
   assert.equal(SESSION_GOVERNANCE_METHOD, 'getSessionGovernance')
 })
 
-test('CONFIG_FIELDS and the parser table follow the same 22-field canonical order', () => {
-  assert.equal(EXPECTED_FIELDS.length, 22)
+test('CONFIG_FIELDS and the parser table follow the same 21-field canonical order', () => {
+  assert.equal(EXPECTED_FIELDS.length, 21)
   assert.deepEqual([...CONFIG_FIELDS], EXPECTED_FIELDS)
   assert.deepEqual(Object.keys(CONFIG_DEFAULTS), EXPECTED_FIELDS)
   assert.deepEqual(Object.keys(SESSION_CONFIG_PARSERS), EXPECTED_FIELDS)
-  assert.equal(Object.keys(CONFIG_DEFAULTS).length, 22)
+  assert.equal(Object.keys(CONFIG_DEFAULTS).length, 21)
   for (const field of EXPECTED_FIELDS) assert.equal(typeof SESSION_CONFIG_PARSERS[field], 'function', field)
   assert.deepEqual(Object.keys(POLICY_DEFAULTS), EXPECTED_FIELDS.slice(0, 4))
   assert.deepEqual(Object.keys(RECOVERY_DEFAULTS), EXPECTED_FIELDS.slice(4, 9))
@@ -77,7 +77,6 @@ test('CONFIG_FIELDS and the parser table follow the same 22-field canonical orde
     workerFallbackRoutes: [],
     enabled: true,
     worktreeIsolationEnabled: true,
-    readOnlyEnabled: true,
     peerReadOnlyConsultEnabled: false,
     delegateInheritContextEnabled: false,
     workerRoute: null,
@@ -100,7 +99,7 @@ test('canonical error texts use the reuse enum wording and CONFIG_FIELDS order',
   const recordMessage = `expected record with fields ${CONFIG_FIELDS.join(', ')}`
   assert.match(recordMessage,
     /^expected record with fields mainAgentCollaborationEnabled, childReusePolicy, childIdleTimeoutMinutes, deleteWorktreeAfterMerge, /)
-  assert.ok(recordMessage.includes(', enabled, worktreeIsolationEnabled, readOnlyEnabled, '))
+  assert.ok(recordMessage.includes(', enabled, worktreeIsolationEnabled, peerReadOnlyConsultEnabled, '))
   const state = { sessionId: 'S1', enabled: true, allowedTools: [], config: {}, revision: 1, storageReady: true }
   const descriptors = createSessionToolsDescriptors()
   for (const method of ['get', 'set', 'setConfig', 'clear']) {
@@ -113,6 +112,26 @@ test('canonical error texts use the reuse enum wording and CONFIG_FIELDS order',
   const complete = { ...CONFIG_DEFAULTS }
   assert.throws(() => parseSessionToolsResult({ ...state, config: { ...complete, unexpected: true } }),
     { name: 'TypeError', message: recordMessage })
+})
+
+test('retired readOnlyEnabled is ignored by patch, request and wire result parsers without loosening other unknown keys', () => {
+  assert.deepEqual(parseSessionConfigPatch({ readOnlyEnabled: false, enabled: true }), { enabled: true })
+  assert.deepEqual(parseSessionConfigPatch({ readOnlyEnabled: 'legacy-non-boolean' }), {})
+  assert.equal(Object.hasOwn(SESSION_CONFIG_PARSERS, 'readOnlyEnabled'), false)
+  assert.deepEqual(parseSessionConfigRequest({ readOnlyEnabled: true, peerReadOnlyConsultEnabled: true }),
+    { peerReadOnlyConsultEnabled: true })
+  assert.deepEqual(parseSessionConfigRequest({ readOnlyEnabled: false, allowedTools: null }), { allowedTools: null })
+  assert.throws(() => parseSessionConfigRequest({ readOnlyEnabled: false, unknownField: 1 }),
+    { name: 'TypeError', message: 'unknown config field: unknownField' })
+  const legacyResult = {
+    sessionId: 'S1', enabled: true, storageReady: true, revision: 1, allowedTools: ['delegate'],
+    config: { ...CONFIG_DEFAULTS, allowedTools: ['delegate'], readOnlyEnabled: false },
+  }
+  const parsed = parseSessionToolsResult(legacyResult)
+  assert.equal(Object.hasOwn(parsed.config, 'readOnlyEnabled'), false)
+  assert.deepEqual(parsed.config.allowedTools, ['delegate'])
+  assert.throws(() => parseSessionToolsResult({ ...legacyResult, config: { ...legacyResult.config, unknownField: 1 } }),
+    { name: 'TypeError', message: `expected record with fields ${CONFIG_FIELDS.join(', ')}` })
 })
 
 test('parseSessionConfigRequest allows only a top-level own allowedTools:null reset marker', () => {

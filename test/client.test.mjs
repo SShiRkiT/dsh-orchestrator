@@ -441,9 +441,11 @@ test('apply registers only the picker in input.right and keeps model catalog acc
   }
   assert.match(zh['allowed.teamDisabled'], /调度模式下禁止主代理调用原生 Team 任务板工具/)
   assert.match(en['allowed.teamDisabled'], /In dispatch mode, the main agent cannot call native Team task-board tools/)
+  assert.equal(zh['allowed.nativeBlocked'], undefined)
+  assert.equal(en['allowed.nativeBlocked'], undefined)
   assert.equal(regs[0].opts.locale, 'orchestrator')
   assert.deepEqual(await props.loadCatalog(), { ok: true, value: { groups: [] } })
-  assert.deepEqual(plain(mod.inject), ['slots', 'locale', 'remote', 'remote.session', 'configForms'])
+  assert.deepEqual(plain(mod.inject), ['slots', 'locale', 'remote', 'remote:session', 'configForms'])
 })
 
 test('all slots read the live models namespace and fail clearly without the official catalog', async () => {
@@ -454,7 +456,7 @@ test('all slots read the live models namespace and fail clearly without the offi
     locale: { register() {} },
     configForms: { get: (ns) => ({ ns }) },
     remote: { session: {} },
-    get: (key) => key === 'remote.models' ? models : undefined,
+    get: (key) => key === 'remote:models' ? models : undefined,
     slots: { inject: (_name, cb) => cb(), register: (opts) => slots.push(opts) },
   }
   mod.apply(ctx)
@@ -1036,7 +1038,7 @@ test('delegate history respects read-only settings and reports rejected or unper
 })
 
 test('delegate history never treats native tool catalog entries as backend fork capability', async (test) => {
-  for (const toolCatalog of [[], ['subagent', 'subagent_fork']]) {
+  for (const toolCatalog of [[], ['subagent', 'compress']]) {
     const scope = fakeScope({ initial: { toolCatalog } })
     const field = mountDelegateHistory(scope)
     test.after(field.view.unmount)
@@ -1115,8 +1117,6 @@ test('the bundled copy of the shipped whitelist matches the host constant', () =
     'write',
     'bash',
     'subagent',
-    'workflow',
-    'ralph',
     'compress',
     'decompress',
     'search_context',
@@ -1132,7 +1132,7 @@ test('the rows start with the shipped whitelist, every box checked', () => {
   const shown = plain(T.toolListOf({}))
   assert.deepEqual(shown, HOST_DEFAULT_ALLOWED_TOOLS)
   // A host tool the whitelist omits is not a row until the host catalog names it.
-  for (const name of ['read', 'edit', 'bash', 'subagent', 'workflow']) {
+  for (const name of ['read', 'edit', 'bash', 'subagent']) {
     assert.equal(shown.includes(name), false, name)
   }
   const withCatalog = plain(T.toolListOf({ toolCatalog: ['edit', 'read'] }))
@@ -1214,6 +1214,31 @@ test('an explicit whitelist replaces the default, the empty array included', () 
   // Junk entries are dropped rather than becoming a checked row nobody can see.
   assert.deepEqual([...T.allowedSetOf({ allowedTools: ['delegate', '', 7] })], ['delegate'])
   assert.equal(T.allowedSetOf({ allowedTools: 'not-a-list' }).size, HOST_DEFAULT_ALLOWED_TOOLS.length)
+})
+
+test('native subagent is unchecked by default, renders an ordinary enabled row and can be checked', async (t) => {
+  assert.equal(T.DEFAULT_BLOCKED_NATIVE_TOOLS, undefined)
+  assert.equal(T.allowedSetOf({ toolCatalog: ['subagent'] }).has('subagent'), false)
+  assert.equal(T.allowedSetOf({ allowedTools: [...HOST_DEFAULT_ALLOWED_TOOLS, 'subagent'] }).has('subagent'), true)
+  assert.deepEqual(plain(T.allowOps([...HOST_DEFAULT_ALLOWED_TOOLS, 'subagent'])), [
+    { op: 'set', path: ['allowedTools'], value: [...HOST_DEFAULT_ALLOWED_TOOLS, 'subagent'] },
+  ])
+
+  const orch = fakeScope({
+    initial: { allowedTools: ['subagent'], allowAgentTeam: false, toolCatalog: ['subagent', ...T.NATIVE_TEAM_TOOLS] },
+  })
+  const page = mountPluginPage({ orch })
+  await flushPage()
+  const panel = mountPickerChild(page.view, (node) => node.type === T.PluginAllowedToolsPanel)
+  t.after(() => { panel.unmount(); page.unmount() })
+  const rowOf = (name) => nodes(panel.tree).find((node) => node.props?.['data-tool'] === name)
+  const subagentRow = rowOf('subagent')
+  assert.ok(subagentRow, 'subagent appears in the catalog rows')
+  const input = nodes(subagentRow).find((node) => node.type === 'input')
+  const label = nodes(subagentRow).find((node) => node.type === 'span')
+  assert.equal(input.props.checked, true)
+  assert.equal(input.props.disabled, false, 'subagent is not greyed out by the Team switch or a special block')
+  assert.equal(label.props.title, 'subagent', 'subagent carries no special blocked hint')
 })
 
 test('checking exactly the ten shipped tools stores nothing, so the default applies again', () => {
@@ -1536,7 +1561,7 @@ test('a rejected write is reported without dropping the stored state', async () 
 const settleSessionPanel = () => new Promise((resolve) => setImmediate(resolve))
 const sessionDefaults = (allowedTools = []) => ({
   enabled: true, worktreeIsolationEnabled: true, deleteWorktreeAfterMerge: false, delegateInheritContextEnabled: false,
-  readOnlyEnabled: true, peerReadOnlyConsultEnabled: false,
+  peerReadOnlyConsultEnabled: false,
   mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
   workerRoute: null, workerAgentPreset: '', scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
   autoRetryEnabled: true, autoRetryMaxAttempts: 2,
@@ -1606,7 +1631,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
             const sample = {
               sessionId: 'S1', allowedTools: ['a', 'a', 'b'], expectedRevision: 1,
               config: workspace ? { enabled: true, entries: [workspaceEntry] }
-                : { allowedTools: ['a', 'b'], readOnlyEnabled: true },
+                : { allowedTools: ['a', 'b'], peerReadOnlyConsultEnabled: false },
             }[param.name]
             assert.deepEqual(plain(parse(fromWire(sample))), plain(param.codec.create().parse(sample)))
             assert.throws(() => parse(undefined), { name: 'TypeError' })
@@ -1817,11 +1842,12 @@ test('global scenario snapshots normalize valid entries, skip malformed rows and
 })
 
 
-test('global read-only snapshots default on and preserve an explicit off', () => {
-  assert.equal(T.createGlobalSnapshot(undefined).readOnlyEnabled, true)
-  assert.equal(T.createGlobalSnapshot({}).readOnlyEnabled, true)
-  assert.equal(T.createGlobalSnapshot({ readOnlyEnabled: true }).readOnlyEnabled, true)
-  assert.equal(T.createGlobalSnapshot({ readOnlyEnabled: false }).readOnlyEnabled, false)
+test('createGlobalSnapshot omits readOnlyEnabled and ignores legacy plugin values', () => {
+  for (const plugin of [undefined, {}, { readOnlyEnabled: true }, { readOnlyEnabled: false }]) {
+    const snapshot = T.createGlobalSnapshot(plugin)
+    assert.equal(Object.hasOwn(snapshot, 'readOnlyEnabled'), false)
+    assert.equal(snapshot.peerReadOnlyConsultEnabled, false)
+  }
 })
 
 test('global recovery snapshots read defaults, sanitize routes, and isolate every copy', () => {
@@ -2083,7 +2109,7 @@ function strictSessionCordis(service, { fiberDisposal = Promise.resolve(), scope
       register: (spec, component) => { entries.push({ spec, component }) },
     },
     get(name) {
-      assert.ok(name === 'modelDirectories' || name === 'remote.models', name)
+      assert.ok(name === 'modelDirectories' || name === 'remote:models', name)
     },
     remote: {
       models: { catalog: async () => ({ ok: true, value: { groups: [] } }) },
@@ -2102,7 +2128,7 @@ function strictSessionCordis(service, { fiberDisposal = Promise.resolve(), scope
       },
     },
     inject(names, callback) {
-      assert.deepEqual(plain(names), ['remote.orchestratorSession'])
+      assert.deepEqual(plain(names), ['remote:orchestratorSession'])
       assert.equal(registered, true)
       events.push('inject')
       bind = () => callback({
@@ -2387,7 +2413,7 @@ test('a context without inject can look up the session Remote with get', async (
     },
   })
   assert.equal((await remote.call('get', 'S1')).sessionId, 'S1')
-  assert.deepEqual(calls, ['remote.orchestratorSession'])
+  assert.deepEqual(calls, ['remote:orchestratorSession'])
   await remote.dispose()
 })
 
@@ -2461,7 +2487,7 @@ test('session snapshots cover all fields and clear requires explicit confirmatio
   await nodes(count.tree).find((node) => node.type === T.EnableSwitch).props.onChange(true)
   for (const [key, value] of [
     ['worktreeIsolationEnabled', false], [HISTORY_FIELD, false],
-    ['readOnlyEnabled', false], ['peerReadOnlyConsultEnabled', true],
+    ['peerReadOnlyConsultEnabled', true],
     ['mainAgentCollaborationEnabled', true],
   ]) {
     if (['worktreeIsolationEnabled', 'mainAgentCollaborationEnabled'].includes(key)) panel.more().props.onClick()
@@ -2788,7 +2814,7 @@ test('the main body portal keeps dispatch fields left and orders the right colum
   const fields = nodes(behavior.tree).filter(node => [T.ReuseSettings, T.SuperviseIntervalField, T.SuperviseCountField].includes(node.type))
   assert.deepEqual(fields.map(node => node.type), [T.ReuseSettings, T.SuperviseIntervalField, T.SuperviseCountField])
   assert.deepEqual(nodes(behavior.tree).flatMap((node) => node.props?.field ?? []),
-    ['delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled'])
+    ['delegateInheritContextEnabled', 'peerReadOnlyConsultEnabled'])
   for (const component of [T.SuperviseIntervalField, T.SuperviseCountField]) {
     const field = mountPickerChild(behavior, (node) => node.type === component)
     t.after(field.unmount)
@@ -4650,7 +4676,7 @@ function mountPickerFromCordis({ directory, loadCatalog }) {
       register: (options, component) => { entries.push({ options, component }) },
     },
     get(name) {
-      assert.ok(name === 'modelDirectories' || name === 'remote.models', name)
+      assert.ok(name === 'modelDirectories' || name === 'remote:models', name)
       return name === 'modelDirectories' ? directory : undefined
     },
     get modelDirectories() {
@@ -5355,7 +5381,7 @@ test('the slot answers the summary view with a localized one-liner and otherwise
   assert.deepEqual(zhKeys, Object.keys(T.en).filter((key) => key.startsWith('pluginPage.')).sort())
 })
 
-test('the plugin page lays out six cards with the four advanced switches inline and no session control', () => {
+test('the plugin page lays out six cards with the five advanced switches inline and no session control', () => {
   const page = mountPluginPage()
   const root = page.root()
   assert.equal(root.props['data-scope'], 'global')
@@ -5368,7 +5394,7 @@ test('the plugin page lays out six cards with the four advanced switches inline 
     .map((node) => node.props['data-setting']), [
     'enabled',
     'mainAgentCollaborationEnabled',
-    'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge', 'delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
+    'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge', 'delegateInheritContextEnabled', 'peerReadOnlyConsultEnabled',
   ])
   // The four backend-owned fields never get a control of their own anywhere on this surface.
   for (const hidden of HIDDEN_GLOBAL_FIELDS) {
@@ -5439,10 +5465,10 @@ test('the plugin page degrades visibly when the catalog or the preset roster fai
   page.unmount()
 })
 
-test('the fifteen global fields stage and save through one global batch', async () => {
+test('global fields stage and save through one global batch', async () => {
   const worker = fakeScope()
   const official = fakeScope()
-  const orch = fakeScope({ initial: { enabled: false, worktreeIsolationEnabled: false, readOnlyEnabled: false } })
+  const orch = fakeScope({ initial: { enabled: false, worktreeIsolationEnabled: false } })
   const page = mountPluginPage({ worker, official, orch })
   await flushPage()
 
@@ -5517,7 +5543,6 @@ test('the fifteen global fields stage and save through one global batch', async 
     { op: 'set', path: ['enabled'], value: true },
     { op: 'set', path: ['worktreeIsolationEnabled'], value: true },
     { op: 'set', path: ['deleteWorktreeAfterMerge'], value: true },
-    { op: 'set', path: ['readOnlyEnabled'], value: true },
     { op: 'set', path: ['peerReadOnlyConsultEnabled'], value: true },
     { op: 'set', path: ['mainAgentCollaborationEnabled'], value: true },
     { op: 'set', path: ['delegateInheritContextEnabled'], value: true },
@@ -5530,7 +5555,7 @@ test('the fifteen global fields stage and save through one global batch', async 
   assert.deepEqual(ops.filter((op) => op.path[0] === 'allowedTools'), [
     { op: 'set', path: ['allowedTools'], value: ['delegate'] },
   ])
-  assert.equal(ops.length, 13)
+  assert.equal(ops.length, 12)
   assert.equal(ops.some((op) => op.path[0] === 'superviseMaxNoticesPerChild'), false)
   assert.deepEqual(plain(official.calls), [{
     ops: [{ op: 'set', path: ['defaultModel'], value: { provider: 'provider', model: 'rpc' } }], expected: 1,
@@ -5570,7 +5595,7 @@ test('the plugin page reads the same global state the conversation panel reads',
   const worker = fakeScope({ initial: { workerReasoningEffort: 'high' } })
   const orch = fakeScope({
     initial: {
-      enabled: true, readOnlyEnabled: true, worktreeIsolationEnabled: false, allowedTools: ['delegate'],
+      enabled: true, worktreeIsolationEnabled: false, allowedTools: ['delegate'],
     },
   })
   const page = mountPluginPage({ worker, official, orch })
@@ -5578,7 +5603,7 @@ test('the plugin page reads the same global state the conversation panel reads',
   const route = plain(page.row().props.route)
   assert.deepEqual(route, { provider: 'provider', model: 'rpc', effort: 'high' })
   assert.equal(page.switchFor('enabled').props.checked, true)
-  assert.equal(page.switchFor('readOnlyEnabled').props.checked, true)
+  assert.equal(page.all().some((node) => node.props?.['data-setting'] === 'readOnlyEnabled'), false)
   assert.equal(page.switchFor('worktreeIsolationEnabled').props.checked, false)
   assert.equal(page.switchFor('delegateInheritContextEnabled').props.checked, false)
 
@@ -7041,14 +7066,14 @@ test('the global default route follows the parent model unless a complete offici
 })
 
 test('2B regression: a plugin page multi-field edit stays staged and one save sends all ops in one mutate', async (test) => {
-  const orch = fakeScope({ initial: { enabled: true, readOnlyEnabled: false } })
+  const orch = fakeScope({ initial: { enabled: true, deleteWorktreeAfterMerge: false } })
   const page = mountPluginPage({ orch })
   test.after(page.unmount)
   await flushPage()
   const save = () => page.all().find((node) => node.props?.['data-action'] === 'plugin-page-save')
   assert.equal(save().props.disabled, true)
   await page.switchFor('enabled').props.onChange(false)
-  await page.switchFor('readOnlyEnabled').props.onChange(true)
+  await page.switchFor('deleteWorktreeAfterMerge').props.onChange(true)
   assert.equal(orch.calls.length, 0, 'page edits stay in the draft')
   assert.equal(page.switchFor('enabled').props.checked, false)
   assert.equal(save().props.disabled, false)
@@ -7058,11 +7083,11 @@ test('2B regression: a plugin page multi-field edit stays staged and one save se
   assert.equal(orch.calls.length, 1)
   assert.deepEqual(plain(orch.calls[0].ops), [
     { op: 'set', path: ['enabled'], value: false },
-    { op: 'set', path: ['readOnlyEnabled'], value: true },
+    { op: 'set', path: ['deleteWorktreeAfterMerge'], value: true },
   ])
   assert.equal(orch.calls[0].expected, 1)
   assert.equal(orch.getSnapshot().value.enabled, false)
-  assert.equal(orch.getSnapshot().value.readOnlyEnabled, true)
+  assert.equal(orch.getSnapshot().value.deleteWorktreeAfterMerge, true)
   assert.equal(save().props.disabled, true)
 })
 
@@ -7257,15 +7282,15 @@ test('2B regression: an invalid numeric draft shows role=alert and blocks the wh
 })
 
 test('2B regression: an external snapshot updates a clean draft and conflicts with a dirty one', async (test) => {
-  const orch = fakeScope({ initial: { enabled: true, worktreeIsolationEnabled: false, readOnlyEnabled: false } })
+  const orch = fakeScope({ initial: { enabled: true, worktreeIsolationEnabled: false } })
   const page = mountPluginPage({ orch })
   test.after(page.unmount)
   await flushPage()
   assert.equal(page.switchFor('enabled').props.checked, true)
-  orch.externalSet({ enabled: false, readOnlyEnabled: true })
+  orch.externalSet({ enabled: false, deleteWorktreeAfterMerge: true })
   await flushPage()
   assert.equal(page.switchFor('enabled').props.checked, false, 'a clean draft adopts the external snapshot')
-  assert.equal(page.switchFor('readOnlyEnabled').props.checked, true)
+  assert.equal(page.switchFor('deleteWorktreeAfterMerge').props.checked, true)
   assert.equal(orch.calls.length, 0)
   await page.switchFor('enabled').props.onChange(true)
   assert.equal(page.switchFor('enabled').props.checked, true)

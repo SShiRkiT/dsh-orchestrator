@@ -1,3 +1,5 @@
 - insert:
     - id: orchestrator
       name: "@sshirkit/dsh-orchestrator"
+    - id: orchestrator-digest
+      name: "@sshirkit/dsh-orchestrator/digest"

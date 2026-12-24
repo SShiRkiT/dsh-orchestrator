@@ -126,18 +126,15 @@ test('each scoped brief follows the worktree tool, read-only option and Team gui
   const { root, config, description } = declarations(t, { agentTeams: { isEnabled: () => true } })
   for (const worktree of [false, true]) {
     config.allowedTools = worktree ? [...toolsWithTeam, 'worktree_manage'] : [...toolsWithTeam]
-    for (const readOnly of [false, true]) {
-      config.readOnlyEnabled = readOnly
-      const single = description('delegate', root)
-      const batch = description('orchestrate', root)
-      assert.equal(single.includes('须用 worktree_manage 评审'), worktree)
-      assert.doesNotMatch(batch, /worktree_manage|readOnlyEnabled|主代理/)
-      assert.equal(single.includes('readOnlyEnabled'), !readOnly)
-      assert.equal(single.includes('显式传 readOnly: true'), readOnly)
-      assert.match(single, /本轮工具表限定主代理可调用范围，监管限制优先/)
-      assert.match(single, GUIDE)
-      assert.doesNotMatch(batch, GUIDE)
-    }
+    const single = description('delegate', root)
+    const batch = description('orchestrate', root)
+    assert.equal(single.includes('须用 worktree_manage 评审'), worktree)
+    assert.doesNotMatch(batch, /worktree_manage|readOnlyEnabled|主代理/)
+    assert.equal(single.includes('readOnlyEnabled'), false)
+    assert.equal(single.includes('显式传 readOnly: true'), true)
+    assert.match(single, /本轮工具表限定主代理可调用范围，监管限制优先/)
+    assert.match(single, GUIDE)
+    assert.doesNotMatch(batch, GUIDE)
   }
 })
 
@@ -187,7 +184,7 @@ test('a session override suppresses guidance only for that root and can guide th
 function dispatchers() {
   const launches = []
   const dependencies = {
-    config: { readOnlyEnabled: true },
+    config: {},
     defineTool: (spec) => spec,
     subagents: {
       resolveMaxDepth: () => 2,

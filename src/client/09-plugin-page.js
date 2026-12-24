@@ -447,12 +447,13 @@ function PluginSettingsSlot(props) {
 }
 
 /** Service names, not package names: these are the `ctx.*` members used below. */
-const inject = ['slots', 'locale', 'remote', 'remote.session', 'configForms']
+const inject = ['slots', 'locale', 'remote', 'remote:session', 'configForms']
 
 function apply(ctx) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'orchestrator: dictionaries')
   const sessionRemote = mountSessionRemote(ctx)
   ctx.effect(() => sessionRemote.dispose, 'orchestrator: session tools Remote')
+  const digest = mountDigestSidebar(ctx)
   const scopes = { worker: ctx.configForms.get(WORKER.ns), orch: ctx.configForms.get(NS) }
   try { scopes.official = ctx.configForms.get('subagent-model-selection-settings') } catch { /* Optional form. */ }
   const settingsEvent = 'settings/document-updated'
@@ -463,7 +464,7 @@ function apply(ctx) {
   const loadCatalog = async () => {
     let models
     try {
-      models = ctx.get?.('remote.models') ?? ctx.remote.models
+      models = ctx.get?.('remote:models') ?? ctx.remote.models
     } catch {
       // Older Cordis contexts can reject a lookup of an undeclared namespace.
     }
@@ -473,7 +474,7 @@ function apply(ctx) {
   const loadAgentPresets = () => {
     try {
       const remotePresets = typeof ctx.get === 'function'
-        ? (ctx.get('remote.agentPresets') ?? ctx.remote?.agentPresets)
+        ? (ctx.get('remote:agentPresets') ?? ctx.remote?.agentPresets)
         : ctx.remote?.agentPresets
       if (typeof remotePresets?.list !== 'function') {
         return Promise.resolve({ ok: true, value: { presets: [] } })
@@ -497,6 +498,7 @@ function apply(ctx) {
           loadAgentPresets,
           sessionId,
           sessionRemote,
+          digest,
           // Cordis property access can throw for undeclared services.
           modelDirectories: typeof ctx.get === 'function' ? ctx.get('modelDirectories') : ctx.modelDirectories,
         }),
@@ -538,6 +540,9 @@ exports.inject = inject
 // Pure helpers, exposed so they can be tested without a browser.
 exports.__test = {
   docOf, winOf,
+  get DIGEST_REMOTE_DESCRIPTORS() { return DIGEST_REMOTE_DESCRIPTORS },
+  mergeDigestItems, filterDigestItems, watchDigest, mountDigestRemote, mountDigestSidebar,
+  DigestGuide, DigestSidebarBody,
   // Detail description modes: module state, the formatter and the bubble.
   DETAIL_MODES,
   DETAIL_MODE_STORAGE_KEY,
@@ -558,7 +563,6 @@ exports.__test = {
   INTERVAL,
   DEFAULT_ALLOWED_TOOLS,
   NATIVE_TEAM_TOOLS,
-  DEFAULT_BLOCKED_NATIVE_TOOLS,
   ALLOW_KEY,
   ALLOW_AGENT_TEAM_KEY,
   CATALOG_KEY,

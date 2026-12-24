@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [简体中文](configuration.zh.md) · [Guide](guide.md) · [Tool arguments](tools.md)
 
-These are global plugin settings. **Only for this session** overrides panel settings locally without changing global defaults. Choose the main agent’s model in DSH.
+These are the **25 global plugin settings**. **Only for this session** overrides the **21 session panel settings** locally without changing global defaults. Choose the main agent’s model in DSH. The right-sidebar component **Prompts & Deliveries** (`orchestrator-digest`) is enabled or disabled independently on the DSH Plugins page.
 
 ## Main agent tools
 
@@ -21,7 +21,7 @@ The default list contains these ten tools, plus registered `team_task_*` tools w
 | Worktree navigation | `enter_worktree`, `exit_worktree` |
 | Communication and planning | `send_message`, `interrupt_agent`, `todo_write`, `ask_user_question` |
 
-The tool list updates on the next model request. Permissions are checked again at execution. `wait_agent` is not on the default list. With collaboration off, successful handoffs remind the main agent to wait for a notification. The reminder does not force the turn to end or guarantee compliance.
+The tool list updates on the next model request. Permissions are checked again at execution. Native `subagent` is omitted from the default allowlist rather than hard-blocked by a default blocklist, keeping compatibility with other plugins that use `subagent`. With collaboration off, successful handoffs remind the main agent to wait for a notification.
 
 ## Subagents and directories
 
@@ -31,13 +31,12 @@ The tool list updates on the next model request. Permissions are checked again a
 | `childIdleTimeoutMinutes` | `5` | Archive after 0–525600 idle minutes. `0` stops new automatic archiving. |
 | `worktreeIsolationEnabled` | `true` | Use separate worktrees for Git writes in automatic mode. |
 | `deleteWorktreeAfterMerge` | `false` | Keep the directory and branch after merging. An explicit `deleteAfterMerge` takes priority. |
-| `readOnlyEnabled` | `true` | Expose `readOnly` on dispatch tools by default; setting it to `false` (globally or per session) hides and rejects the parameter. It provides a plugin governance declaration only, not physical read-only protection or an OS ACL. |
 | `delegateInheritContextEnabled` | `false` | Copy completed main-session turns into newly delegated tasks. |
 | `peerReadOnlyConsultEnabled` | `false` | Allow sibling subagents to share an index of file locations and consult one another. |
 
-`strict` prioritizes idle subagents with compatible routes, presets and working environments. `independent` prevents manual reactivation after settlement but still lets you send updates to running tasks. Changing policy or extending the timeout does not restore archived subagents.
+`strict` prioritizes idle subagents with compatible routes, presets and working environments. `independent` prevents manual reactivation after settlement while letting you send updates to running tasks. Changing policy or extending the timeout does not restore archived subagents.
 
-The read-only parameter is on by default: `readOnly: true` must be passed explicitly, may omit `writeScope` or pass an empty array, takes no write lease and creates no worktree, but cannot be combined with a nonempty `writeScope` or forced `worktree`. Explicitly setting `readOnlyEnabled` to `false` globally or per session keeps the old hide-and-reject behavior. The main agent is then told to ask you to enable **Enable the read-only parameter**, not to use `shared` or a fake write scope as a substitute. This declaration is only a plugin governance convention, not a physical read-only mount, file attribute or OS ACL. Violating writes can still happen and must be reported by the rules, guards and checks.
+The `readOnly` parameter is always available on dispatch tools in v2.1.0 (the retired `readOnlyEnabled` key in legacy stored configs is silently ignored). Pass `readOnly: true` explicitly with an omitted or empty `writeScope`; it takes no write lease and creates no worktree. This declaration operates at the plugin governance layer rather than as a physical read-only mount, file attribute or OS ACL.
 
 History inheritance sends completed turns to the subagent’s model provider and may increase input costs. An independent Agent Preset skips inheritance. If the host lacks `fork`, turn inheritance off and retry. This setting does not affect `send_message` or `orchestrate`.
 
@@ -75,4 +74,4 @@ Omit `fallbackRoutes` on a scenario to inherit the default list. Use `[]` for no
 | `superviseNotifyOnNoProgress` | `false` | Send a notice even without new activity. |
 | `restoreTodoOnSupervision` | `true` | Restore the task list from a valid snapshot without adding to model history. |
 
-The choice of minimal descriptions, tooltips or expanded help is a browser preference, not part of the session configuration.
+Checks use deterministic zero-token scanning (150-character excerpt and last 7 tool calls). When the main agent is busy, notices piggyback via host `agent.inject` (`next-step` single-slot overwrite) with zero extra turns. The `stalled` floor is decoupled from short intervals at `180s` (explicit `stalledAfterMs` takes priority), and outputs of 120+ characters receive a `75s` delivery-tail grace window. Display mode (minimal, tooltips or expanded help) is a local browser preference.

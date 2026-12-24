@@ -188,7 +188,6 @@ const NATIVE_TEAM_TOOLS = [
   'team_task_get',
   'team_task_update',
 ]
-const DEFAULT_BLOCKED_NATIVE_TOOLS = ['subagent_fork', 'workflow']
 /** The whitelist key the panel reads and writes, and the Team compatibility switch it reads. */
 const ALLOW_KEY = 'allowedTools'
 const ALLOW_AGENT_TEAM_KEY = 'allowAgentTeam'

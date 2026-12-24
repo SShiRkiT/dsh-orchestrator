@@ -203,7 +203,7 @@ test('preloaded third-party tools and hidden web names use exact registration co
   current.dispose()
 })
 
-// Official tool packages in DSH 0.3.0: exact registered names to package mapping.
+// Official tool packages in DSH 0.4.0: exact registered names to package mapping.
 const OFFICIAL_TOOL_PACKAGES = {
   'dsh-tool-cordis': ['cordis_inspect'],
   'dsh-tool-document': ['document_render', 'document_convert', 'document_recalculate'],
@@ -211,12 +211,10 @@ const OFFICIAL_TOOL_PACKAGES = {
   'dsh-tool-session-control': ['session_send_message'],
   'dsh-tool-schedule': ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'],
   'dsh-tool-goal': ['get_goal', 'create_goal', 'update_goal'],
-  'dsh-tool-ralph': ['ralph'],
   'dsh-tool-exec-host': ['list_host', 'change_host'],
-  'dsh-tool-workflow': ['workflow'],
 }
 
-test('preloaded official DSH 0.3.0 tool packages backfill all 9 packages and 21 names into the snapshot', () => {
+test('preloaded official DSH 0.4.0 tool packages backfill all 7 packages and 19 names into the snapshot', () => {
   const { ctx, service, publisher, events } = host()
   publisher.dispose()
   const expected = {}
@@ -228,15 +226,15 @@ test('preloaded official DSH 0.3.0 tool packages backfill all 9 packages and 21 
       names.push(name)
     }
   }
-  assert.equal(Object.keys(OFFICIAL_TOOL_PACKAGES).length, 9)
-  assert.equal(names.length, 21)
+  assert.equal(Object.keys(OFFICIAL_TOOL_PACKAGES).length, 7)
+  assert.equal(names.length, 19)
   const current = createCatalogPublisher({ ctx })
   assert.deepEqual(current.publish(), { changed: true, names: current.snapshot().catalog })
   const snapshot = current.snapshot()
-  assert.equal(snapshot.catalog.length, 23, '21 official names plus the preloaded hidden and unknown markers')
+  assert.equal(snapshot.catalog.length, 21, '19 official names plus the preloaded hidden and unknown markers')
   assert.deepEqual(snapshot.catalog, [...names, 'hidden', 'unknown'].sort())
   const providers = providersOf(current)
-  assert.equal(Object.keys(providers).length, 21)
+  assert.equal(Object.keys(providers).length, 19)
   assert.deepEqual(providers, expected)
   assert.equal(snapshot.revision, 1)
   assert.deepEqual(events, [['settings/document-updated', 'orchestrator', 1]])

@@ -43,7 +43,7 @@ test('policy snapshots validate bounds and upgrade legacy remote results', async
 test('collaboration inherits only default tools and registered aliases, preserving explicit lists', async (t) => {
   const rows = new Map()
   const facility = { open: () => ({ table: () => ({ entries: () => rows.entries(), put: (k, v) => rows.set(k, v) }), close() {} }) }
-  const options = { defaultAllowed: DEFAULT_ALLOWED_TOOLS, catalog: ['ops_edit_file', 'unknown', 'workflow', 'compress'] }
+  const options = { defaultAllowed: DEFAULT_ALLOWED_TOOLS, catalog: ['ops_edit_file', 'unknown', 'subagent', 'compress'] }
   const tools = createSessionTools({ facility, globalAllowedFor: (id) => tools.resolveAllowedTools(id, options) })
   t.after(() => tools.close())
   const root = await tools.get('a')

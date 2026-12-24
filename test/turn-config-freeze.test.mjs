@@ -101,7 +101,6 @@ const HOST_TOOLS = [
   'ops_bash',
   'ops_read_files',
   'pwsh',
-  'ralph',
   'read',
   'read_image',
   'run_code',
@@ -111,7 +110,6 @@ const HOST_TOOLS = [
   'update_goal',
   'web_fetch',
   'web_search',
-  'workflow',
   ...mod.DEFAULT_ALLOWED_TOOLS,
 ]
 
@@ -312,7 +310,7 @@ function start(options, setup) {
 
 test('turn config freeze unit: snapshot copying, live fallback, end/forget/clear/size', () => {
   let liveConfig = {
-    enabled: true, readOnlyEnabled: true, mainAgentCollaborationEnabled: true,
+    enabled: true, worktreeIsolationEnabled: true, mainAgentCollaborationEnabled: true,
     childReusePolicy: 'adaptive', delegateInheritContextEnabled: true,
     scenarioRoutingEnabled: true, scenarioRoutingEntries: [{ scenario: '原场景', provider: 'p', model: 'm', enabled: true, tags: ['a'] }],
     workerFallbackRoutes: [{ provider: 'fb', model: 'fm' }],
@@ -334,8 +332,7 @@ test('turn config freeze unit: snapshot copying, live fallback, end/forget/clear
   assert.equal(freeze.effectiveFor(subject), liveConfig)
   assert.equal(freeze.allowedFor(subject), liveAllowed)
   assert.equal(freeze.enabledFor(subject), true)
-  assert.equal(freeze.readOnlyFor(subject), true)
-  assert.deepEqual(freeze.admissionFor(subject), { enabled: true, readOnlyEnabled: true })
+  assert.deepEqual(freeze.admissionFor(subject), { enabled: true })
   liveConfig = { ...liveConfig, childReusePolicy: 'strict' }
   assert.equal(freeze.effectiveFor(subject).childReusePolicy, 'strict')
   liveSwitch = false
@@ -348,7 +345,7 @@ test('turn config freeze unit: snapshot copying, live fallback, end/forget/clear
   assert.equal(freeze.size, 0)
 
   liveConfig = {
-    enabled: true, readOnlyEnabled: true, mainAgentCollaborationEnabled: true,
+    enabled: true, worktreeIsolationEnabled: true, mainAgentCollaborationEnabled: true,
     childReusePolicy: 'adaptive', delegateInheritContextEnabled: true,
     scenarioRoutingEnabled: true,
     scenarioRoutingEntries: [{ scenario: '原场景', provider: 'p', model: 'm', enabled: true, tags: ['a'] }],
@@ -371,7 +368,7 @@ test('turn config freeze unit: snapshot copying, live fallback, end/forget/clear
   // Mutating the live config through the whole object, nested arrays and the allowed list
   // cannot leak into the frozen slice or its copies.
   liveConfig.enabled = false
-  liveConfig.readOnlyEnabled = false
+  liveConfig.worktreeIsolationEnabled = false
   liveConfig.childReusePolicy = 'independent'
   liveConfig.scenarioRoutingEntries[0].model = 'mutated'
   liveConfig.scenarioRoutingEntries[0].tags.push('b')
@@ -379,7 +376,7 @@ test('turn config freeze unit: snapshot copying, live fallback, end/forget/clear
   liveAllowed.push('edit')
   liveSwitch = false
   assert.equal(snap.enabled, true)
-  assert.equal(snap.readOnlyEnabled, true)
+  assert.equal(snap.worktreeIsolationEnabled, true)
   assert.equal(snap.childReusePolicy, 'adaptive')
   assert.equal(snap.scenarioRoutingEntries.length, 1)
   assert.equal(snap.scenarioRoutingEntries[0].model, 'm')
@@ -387,15 +384,14 @@ test('turn config freeze unit: snapshot copying, live fallback, end/forget/clear
   assert.equal(freeze.effectiveFor(subject), snap)
   assert.deepEqual(freeze.allowedFor(subject), ['delegate', 'read'])
   assert.equal(freeze.enabledFor(subject), true)
-  assert.equal(freeze.readOnlyFor(subject), true)
   assert.equal(freeze.switchEnabledFor(subject), true)
-  assert.deepEqual(freeze.admissionFor(subject), { enabled: true, readOnlyEnabled: true })
+  assert.deepEqual(freeze.admissionFor(subject), { enabled: true })
 
   assert.equal(freeze.end(subject.id), true)
   assert.equal(freeze.size, 0)
   assert.equal(freeze.end(subject.id), false)
   assert.equal(freeze.enabledFor(subject), false, 'after end fallback reads live switch')
-  assert.equal(freeze.readOnlyFor(subject), false)
+  assert.equal(freeze.readOnlyFor, undefined)
   assert.deepEqual(freeze.allowedFor(subject), ['delegate', 'read', 'edit'])
   assert.equal(freeze.effectiveFor(subject).childReusePolicy, 'independent')
 
@@ -448,7 +444,6 @@ test('turn config freeze end-to-end: prompt, tool surface, descriptions, gate an
   const { h, sections, contexts } = host
   t.after(() => disposeHarness(h))
   Object.assign(h.state, {
-    readOnlyEnabled: true,
     mainAgentCollaborationEnabled: false,
     childReusePolicy: 'adaptive',
     delegateInheritContextEnabled: true,
@@ -511,14 +506,14 @@ test('turn config freeze end-to-end: prompt, tool surface, descriptions, gate an
   assert.ok(orchestrateError, 'orchestrate still reached its own validation after frozen admission')
   assert.doesNotMatch(String(orchestrateError?.message ?? orchestrateError), /disabled while dispatch mode is off/, 'orchestrate does not see the live disabled switch')
 
-  // A readOnly argument is still admitted by the frozen readOnlyEnabled=true snapshot.
+  // A readOnly argument is still admitted by the frozen snapshot even when legacy readOnlyEnabled flips.
   // The live value has flipped to false, so this only passes through the admission layer.
   let readOnlyOutcome = 'not-run'
   try {
     await delegateTool.execute({ description: 'read only', prompt: 'inspect', readOnly: true, isolation: 'shared' }, exec)
     readOnlyOutcome = 'passed'
   } catch (error) { readOnlyOutcome = String(error?.message ?? error) }
-  assert.equal(readOnlyOutcome, 'passed', 'frozen readOnlyEnabled=true still permits readOnly')
+  assert.equal(readOnlyOutcome, 'passed', 'readOnly stays admitted across legacy readOnlyEnabled flips')
 
   // Live evaluation after turn/end now reads the changed values; the snapshot is gone.
   event('turn/end', { turn: 1, data: { turn: 1, reason: { kind: 'completed' } } })
@@ -528,7 +523,7 @@ test('turn config freeze end-to-end: prompt, tool surface, descriptions, gate an
   assert.doesNotMatch(JSON.stringify(snap()), /初始场景/)
   assert.match(JSON.stringify(snap()), /主代理协同执行/)
   assert.match(JSON.stringify(snap()), /独立模式/)
-  assert.match(JSON.stringify(snap()), /只读任务须提示用户开启/)
+  assert.match(JSON.stringify(snap()), /只读任务须显式传 readOnly: true/)
   assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'delegate'), false, 'live allowed list now only todo_write')
   h.state.allowed = [...mod.DEFAULT_ALLOWED_TOOLS, 'read', 'glob']
   const delegateAfter = h.ctx.tools.getAll(agent).find((tool) => tool.name === 'delegate')
@@ -759,7 +754,7 @@ test('unregisterRootAgent and plugin disposal clear the turn freeze snapshots', 
   }
 })
 
-test('readOnly admission is frozen in the denied direction too', async (t) => {
+test('readOnly admission is never gated by legacy readOnlyEnabled across turn boundaries', async (t) => {
   const specs = []
   const host = startPromptHost({
     allowed: [...mod.DEFAULT_ALLOWED_TOOLS, 'read'],
@@ -779,12 +774,13 @@ test('readOnly admission is frozen in the denied direction too', async (t) => {
   h.state.readOnlyEnabled = true
   const exec = { agent, signal: new AbortController().signal }
   const delegate = h.tools.find((tool) => tool.name === 'delegate')
-  await assert.rejects(
-    async () => delegate.execute({ description: 'read only denial', prompt: 'inspect', readOnly: true, isolation: 'shared' }, exec),
-    /readOnly 参数当前未启用/,
-    'a turn that started with readOnlyEnabled=false still rejects readOnly after the live value flips true')
-  assert.match(JSON.stringify(promptSnapshotOf(sections, contexts, agent)), /只读任务须提示用户开启/)
+  const firstResult = await delegate.execute({ description: 'read only', prompt: 'inspect', readOnly: true, isolation: 'shared' }, exec)
+  assert.equal(firstResult.subagentId, 'readonly-freeze-1')
+  const promptJson = JSON.stringify(promptSnapshotOf(sections, contexts, agent))
+  assert.doesNotMatch(promptJson, /readOnlyEnabled/)
+  assert.match(promptJson, /只读任务须显式传 readOnly: true/)
   event('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  h.state.readOnlyEnabled = false
   const result = await delegate.execute({ description: 'read only live', prompt: 'inspect', readOnly: true, isolation: 'shared' }, exec)
-  assert.equal(result.subagentId, 'readonly-freeze-1')
+  assert.equal(result.subagentId, 'readonly-freeze-2')
 })

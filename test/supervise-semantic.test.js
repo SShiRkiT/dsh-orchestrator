@@ -198,7 +198,7 @@ test('supervisor forwards semantic rows to the existing delivery pipeline withou
   ])
   const deliveries = []
   const supervisor = createSupervisor({
-    config: { intervalSeconds: 10, notifyOnNoProgress: true },
+    config: { intervalSeconds: 10, notifyOnNoProgress: true, stalledAfterMs: 10_000 },
     readEvents: (id) => logs.get(id),
     deliver: (...args) => { deliveries.push(args); return 'queued' },
   })

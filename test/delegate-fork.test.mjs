@@ -44,7 +44,7 @@ function fixture(options = {}) {
   }
   if (options.noGetProvider) delete subagents.getProvider
   if (options.getProvider) subagents.getProvider = options.getProvider
-  const config = { workerReasoningEffort: 'high', readOnlyEnabled: true, ...options.config }
+  const config = { workerReasoningEffort: 'high', ...options.config }
   const persistence = {
     async beforeLaunch(write) {
       events.push('persist-launch')

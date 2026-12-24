@@ -2,7 +2,7 @@
 
 [首页](../README.zh.md) · [English](configuration.md) · [使用指南](guide.zh.md) · [工具参数](tools.zh.md)
 
-以下是插件的全局配置键。调度面板中的「仅当前会话」会覆盖本会话的面板设置，不会修改全局默认。主代理模型仍在 DSH 中选择。
+以下是插件全部 **25 项全局配置键**。调度面板中的「仅当前会话」会覆盖本会话的 **21 项面板设置**，不会修改全局默认。主代理模型仍在 DSH 中选择。独立右侧栏组件「调度原话与交付」（`orchestrator-digest`）可在 DSH 插件页单独启用或停用。
 
 ## 主代理工具
 
@@ -21,7 +21,7 @@
 | 工作树切换 | `enter_worktree`、`exit_worktree` |
 | 沟通与规划 | `send_message`、`interrupt_agent`、`todo_write`、`ask_user_question` |
 
-主代理的工具列表在下次模型请求时更新，调用时会重新检查权限。默认不放行 `wait_agent`。协同关闭时，成功交接的回执会提示主代理等待通知，不强制结束回合，也不能保证模型始终遵循提示。
+主代理的工具列表在下次模型请求时更新，调用时会重新检查权限。原生 `subagent` 仅保持不在默认白名单中，默认不再设置硬屏蔽门禁，以便与其他使用 `subagent` 的插件兼容。协同关闭时，成功交接的回执会提示主代理等待通知。
 
 ## 子代理和目录
 
@@ -31,13 +31,12 @@
 | `childIdleTimeoutMinutes` | `5` | 闲置归档时限，0–525600 分钟。`0` 不再自动归档。 |
 | `worktreeIsolationEnabled` | `true` | 自动模式下，Git 写任务使用独立工作树。 |
 | `deleteWorktreeAfterMerge` | `false` | 合回时默认保留目录和分支。单次 `deleteAfterMerge` 优先。 |
-| `readOnlyEnabled` | `true` | 默认在派发工具中提供 `readOnly` 参数；设为 `false`（全局或会话）时隐藏并拒绝该参数。只提供插件治理声明，不提供物理只读或 OS ACL。 |
 | `delegateInheritContextEnabled` | `false` | 新建委派时复制主会话已结束的轮次。 |
 | `peerReadOnlyConsultEnabled` | `false` | 同父子代理可共享已读文件的位置索引并互相咨询。 |
 
 `strict` 优先复用模型、预设和执行环境兼容的闲置子代理。`independent` 禁止手工唤醒已结束的委派，但允许向运行中的任务补充消息。更改策略或延长时限不会恢复已归档的子代理。
 
-只读参数默认开启：`readOnly: true` 必须显式传入，可省略 `writeScope` 或传空数组，不占写租约、不建工作树，但不能与非空 `writeScope` 或强制 `worktree` 同用。显式把全局或会话的 `readOnlyEnabled` 设为 `false` 会保留隐藏和拒绝行为，主代理会被提示开启「启用只读参数」，而不是用 `shared` 或虚假写域冒充只读。该声明只是插件治理层约定，不是物理只读挂载、文件属性或 OS ACL；仍可能发生违规写入，须依靠规则、守卫与巡检如实报告。
+自 v2.1.0 起 `readOnly` 参数常驻开放（旧持久化配置中的退役键 `readOnlyEnabled` 读取时静默忽略）。只读任务显式传 `readOnly: true` 并省略或传空 `writeScope`，不占写租约、不建工作树；该声明属于插件治理层约定，而非物理只读挂载、文件属性或 OS ACL。
 
 开启历史继承后，已结束的轮次会发送给子代理使用的模型服务商，可能增加输入费用。独立 Agent Preset 不继承历史。若宿主不支持 `fork`，可关闭继承后再试。此项不影响 `send_message` 或 `orchestrate`。
 
@@ -75,4 +74,4 @@
 | `superviseNotifyOnNoProgress` | `false` | 没有新活动时也通知。 |
 | `restoreTodoOnSupervision` | `true` | 有有效快照时恢复任务列表，不向模型历史追加内容。 |
 
-「详细说明展示」可选「极简」「气泡」或「展开」。这是浏览器本地偏好，不属于会话配置。
+巡检采用确定性零 Token 扫描（150 字正文摘录与最近 7 次工具轨迹）。主代理忙时通过宿主 `agent.inject`（`next-step` 单槽覆写）零新增 Turn 搭车通知。`stalled` 阈值与短巡检间隔解耦（下限 `180s`，显式 `stalledAfterMs` 优先），长正文（≥120 字）交付尾声享有 `75s` 宽限窗。「详细说明展示」（极简、气泡或展开）为浏览器本地偏好。

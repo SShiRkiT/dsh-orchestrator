@@ -19,9 +19,9 @@ import { DEFAULT_ALLOWED_TOOLS } from '../lib/tool-surface.js'
 import { encodeRecordKey } from '../lib/state-store.js'
 
 function defaultConfig(allowedTools = []) {
+  const { readOnlyEnabled: _retired, ...base } = legacyConfig(allowedTools)
   return {
-    ...legacyConfig(allowedTools),
-    readOnlyEnabled: true,
+    ...base,
     autoRetryEnabled: true, autoRetryMaxAttempts: 2,
     workerFallbackEnabled: false, workerFallbackMode: 'manual', workerFallbackRoutes: [],
     mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
@@ -37,7 +37,7 @@ function withoutRecovery(config) {
   return copy
 }
 
-/** Persisted older full snapshots carried readOnlyEnabled explicitly off; fresh defaults do not. */
+/** Persisted older full snapshots carried retired readOnlyEnabled; fresh defaults never do. */
 function legacyConfig(allowedTools) {
   return {
     enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false,
@@ -319,7 +319,8 @@ test('stored mainRoute and other unknown fields hydrate, stay in raw history on 
   } })
   t.after(() => controller.close())
   assert.throws(() => parseSessionConfigPatch({ mainRoute: null }), /unknown config field: mainRoute/)
-  assert.deepEqual(parseSessionConfigPatch({ mainRoute: null, readOnlyEnabled: true }, { ignoreUnknown: true }), { readOnlyEnabled: true })
+  assert.deepEqual(parseSessionConfigPatch({ mainRoute: null, readOnlyEnabled: true }, { ignoreUnknown: true }), {})
+  assert.deepEqual(parseSessionConfigPatch({ readOnlyEnabled: true }), {})
   const descriptors = createSessionToolsDescriptors()
   const parsePatch = descriptors.find(({ method }) => method === 'setConfig').parameters
     .find(({ name }) => name === 'config').codec.create().parse
@@ -329,7 +330,7 @@ test('stored mainRoute and other unknown fields hydrate, stay in raw history on 
   assert.equal(state.enabled, true)
   assert.equal(state.revision, 7)
   assert.deepEqual(state.config.workerRoute, workerRoute)
-  assert.equal(state.config.readOnlyEnabled, true)
+  assert.equal(Object.hasOwn(state.config, 'readOnlyEnabled'), false)
   assert.deepEqual(state.config.allowedTools, ['read'])
   assert.equal(Object.hasOwn(state.config, 'mainRoute'), false)
   assert.equal(Object.hasOwn(state.config, 'retiredScenarioRoutes'), false)
@@ -357,14 +358,14 @@ test('stored mainRoute and other unknown fields hydrate, stay in raw history on 
   assert.equal(saved.enabled, true)
   assert.equal(saved.revision, 8)
   assert.equal(saved.config.superviseUnlimited, true)
-  assert.equal(saved.config.readOnlyEnabled, true)
+  assert.equal(Object.hasOwn(saved.config, 'readOnlyEnabled'), false)
   assert.deepEqual(saved.config.workerRoute, workerRoute)
   assert.deepEqual(saved.config.allowedTools, ['read'])
   assert.deepEqual(Object.keys(saved.config).sort(), [...CONFIG_FIELDS].sort())
   const persisted = rows.get(key)
   assert.equal(persisted.revision, 8)
   assert.deepEqual(Object.keys(persisted).sort(), ['config', 'revision', 'sessionId', 'updatedAt'])
-  assert.deepEqual(persisted.config, { workerRoute, readOnlyEnabled: true, allowedTools: ['read'], superviseUnlimited: true })
+  assert.deepEqual(persisted.config, { workerRoute, allowedTools: ['read'], superviseUnlimited: true })
   assert.equal(Object.hasOwn(persisted.config, 'mainRoute'), false)
   assert.equal(Object.hasOwn(persisted.config, 'retiredScenarioRoutes'), false)
   await controller.close()
@@ -373,6 +374,10 @@ test('stored mainRoute and other unknown fields hydrate, stay in raw history on 
   const again = await reopened.get(state.sessionId)
   assert.deepEqual(again, saved)
   assert.deepEqual(rows.get(key), persisted)
+  const retiredOnly = await reopened.setConfig(state.sessionId, { readOnlyEnabled: 'stale-value' }, again.revision)
+  assert.equal(retiredOnly.error, undefined, JSON.stringify(retiredOnly))
+  assert.equal(Object.hasOwn(retiredOnly.config, 'readOnlyEnabled'), false)
+  assert.equal(Object.hasOwn(rows.get(key).config, 'readOnlyEnabled'), false)
   for (const fn of [currentSelection, mutate, select, resolveCallConfig]) assert.equal(fn.mock.callCount(), 0)
 })
 
@@ -1067,7 +1072,7 @@ test('old full snapshots retain policy defaults while partial overrides inherit 
   const policy = { mainAgentCollaborationEnabled: true, childReusePolicy: 'strict', childIdleTimeoutMinutes: 5 }
   const tools = createSessionTools({ facility: memoryFacility({ rows }), globalConfigFor: () => policy })
   t.after(() => tools.close())
-  assert.deepEqual((await tools.get('full')).config, { ...defaultConfig(), readOnlyEnabled: false })
+  assert.deepEqual((await tools.get('full')).config, defaultConfig())
   assert.deepEqual((await tools.get('partial')).config, { ...defaultConfig(), ...policy })
   policy.childReusePolicy = 'independent'
   assert.equal((await tools.get('partial')).config.childReusePolicy, 'independent')
@@ -1123,7 +1128,8 @@ test('old 12-field persisted snapshots hydrate with workerAgentPreset="" without
   assert.equal(hydrated.revision, 9)
   assert.equal(hydrated.config.workerAgentPreset, '')
   assert.equal(hydrated.config.deleteWorktreeAfterMerge, false)
-  assert.equal(Object.keys(hydrated.config).length, 22)
+  assert.equal(Object.keys(hydrated.config).length, 21)
+  assert.equal(Object.hasOwn(hydrated.config, 'readOnlyEnabled'), false)
   assert.equal(controller.resolveSessionConfig('fresh').workerAgentPreset, 'global-ptc')
   assert.deepEqual(facility.rows.get(encodeRecordKey('legacy-12')), row, 'hydration must not rewrite disk')
 

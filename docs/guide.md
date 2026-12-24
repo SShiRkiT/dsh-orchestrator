@@ -47,9 +47,13 @@ This example checks every 300 seconds with unlimited notices. The defaults are 6
 
 </details>
 
-Checks cover `delegate` tasks and still-running stages of official background Jobs, without interrupting the subagent. Explicit foreground batches and batches degraded to foreground are not registered for checks. A repeated-tool warning from DSH can trigger an earlier check. A busy main agent, a pending notice or an exhausted budget may delay or prevent delivery.
+Checks use deterministic zero-token scanning covering `delegate` tasks and still-running stages of official background Jobs, surfacing a 150-character excerpt and the last 7 tool calls without interrupting the subagent. When the main agent is busy, notices piggyback via host `agent.inject` (`next-step` single-slot overwrite) with zero extra turns. The `stalled` threshold is decoupled from short intervals at `180s`, and outputs of 120+ characters receive a `75s` delivery-tail grace window.
 
 Reading and summarizing logs does not call a model. The main agent’s response and any corrective messages can incur costs. The cache sample in the panel does not establish a provider’s cache lifetime.
+
+## Prompts & Deliveries sidebar
+
+In v2.1.0, the independent `orchestrator-digest` component adds a **Prompts & Deliveries** tab in the right sidebar by default. It displays three filtered views: user prompts with main replies, completed `delegate` deliveries with replies (including `omitClosingText` pairing), and completed `orchestrate` batch deliveries. Enable or disable it independently on the DSH Plugins page; entry guidance is also available under **More**.
 
 ## Read subagent details
 
@@ -88,7 +92,7 @@ Authentication failures, context overflow, content refusal and explicit cancella
 
 `synced` describes the worktree at merge time. The plugin checks it again before waking the subagent. If it has uncommitted changes or unmerged commits, inspect the diff before cleaning up.
 
-Each item keeps its agent across stages by default. Set `reuse: false` on a stage to start a new agent for that item. Once the batch settles and releases its leases, use `delegate_status(action: "edit")` to adjust the current agent’s scope if needed, then `send_message` to continue or retry. Each stage keeps its own [saved result](tools.md).
+Each item keeps its agent across stages by default. Set `reuse: false` on a stage to start a new agent for that item. While idle, use `delegate_status(action: "edit")` to adjust `writeScope`, `isolation` (`auto`/`worktree`/`shared`), or `description`, then `send_message` to continue or retry; if a closing reply appears truncated, inspect it via `delegate_status(action: "result", childId, turn?)`. Each stage keeps its own [saved result](tools.md).
 
 When no more revisions are needed, ask the main agent to clean up the retained worktree. To delete it after every merge, enable **More → Delete worktree automatically after merge**. [See merge and cleanup options](tools.md#worktree-management)
 

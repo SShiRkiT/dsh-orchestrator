@@ -111,11 +111,15 @@ test('工具定义可通过宿主构建函数，schema 不暴露 parentId', () =
   assert.equal(tool.name, 'delegate_status')
   assert.match(tool.parameters.action.description, /query 查状态.*写租约.*工作树.*summary.*edit/)
   assert.equal(tool.isConcurrencySafe(), false)
-  assert.deepEqual(Object.keys(tool.parameters), ['action', 'seq', 'childId', 'includeCompleted', 'limit', 'writeScope', 'readOnly',
-    'provider', 'model', 'reasoning_effort', 'retire', 'batchId', 'itemIndex', 'stageIndex', 'offset', 'pageSize', 'reason'])
+  assert.deepEqual(Object.keys(tool.parameters), ['action', 'seq', 'childId', 'includeCompleted', 'limit', 'writeScope', 'readOnly', 'isolation',
+    'provider', 'model', 'reasoning_effort', 'description', 'retire', 'batchId', 'itemIndex', 'stageIndex', 'offset', 'pageSize', 'turn', 'reason'])
   assert.match(tool.description, /仅限本根会话.*按 action 选参，勿混传/)
   assert.match(tool.description, /保存闲置子代理下一轮配置不算交接.*send_message/)
   assert.match(tool.parameters.childId.description, /query\/summary 可选.*edit 必填/)
+  assert.match(tool.parameters.childId.description, /result 与 batchId 二选一.*多轮完整报告/)
+  assert.match(tool.parameters.batchId.description, /result\/cancel 必填.*childId 二选一.*批次成果/)
+  assert.equal(tool.parameters.turn.type, 'integer')
+  assert.match(tool.parameters.turn.description, /仅 result\+childId.*从 1 起/)
   for (const name of ['includeCompleted', 'limit']) {
     assert.match(tool.parameters[name].description, /仅 query\/summary/)
   }
@@ -123,6 +127,8 @@ test('工具定义可通过宿主构建函数，schema 不暴露 parentId', () =
     assert.match(tool.parameters[name].description, /^仅 edit/)
   }
   for (const name of ['provider', 'model', 'reasoning_effort']) assert.equal(tool.parameters[name].type, 'string')
+  assert.equal(tool.parameters.description.type, 'string')
+  assert.match(tool.parameters.description.description, /^仅 edit 闲置.*任务名/)
   assert.equal(tool.parameters.retire.type, 'boolean')
   assert.match(tool.parameters.provider.description, /按情形表选模/)
   assert.match(tool.parameters.retire.description, /true 退出复用池.*先中断.*不清理工作树.*不与其他修改同传/)
@@ -1106,14 +1112,21 @@ test('delegate_status result/cancel use the caller session owner, trim batchId a
   assert.equal(result.details.complete, true)
   for (const args of [
     { action: 'result', batchId: 'batch-1', limit: 10 },
-    { action: 'result', batchId: 'batch-1', childId: 'child' },
     { action: 'result', batchId: 'batch-1', reason: 'stop' },
     { action: 'cancel', batchId: 'batch-1', pageSize: 100 },
+    { action: 'cancel', batchId: 'batch-1', turn: 1 },
     { action: 'cancel', batchId: 'batch-1', childId: 'child' },
     { action: 'cancel', batchId: 'batch-1', retire: true },
   ]) {
     await assert.rejects(() => tool.execute(args, { agent: caller }), /不接受其他 action 的参数/)
   }
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-1', turn: 1 }, { agent: caller }), /turn 仅用于 action="result" 搭配 childId/)
+  await assert.rejects(() => tool.execute({ action: 'result', batchId: 'batch-1', childId: 'child' }, { agent: caller }), /只能传其一/)
+  await assert.rejects(() => tool.execute({ action: 'result' }, { agent: caller }), /必须提供 batchId 或 childId/)
+  await assert.rejects(() => tool.execute({ action: 'result', childId: 'child', itemIndex: 0 }, { agent: caller }), /不接受 itemIndex、stageIndex/)
+  await assert.rejects(() => tool.execute({ action: 'result', childId: 'child', turn: 0 }, { agent: caller }), /turn 必须是从 1 开始的正整数/)
+  await assert.rejects(() => tool.execute({ action: 'result', childId: 'child', turn: 1.5 }, { agent: caller }), /turn 必须是从 1 开始的正整数/)
+  await assert.rejects(() => tool.execute({ action: 'query', childId: 'child', turn: 1 }, { agent: caller }), /仅用于 result\/cancel/)
   await assert.rejects(() => tool.execute({ action: 'query', batchId: 'batch-1' }, { agent: caller }), /仅用于 result\/cancel/)
   await assert.rejects(() => tool.execute({ action: 'edit', childId: 'child', batchId: 'batch-1' }, { agent: caller }), /仅用于 result\/cancel/)
   await assert.rejects(() => tool.execute({ action: 'cancel', batchId: 'batch-1', reason: '  ' }, { agent: caller }), /reason/)

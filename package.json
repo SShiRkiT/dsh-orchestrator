@@ -1,6 +1,6 @@
 {
   "name": "@sshirkit/dsh-orchestrator",
-  "version": "2.0.4",
+  "version": "2.1.0",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
@@ -11,6 +11,7 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./digest": "./lib/digest-plugin.js",
     "./package.json": "./package.json"
   },
   "files": [
@@ -39,8 +40,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": ">=3.20.0-alpha.1 <4.0.0",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0"
+    "@deepseek-ai/dsh-tools": ">=0.4.0-alpha.1 <0.5.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.4.0-alpha.1 <0.5.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {
@@ -49,7 +50,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+    "dsh": ">=0.4.0-alpha.1 <0.5.0-0"
   },
   "main": "lib/index.js",
   "scripts": {

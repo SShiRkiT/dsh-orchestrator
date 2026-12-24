@@ -35,6 +35,7 @@ export const CLIENT_PARTS = Object.freeze([
   '07-scenario-routing.js',
   '08-picker-panels.js',
   '09-plugin-page.js',
+  '10-digest-sidebar.js',
 ])
 
 /**

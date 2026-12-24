@@ -47,6 +47,7 @@ https://github.com/user-attachments/assets/f540b545-c697-4bbc-abb2-d55f74041172
 | [Main agent tool permissions](#main-agent-tool-permissions) | Reserve the main model for planning and review, with optional access to source files and search. |
 | [Model routing by task](#model-routing-by-task) | Use different models and presets for design, implementation and review. |
 | [Background checks and feedback](#background-checks-and-feedback) | Spot a task going off track and redirect the subagent while it works. |
+| Prompts & Deliveries sidebar | Review user prompts, completed `delegate` deliveries and finished `orchestrate` batches in a dedicated right-sidebar tab. |
 | [Shared directory checks](#shared-directory-checks) | Catch overlapping write requests before a second task starts. |
 | [Git worktree isolation and reuse](#git-worktree-isolation-and-reuse) | Review changes separately and bring the same subagent back after a merge. |
 | [Reloads and restarts](#reloads-and-restarts) | Keep monitoring through a plugin reload and check interrupted tasks after a restart. |
@@ -84,7 +85,7 @@ For a broken stream or timeout, the plugin retries up to twice on the same model
 
 ### Background checks and feedback
 
-A subagent can get stuck repeating a command or spend time investigating something outside the assignment. By default, the plugin checks individual delegations every 600 seconds, with up to 3 notices per subagent. The [background check settings](docs/configuration.md#background-checks) let you adjust the interval or remove the limit. A repeated-tool warning from DSH can trigger an earlier check.
+A subagent can get stuck repeating a command or spend time investigating something outside the assignment. By default, the plugin runs deterministic zero-token checks every 600 seconds (up to 3 notices per subagent), surfacing a 150-character excerpt and the last 7 tool calls. See [background check settings](docs/configuration.md#background-checks).
 
 The main agent can send a correction or stop the task. Reading and summarizing logs requires no model calls. The main agent’s assessment and reply can incur model costs.
 
@@ -157,13 +158,14 @@ Each batch supports up to 64 items and 8 stages. Concurrency defaults to 3 and c
 </div>
 
 > [!IMPORTANT]
-> **Starting with v2.0.0, this plugin does not support DSH 0.2.x.** It requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 22 or later. If you’re staying on DSH `0.2.2-rc.5`, keep plugin v1.2.3.
+> **Starting with v2.1.0, this plugin targets DSH `>=0.4.0-alpha.1 <0.5.0-0`** and Node.js 22 or later.
 
 <details>
 <summary>View plugin and DSH version compatibility</summary>
 
 | Plugin | DSH range |
 | --- | --- |
+| v2.1.0 | `>=0.4.0-alpha.1 <0.5.0-0` |
 | v2.0.0–v2.0.4 | `>=0.3.0-rc.1 <0.4.0-0` |
 | v1.2.1–v1.2.3 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `>=0.3.0-0 <0.4.0-0` |
 | v1.1.5–v1.2.0 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `0.3.0-alpha.1` |
@@ -218,4 +220,4 @@ When upgrading from v1.x, an existing DSH default subagent model takes priority.
 
 The dispatch panel edits global settings by default. **Only for this session** saves a separate copy for the current session. Turning it off and confirming deletes the copy and restores global settings for that session.
 
-[All 29 settings and defaults](docs/configuration.md) · [Dispatch panel guide](docs/guide.md)
+[All 25 settings and defaults](docs/configuration.md) · [Dispatch panel guide](docs/guide.md) · Independent right-sidebar component **Prompts & Deliveries** (`orchestrator-digest`) can be toggled on the DSH Plugins page.

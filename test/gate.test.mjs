@@ -235,8 +235,6 @@ const HOST_TOOLS = [
   'glob',
   'ops_bash',
   'subagent',
-  'workflow',
-  'ralph',
   'mcp_custom_tool',
   'run_code',
 ]

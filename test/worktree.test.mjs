@@ -1116,3 +1116,35 @@ test('clear during in-flight inspect and create prevents stale records from bein
   assert.equal(manager.getChildWorktreeMap().size, 0)
   assert.equal(manager.isChildLocked('stale-child').locked, false)
 })
+
+test('unbindChild releases childHistory for rebinding while keeping old trees manageable', async (t) => {
+  const { dir } = repo(t)
+  const manager = createWorktreeManager()
+  const treeA = await create(manager, dir, { label: 'first' })
+  manager.rebindChild(treeA.id, 'child-cycle')
+  assert.equal(manager.getChildWorktreeMap().get('child-cycle'), treeA.id)
+
+  const unbound = manager.unbindChild('child-cycle')
+  assert.equal(unbound.id, treeA.id)
+  assert.equal(unbound.childId, null)
+  assert.deepEqual(unbound.childIds, [])
+  assert.equal(manager.getChildWorktreeMap().has('child-cycle'), false)
+  assert.deepEqual(manager.isChildLocked('child-cycle'), { locked: false })
+  assert.equal(fs.existsSync(treeA.worktreePath), true)
+
+  const treeB = await create(manager, dir, { label: 'second' })
+  assert.equal(manager.rebindChild(treeB.id, 'child-cycle').childId, 'child-cycle')
+  assert.equal(manager.getChildWorktreeMap().get('child-cycle'), treeB.id)
+  assert.equal(manager.getByChild('child-cycle').id, treeB.id)
+
+  const discarded = await manager.discard(treeA.id, { force: true })
+  assert.equal(discarded.ok, true, JSON.stringify(discarded))
+  assert.equal(discarded.worktree.state, 'discarded')
+  assert.equal(manager.getChildWorktreeMap().get('child-cycle'), treeB.id)
+  assert.equal(manager.list({ includeClosed: true }).some((row) => row.id === treeA.id), true)
+
+  const restored = createWorktreeManager()
+  restored.hydrateRecords(manager.exportRecords())
+  assert.equal(restored.getChildWorktreeMap().get('child-cycle'), treeB.id)
+  assert.equal(restored.isChildLocked('child-cycle').worktreeId, treeB.id)
+})

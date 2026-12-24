@@ -334,7 +334,7 @@ test('adaptive, independent and legacy defaults launch directly; strict checks t
     const tool = createDelegateTool({
       defineTool: (d) => d, config: cfg('high'),
       resolveSessionConfig: () => ({
-        readOnlyEnabled: true, delegateInheritContextEnabled: true,
+        delegateInheritContextEnabled: true,
         ...(policy && { childReusePolicy: policy }),
       }),
       subagents: { resolveMaxDepth: () => 1, startActivation: async () => ({ childId: 'new' }) },
@@ -510,11 +510,11 @@ test('the description keeps the main-agent rule and the execute contract, withou
   const tool = createDelegateTool({
     defineTool: (d) => d,
     subagents: {},
-    config: { ...cfg(), readOnlyEnabled: { get: () => false } },
+    config: cfg(),
     leases: leases(),
     allowedTools: allowed,
   })
-  const rule = mainAgentRule(allowed, { readOnlyEnabled: false })
+  const rule = mainAgentRule(allowed)
   assert.doesNotMatch(tool.description, /主代理|写租约|路由/)
   // The whitelist is enforced, never enumerated: no name list and no canary leaks.
   const canary = 'canary_whitelist_tool_7f31'
@@ -546,7 +546,8 @@ test('the description keeps the main-agent rule and the execute contract, withou
   assert.equal(rule.includes('run_code'), false)
   assert.equal(rule.includes('可直接调用 compress'), false)
   assert.match(tool.parameters.prompt.description, /目标.*允许修改的文件.*验收命令.*兜底方案/)
-  assert.match(rule, /只读任务须提示用户开启.*readOnlyEnabled/)
+  assert.match(rule, /只读任务须显式传 readOnly: true/)
+  assert.doesNotMatch(rule, /readOnlyEnabled/)
   assert.doesNotMatch(rule, /isolation: "shared"/)
   assert.match(tool.description, /立即返回子代理 ID.*agentName.*均可填 send_message\.agent/)
   assert.match(rule, /勿轮询或要求子代理发消息汇报/)
@@ -747,7 +748,7 @@ test('O6: delegate declarations ignore live capacity and unrelated root policy',
   assert.equal(tool.describeFor(allowed, { capacity }), tool.description)
   assert.equal(tool.describeFor(allowed).includes('子代理并发'), false)
   const combined = tool.describeFor(allowed, {
-    capacity, childReusePolicy: 'strict', mainAgentCollaborationEnabled: true, readOnlyEnabled: true, enabled: true,
+    capacity, childReusePolicy: 'strict', mainAgentCollaborationEnabled: true, enabled: true,
   })
   assert.equal(combined, tool.description)
   assert.doesNotMatch(combined, /主代理|子代理并发|allowNewReason/)

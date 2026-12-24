@@ -768,10 +768,10 @@ test('尚未收到激活回执的并发派发不会被当成可复用的闲置�
   assert.equal(runtime.starts.length, 2)
 })
 
-test('编辑校验跨根、运行中实时扩域与禁切只读、宿主仍活跃、只读禁用、冲突及已回收工作树', async (t) => {
+test('编辑校验跨根、运行中实时扩域与禁切只读、宿主仍活跃、旧只读配置忽略、冲突及已回收工作树', async (t) => {
   const cwd = repository(t)
   const facility = persistentFacility()
-  // The read-only-disabled branch below needs an explicit off, not the B1 default.
+  // Legacy plugin config carrying readOnlyEnabled: false is ignored.
   const runtime = host(t, cwd, { storageDomain: facility, config: { readOnlyEnabled: false } })
   const rootB = runtime.root('root-b')
   const current = runtime.mount()
@@ -796,10 +796,11 @@ test('编辑校验跨根、运行中实时扩域与禁切只读、宿主仍活�
   runtime.activate(row)
   await assert.rejects(current.edit(row.id, next), /不处于可编辑的闲置状态/)
   runtime.pause(row)
-  await assert.rejects(current.edit(row.id, { readOnly: true }), /当前会话未启用 readOnly/)
+  const switchedReadOnly = await current.edit(row.id, { readOnly: true })
+  assert.deepEqual((await statusRow(current, row.id)).pendingNextTurn, { readOnly: true, writeScope: [] })
   const blocker = await current.delegate({ isolation: 'shared', ...next }, rootB)
-  await assert.rejects(current.edit(row.id, next), { code: 'write-scope-conflict' })
-  assert.equal((await statusRow(current, first.subagentId)).pendingNextTurn ?? null, null)
+  await assert.rejects(current.edit(row.id, { ...next, readOnly: false }), { code: 'write-scope-conflict' })
+  assert.deepEqual((await statusRow(current, row.id)).pendingNextTurn, { readOnly: true, writeScope: [] })
   assert.equal(only(facility.rows('leases')).ownerId, blocker.subagentId)
 
   const isolated = await current.delegate({ isolation: 'worktree', allowNewReason: '验证回收后的编辑门禁' })
@@ -825,7 +826,7 @@ for (const scenario of [
   test(`编辑与手工续跑事务：${scenario.name}`, async (t) => {
     const cwd = repository(t)
     const facility = persistentFacility()
-    const runtime = host(t, cwd, { storageDomain: facility, config: { readOnlyEnabled: true } })
+    const runtime = host(t, cwd, { storageDomain: facility })
     const current = runtime.mount()
     const initialMode = { readOnly: scenario.first.length === 0, writeScope: scenario.first }
     const nextMode = { readOnly: scenario.next.length === 0, writeScope: scenario.next }
@@ -833,16 +834,21 @@ for (const scenario of [
     const row = runtime.start()
     await runtime.end(row)
     const original = await statusRow(current, row.id)
-    assert.deepEqual(await current.edit(row.id, nextMode), {
-      action: 'edit', childId: row.id, parentId: 'root-a', pendingNextTurn: nextMode,
+    const edited = await current.edit(row.id, nextMode)
+    const tree = scenario.name === '只读切写' ? only(facility.rows('worktrees')) : null
+    const expectedPending = tree
+      ? { ...nextMode, isolation: 'worktree', cwd: tree.execCwd, worktreeId: tree.id }
+      : nextMode
+    assert.deepEqual(edited, {
+      action: 'edit', childId: row.id, parentId: 'root-a', pendingNextTurn: expectedPending,
     })
     const staged = await statusRow(current, row.id)
-    assert.deepEqual(staged.pendingNextTurn, nextMode)
+    assert.deepEqual(staged.pendingNextTurn, expectedPending)
     assert.deepEqual(staged.writeScope, initialMode.writeScope)
     assert.equal(staged.readOnly, initialMode.readOnly)
     assert.equal(staged.leaseId, original.leaseId)
     assert.deepEqual(facility.rows('leases'), [])
-    assert.deepEqual(only(facility.rows('delegates')).pendingNextTurn, nextMode)
+    assert.deepEqual(only(facility.rows('delegates')).pendingNextTurn, expectedPending)
 
     let resumed
     await current.sendMessage(row.name, async () => {

@@ -198,12 +198,13 @@ test('the tool is named orchestrate, takes optional route overrides and defaults
   assert.equal(LIMITS.stages.max, 8)
 })
 
-test('every worker uses the resolved default route, caller delivery and the stage outputSchema', async () => {
+test('every worker uses the resolved default route, caller delivery and never receives outputSchema', async () => {
   const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }
-  const { subagents, calls } = trackedSubagents(async () => textResult('done'))
+  const { subagents, calls } = trackedSubagents(async (spec) =>
+    textResult(stageOf(spec) === 1 ? '{"ok":true}' : 'done'))
   const definition = tool(cfg(), subagents)
   const cwd = path.resolve('repo')
-  await definition.execute(
+  const result = await definition.execute(
     {
       cwd: 'work',
       writeScope: [path.join(cwd, 'src', 'test.js')],
@@ -216,6 +217,8 @@ test('every worker uses the resolved default route, caller delivery and the stag
     // The relative `cwd` is resolved against the parent's directory for the scope.
     { ...exec(), cwd },
   )
+  assert.equal(result.errors.length, 0)
+  assert.deepEqual(result.results.map((entry) => entry.output), [{ ok: true }, { ok: true }])
   assert.equal(calls.length, 4)
   for (const spec of calls) {
     assert.equal(spec.provider, 'spawn')
@@ -228,8 +231,8 @@ test('every worker uses the resolved default route, caller delivery and the stag
     assert.equal(JSON.stringify(spec).includes('"provider":"nexus-deepseek"'), true)
     assert.equal('request' in spec, false)
     assert.equal('name' in spec, false)
-    if (stageOf(spec) === 1) assert.deepEqual(spec.outputSchema, schema)
-    else assert.equal('outputSchema' in spec, false)
+    assert.equal('outputSchema' in spec, false)
+    assert.equal(spec.prompt[0].text.includes('structured_output'), false)
   }
 })
 
@@ -375,120 +378,123 @@ test('a pipeline has no global barrier and feeds the previous stage output forwa
   assert.equal(result.results[1].output, 'fast')
 })
 
-test('a structured result is used as-is and validated', async () => {
+test('schema stages parse strict JSON text from completed workers and never pass outputSchema', async () => {
   const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
   const { subagents, calls } = trackedSubagents(async () => ({
+    output: [{ type: 'text', text: '{"ans' }, { type: 'text', text: 'wer":7}' }],
+    stopReason: 'completed',
+  }))
+  const result = await tool(cfg(), subagents).execute(
+    { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
+    exec(),
+  )
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.results[0].output, { answer: 7 })
+  assert.equal('outputSchema' in calls[0], false)
+  assert.equal(calls[0].prompt[0].text.includes(JSON.stringify(schema)), true)
+  assert.equal(calls[0].prompt[0].text.includes('structured_output'), false)
+  assert.match(calls[0].prompt[0].text, /本阶段只输出符合以下 JSON Schema 的严格 JSON 对象/)
+  assert.match(calls[0].prompt[0].text, /不要解释、不要 Markdown、不要代码块/)
+})
+
+test('residual result.structured is ignored in favor of completed worker text', async () => {
+  const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
+  const invalidStructured = trackedSubagents(async () => ({
+    ...textResult('{"answer":7}'),
+    structured: { answer: 'bad' },
+  }))
+  let result = await tool(cfg(), invalidStructured.subagents).execute(
+    { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
+    exec(),
+  )
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.results[0].output, { answer: 7 })
+
+  const conflictingStructured = trackedSubagents(async () => ({
+    ...textResult('{"answer":7}'),
+    structured: { answer: 42 },
+  }))
+  result = await tool(cfg(), conflictingStructured.subagents).execute(
+    { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
+    exec(),
+  )
+  assert.deepEqual(result.results[0].output, { answer: 7 })
+
+  const emptyTextOnlyStructured = trackedSubagents(async () => ({
     output: [],
     stopReason: 'completed',
     structured: { answer: 42 },
   }))
-  const result = await tool(cfg(), subagents).execute(
+  result = await tool(cfg(), emptyTextOnlyStructured.subagents).execute(
     { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
     exec(),
   )
-  assert.deepEqual(result.results[0].output, { answer: 42 })
-  assert.equal(calls[0].outputSchema, schema)
-})
+  assert.equal(result.results[0], null)
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0].message, /not strictly JSON/)
 
-test('text that is strictly JSON falls back when there is no structured result', async () => {
-  const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
-  const { subagents } = trackedSubagents(async () => textResult('{"answer":7}'))
-  const result = await tool(cfg(), subagents).execute(
-    { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
-    exec(),
+  assert.equal(
+    readStageOutput({}, { ...textResult('plain text'), structured: { answer: 42 } }),
+    'plain text',
   )
-  assert.deepEqual(result.results[0].output, { answer: 7 })
 })
 
-test('a run marked error with no structured result still recovers strict JSON text', async () => {
+test('stopReason other than completed is rejected even with strict JSON text or residual structured', async () => {
   const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
-  const { subagents } = trackedSubagents(async () => ({
-    output: [{ type: 'text', text: '{"ans' }, { type: 'text', text: 'wer":7}' }],
-    stopReason: 'error',
-  }))
-  const result = await tool(cfg(), subagents).execute(
-    { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
-    exec(),
-  )
-  assert.equal(result.errors.length, 0)
-  assert.deepEqual(result.results[0].output, { answer: 7 })
-  assert.equal(typeof result.results[0].output, 'object')
-})
-
-test('an error run with unusable text still fails that item and never echoes the text', async () => {
-  const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
-  const cases = [
-    ['ANSWER: 7', /not strictly JSON/],
-    ['{"answer":', /not strictly JSON/],
-    ['```json\n{"answer":7}\n```', /not strictly JSON/],
-    ['{"answer":"seven"}', /text result does not match the stage schema/],
-    ['{"nope":1}', /text result does not match the stage schema/],
-  ]
-  for (const [text, pattern] of cases) {
-    const { subagents } = trackedSubagents(async () => ({ output: [{ type: 'text', text }], stopReason: 'error' }))
-    const result = await tool(cfg(), subagents).execute(
-      { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
-      exec(),
-    )
-    assert.equal(result.results[0], null, text)
-    assert.equal(result.errors.length, 1)
-    assert.match(result.errors[0].message, pattern)
-    assert.equal(result.errors[0].message.includes(text), false, 'the worker text must not leak into the error')
-  }
-})
-
-test('aborted, max-tokens and refusal never recover JSON text, even with a schema', async () => {
-  const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
-  for (const stopReason of ['aborted', 'max-tokens', 'refusal', 'timeout', undefined]) {
-    for (const structured of [false, true]) {
-      const { subagents } = trackedSubagents(async () => ({
+  for (const stopReason of ['error', 'aborted', 'max-tokens', 'refusal', 'timeout', undefined]) {
+    for (const withStructured of [false, true]) {
+      const { subagents, calls } = trackedSubagents(async () => ({
         output: [{ type: 'text', text: '{"answer":7}' }],
         stopReason,
-        ...(structured ? { structured: { answer: 7 } } : {}),
+        ...(withStructured ? { structured: { answer: 7 } } : {}),
       }))
       const result = await tool(cfg(), subagents).execute(
         { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
         exec(),
       )
-      assert.equal(result.results[0], null, `${stopReason} structured=${structured}`)
-      assert.match(result.errors[0].message, /stopped with reason/)
+      assert.equal(result.results[0], null, `${stopReason} withStructured=${withStructured}`)
+      assert.equal(result.errors.length, 1)
+      assert.match(result.errors[0].message, /worker stopped with reason/)
+      assert.equal(result.errors[0].message.includes(`"${String(stopReason)}"`), true)
+      assert.equal('outputSchema' in calls[0], false)
     }
   }
+  assert.throws(
+    () => readStageOutput({ schema }, { ...textResult('{"answer":7}'), stopReason: 'error', structured: { answer: 7 } }),
+    /stopped with reason "error"/,
+  )
 })
 
-test('an invalid structured result fails even when the text would parse, whatever the stop reason', async () => {
+test('completed schema stages reject non-JSON or schema-mismatched text without echoing worker text', async () => {
   const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
-  for (const stopReason of ['completed', 'error']) {
-    const { subagents } = trackedSubagents(async () => ({
-      output: [{ type: 'text', text: '{"answer":7}' }],
-      stopReason,
-      structured: { answer: 'bad' },
-    }))
+  const cases = [
+    ['ANSWER: 7', /not strictly JSON/],
+    ['{"answer":', /not strictly JSON/],
+    ['```json\n{"answer":7}\n```', /not strictly JSON/],
+    ['{"answer":7} trailing words', /not strictly JSON/],
+    ['', /not strictly JSON/],
+    ['null', /text result does not match the stage schema/],
+    ['[7]', /text result does not match the stage schema/],
+    ['{"answer":"seven"}', /text result does not match the stage schema/],
+    ['{"nope":1}', /text result does not match the stage schema/],
+    ['{"answer":7,"extra":1}', /text result does not match the stage schema/],
+  ]
+  for (const [text, pattern] of cases) {
+    const { subagents } = trackedSubagents(async () => textResult(text))
     const result = await tool(cfg(), subagents).execute(
       { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
       exec(),
     )
-    assert.equal(result.results[0], null, stopReason)
-    assert.match(result.errors[0].message, /structured result does not match the stage schema/)
+    assert.equal(result.results[0], null, JSON.stringify(text))
+    assert.equal(result.errors.length, 1, JSON.stringify(text))
+    assert.match(result.errors[0].message, pattern)
+    if (text !== '') {
+      assert.equal(result.errors[0].message.includes(text), false, 'the worker text must not leak into the error')
+    }
   }
 })
 
-test('a structured result is authoritative even when the text would also parse', async () => {
-  const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
-  const { subagents } = trackedSubagents(async () => ({
-    output: [{ type: 'text', text: '{"answer":7}' }],
-    stopReason: 'completed',
-    structured: { answer: 'bad' },
-  }))
-  const result = await tool(cfg(), subagents).execute(
-    { items: [1], stages: [{ name: 's', prompt: 'p', schema }] },
-    exec(),
-  )
-  assert.equal(result.results[0], null)
-  assert.match(result.errors[0].message, /structured result does not match the stage schema/)
-})
-
-test('a non-JSON fallback or a schema mismatch fails that item', async () => {
+test('non-JSON text or a schema mismatch fails that item', async () => {
   const schema = { type: 'object', properties: { answer: { type: 'integer' } }, required: ['answer'], additionalProperties: false }
   const notJson = trackedSubagents(async () => textResult('not json'))
   let result = await tool(cfg(), notJson.subagents).execute(
@@ -755,24 +761,34 @@ test('stage prompts carry the instruction, the original item and the previous ou
   assert.match(second, /上一阶段 "extract" 输出 \(JSON\):\n\{"facts":\["x"\]\}/)
   assert.match(second, /在此基础上继续/)
 
-  // A schema stage asks for structured_output first and JSON-only text otherwise.
+  // Schema stages always ask for strict JSON text with the full schema inline, on fresh and continued runs alike.
   assert.equal(first.includes('structured_output'), false)
   assert.equal(second.includes('structured_output'), false)
-  const structured = buildStagePrompt({
-    stage: { name: 'classify', prompt: 'Classify.', schema: { type: 'object' } },
-    stageIndex: 0,
-    stageCount: 1,
-    item: { id: 'a' },
-    itemIndex: 0,
-    itemCount: 1,
-    writeScope: TEST_SCOPE,
-  })
-  assert.match(structured, /优先调用一次 structured_output 工具/)
-  assert.match(structured, /只输出符合阶段 schema 的 JSON 对象/)
-  assert.match(structured, /不要解释、不要 Markdown、不要代码块。/)
-  // The scope constraint is always the closing paragraph of the prompt.
-  assert.match(structured, /本批次的写作用域/)
-  assert.match(structured, /声明而非授权/)
+  const stageSchema = {
+    type: 'object',
+    properties: { label: { type: 'string' }, score: { type: 'integer' } },
+    required: ['label', 'score'],
+    additionalProperties: false,
+  }
+  for (const continuation of [false, true]) {
+    const schemaPrompt = buildStagePrompt({
+      stage: { name: 'classify', prompt: 'Classify.', schema: stageSchema },
+      stageIndex: 0,
+      stageCount: 1,
+      item: { id: 'a' },
+      itemIndex: 0,
+      itemCount: 1,
+      writeScope: TEST_SCOPE,
+      continuation,
+    })
+    assert.equal(schemaPrompt.includes('structured_output'), false, `continuation=${continuation}`)
+    assert.equal(schemaPrompt.includes(JSON.stringify(stageSchema)), true)
+    assert.match(schemaPrompt, /本阶段只输出符合以下 JSON Schema 的严格 JSON 对象/)
+    assert.match(schemaPrompt, /不要解释、不要 Markdown、不要代码块/)
+    // The scope constraint is always the closing paragraph of the prompt.
+    assert.match(schemaPrompt, /本批次的写作用域/)
+    assert.match(schemaPrompt, /声明而非授权[^]*$/)
+  }
 })
 
 test('readStageOutput handles text, a missing result, an empty result and text parts', () => {
@@ -2348,7 +2364,7 @@ test('stage record: worker failures, JSON parse failures and schema failures are
   const ledger = stageLedger()
   const { subagents, calls, disposed } = trackedSubagents(async (spec) => {
     if (itemOf(spec) === 0) return textResult('not json')
-    if (itemOf(spec) === 1) return { output: [], stopReason: 'completed', structured: { answer: 'wrong' } }
+    if (itemOf(spec) === 1) return { ...textResult('{"answer":"wrong"}'), structured: { answer: 99 } }
     if (itemOf(spec) === 2) throw new Error('worker exploded')
     return { output: [], stopReason: 'aborted' }
   })
@@ -2363,6 +2379,7 @@ test('stage record: worker failures, JSON parse failures and schema failures are
     onStageResult: async (record) => { records.push(record) },
   })
   assert.equal(calls.length, 4, 'a failed stage never schedules the next stage')
+  for (const spec of calls) assert.equal('outputSchema' in spec, false)
   assert.equal(disposed.length, 4)
   assert.deepEqual(result.results, [null, null, null, null])
   assert.equal(result.agentsStarted, 4)
@@ -2373,7 +2390,7 @@ test('stage record: worker failures, JSON parse failures and schema failures are
     [3, 0, 'child-4', 'worker-4', false, true],
   ])
   assert.match(records[0].error, /not strictly JSON/)
-  assert.match(records[1].error, /structured result does not match the stage schema/)
+  assert.match(records[1].error, /text result does not match the stage schema/)
   assert.equal(records[2].error, 'worker exploded')
   assert.match(records[3].error, /worker stopped with reason "aborted"/)
   assert.deepEqual(ledger.ended.map((entry) => entry.outcome), [

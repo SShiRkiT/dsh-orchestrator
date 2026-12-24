@@ -1511,7 +1511,6 @@ const moreFields = [
   ['worktreeIsolationEnabled', 'worktreeIsolation'],
   ['deleteWorktreeAfterMerge', 'deleteWorktreeAfterMerge'],
   ['delegateInheritContextEnabled', 'delegateInheritContext'],
-  ['readOnlyEnabled', 'readOnly'],
   ['peerReadOnlyConsultEnabled', 'peerReadOnlyConsult'],
 ]
 
@@ -1554,7 +1553,7 @@ function SettingSwitch({ checked, disabled, onChange, label, hint, field, badge 
   )
 }
 
-const behaviorFields = new Set(['delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled'])
+const behaviorFields = new Set(['delegateInheritContextEnabled', 'peerReadOnlyConsultEnabled'])
 
 function behaviorSummary(config, t) {
   const policy = config.childReusePolicy ?? 'adaptive'

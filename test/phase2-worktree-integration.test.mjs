@@ -408,7 +408,7 @@ test('phase 2: auto fallback, forced mode, read-only dispatch and plugin disposa
     assert.equal(read(writable.worktree.path, sharedFile), 'retained after disposal\n')
     assert.equal(read(h.cwd, sharedFile), initialText)
     assert.equal(status(h.cwd), '')
-  }, { config: { readOnlyEnabled: true } })
+  }, { config: {} })
 })
 
 for (const mode of ['manual rework', 'automatic retry']) {

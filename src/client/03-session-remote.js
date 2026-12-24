@@ -4,7 +4,7 @@
 // Remote names and injection key used by the mount below.
 const SESSION_REMOTE_PACKAGE = SESSION_TOOLS_PACKAGE
 const SESSION_REMOTE = SESSION_TOOLS_NAMESPACE
-const SESSION_REMOTE_INJECT = 'remote.' + SESSION_TOOLS_NAMESPACE
+const SESSION_REMOTE_INJECT = 'remote:' + SESSION_TOOLS_NAMESPACE
 
 function mountSessionRemote(ctx) {
   const unavailable = () => new Error('Session tools Remote is unavailable')

@@ -31,7 +31,7 @@ function CacheResults({ t }) {
 
 function MoreSettingsPanel({
   anchor, overlayRef, dialogRef, onClose, config, editable, saveField, problem,
-  onValidityChange, onResetField, t, behavior = false,
+  onValidityChange, onResetField, t, behavior = false, onOpenDigest,
 }) {
   const title = t(behavior ? 'behavior.title' : 'more.title')
   const panel = behavior ? 'subagent-behavior' : 'more-settings'
@@ -98,6 +98,7 @@ function MoreSettingsPanel({
         label: t(`${prefix}.label`),
         hint: t(`${prefix}.hint`),
       })),
+      !behavior ? h(DigestGuide, { t, onOpenDigest, onClose }) : null,
       problem ? h('div', { role: 'alert', style: alertStyle }, problem) : null),
     ),
   ), anchor)
@@ -188,9 +189,7 @@ function useAllowedToolsEditor({ config, pluginValue, catalog, saveTools, stored
  */
 function allowedToolRowState(name, { editable, teamEnabled, t }) {
   const teamDisabled = !teamEnabled && NATIVE_TEAM_TOOLS.includes(name)
-  const hint = teamDisabled
-    ? t('allowed.teamDisabled')
-    : DEFAULT_BLOCKED_NATIVE_TOOLS.includes(name) ? t('allowed.nativeBlocked') : undefined
+  const hint = teamDisabled ? t('allowed.teamDisabled') : undefined
   return { disabled: !editable || teamDisabled, hint }
 }
 
@@ -784,9 +783,12 @@ function RouteRow({
   )
 }
 /** Render the subagent routes, supervision and tool settings for the active scope. */
-function RoutePicker({ t, scopes, orch, loadCatalog, loadAgentPresets, modelDirectories, sessionId, sessionRemote }) {
+function RoutePicker({
+  t, scopes, orch, loadCatalog, loadAgentPresets, modelDirectories, sessionId, sessionRemote, digest,
+}) {
   const [open, setOpen] = React.useState(false)
   const [moreOpen, setMoreOpen] = React.useState(false)
+  const onOpenDigest = useLiveRead(digest, moreOpen === true)
   const [scenarioModalOpen, setScenarioModalOpen] = React.useState(false)
   const [confirmClearOpen, setConfirmClearOpen] = React.useState(false)
   const [switchError, setSwitchError] = React.useState(null)
@@ -1128,6 +1130,7 @@ function RoutePicker({ t, scopes, orch, loadCatalog, loadAgentPresets, modelDire
           overlayRef: moreOverlay,
           dialogRef: moreDialog,
           onClose: closeMore,
+          onOpenDigest,
           config,
           editable: pluginEditable,
           saveField, onValidityChange: draft.setFieldInvalid, onResetField: draft.resetField,

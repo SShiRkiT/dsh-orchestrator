@@ -41,7 +41,7 @@ const hasConflict = (owner) => (error) => error?.code === 'write-scope-conflict'
 
 function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, config: overrides = {} } = {}) {
   const cwd = mkdtempSync(path.join(os.tmpdir(), 'dsh-phase1-'))
-  const names = [...DEFAULT_ALLOWED_TOOLS, ...team, 'subagent_fork', 'workflow']
+  const names = [...DEFAULT_ALLOWED_TOOLS, ...team, 'subagent']
   const subscriptions = new Map()
   const toolSpecs = new Map()
   const liveAgents = new Map()
@@ -219,19 +219,20 @@ test('phase 1: installed gate and definitions follow native Team catalog and liv
   const unavailable = NATIVE_TEAM_TOOLS.at(-1)
   assert.ok(!h.definitions().includes(unavailable))
   assert.match(h.check(unavailable), /not available/)
-  for (const name of ['subagent_fork', 'workflow']) {
-    assert.ok(!h.definitions().includes(name))
-    assert.match(h.check(name), /ADR-0004 默认禁用/)
-  }
+  assert.ok(!DEFAULT_ALLOWED_TOOLS.includes('subagent'))
+  assert.ok(!h.definitions().includes('subagent'))
+  assert.match(h.check('subagent'), /not in the current allowedTools whitelist/)
+  assert.doesNotMatch(h.check('subagent'), /ADR-0004|默认禁用/)
   assert.doesNotMatch(h.ctx.tools.getAll(h.parent).find(({ name }) => name === 'delegate').description,
     /team_task_create|任务板/, 'the catalog alone does not enable Team mode')
   h.config.allowAgentTeam = false
   assert.ok(available.every((name) => !h.definitions().includes(name)))
   assert.match(h.check(available[0]), /allowAgentTeam: false/)
-  h.config.allowedTools = [...available, 'workflow']
-  assert.deepEqual(h.definitions(), ['workflow'])
+  h.config.allowedTools = [...available, 'subagent']
+  assert.deepEqual(h.definitions(), ['subagent'])
+  assert.equal(h.check('subagent'), undefined)
   h.config.allowAgentTeam = true
-  assert.deepEqual(h.definitions(), [...available, 'workflow'])
+  assert.deepEqual(h.definitions(), [...available, 'subagent'])
   h.config.allowedTools = []
   assert.deepEqual(h.definitions(), [])
 })
@@ -317,32 +318,33 @@ test('one session override drives declarations, delegate descriptions and direct
 
   // The model-facing tool declaration may differ per session even as the registry object
   // stays stable; the description itself no longer enumerates the whitelist.
-  const custom = await remote.set(a.session.id, ['delegate', 'workflow', NATIVE_TEAM_TOOLS[0]], base.revision)
-  assert.deepEqual(h.definitions(a), ['delegate', NATIVE_TEAM_TOOLS[0], 'workflow'])
+  const custom = await remote.set(a.session.id, ['delegate', 'subagent', NATIVE_TEAM_TOOLS[0]], base.revision)
+  assert.deepEqual(h.definitions(a), ['delegate', NATIVE_TEAM_TOOLS[0], 'subagent'])
   assert.deepEqual(h.definitions(b), ['delegate', 'orchestrate'])
-  assert.doesNotMatch(description(a), /delegate, workflow, team_task_create/)
+  assert.doesNotMatch(description(a), /delegate, subagent, team_task_create/)
   assert.doesNotMatch(description(b), /delegate, orchestrate/)
   assert.doesNotMatch(shared.description, /delegate, orchestrate/)
   assert.match(description(a), /本轮工具表限定主代理可调用范围/)
   assert.match(description(b), /本轮工具表限定主代理可调用范围/)
   assert.equal(h.ctx.tools.getAll().find(({ name }) => name === 'delegate'), shared)
-  assert.equal(h.check('workflow', a), undefined)
-  assert.match(h.check('workflow', b), /默认禁用/)
+  assert.equal(h.check('subagent', a), undefined)
+  assert.match(h.check('subagent', b), /not in the current allowedTools whitelist/)
+  assert.doesNotMatch(h.check('subagent', b), /ADR-0004|默认禁用/)
   assert.match(h.check('orchestrate', a), /not available/)
   assert.equal(h.check('orchestrate', b), undefined)
 
   const ptc = (agent, name) => h.checkPtc(agent, name).refusal
-  assert.equal(ptc(a, 'workflow'), undefined)
-  assert.match(ptc(b, 'workflow'), /默认禁用/)
+  assert.equal(ptc(a, 'subagent'), undefined)
+  assert.match(ptc(b, 'subagent'), /not in the current allowedTools whitelist/)
   assert.match(ptc(a, 'orchestrate'), /not available/)
   assert.equal(ptc(b, 'orchestrate'), undefined)
   h.config.allowAgentTeam = false
   assert.ok(!h.definitions(a).includes(NATIVE_TEAM_TOOLS[0]))
   assert.match(h.check(NATIVE_TEAM_TOOLS[0], a), /allowAgentTeam: false/)
   assert.doesNotMatch(description(a), /team_task_create/)
-  assert.ok(h.definitions(worker).includes('workflow'))
+  assert.ok(h.definitions(worker).includes('subagent'))
   assert.ok(!h.definitions(worker).includes('delegate'))
-  assert.equal(h.check('workflow', worker), undefined)
+  assert.equal(h.check('subagent', worker), undefined)
 
   const empty = await remote.set(a.session.id, [], custom.revision)
   assert.deepEqual(h.definitions(a), [])
@@ -462,7 +464,7 @@ test('Team-off dispatch accepts the same optional fields with global and session
       // The official default subagent route is the only global route source.
       subagentModelSelection: { defaultRoute: () => ({ provider: 'test', model: 'panel' }) },
     },
-    config: { enabled: true, readOnlyEnabled: true, superviseEnabled: false },
+    config: { enabled: true, superviseEnabled: false },
   })
   const remote = storage.remote
   const root = h.parent.session.id
@@ -502,7 +504,7 @@ test('Team-off dispatch accepts the same optional fields with global and session
 test('ADR-0009: native main model changes and cold legacy creation never select root models', async (t) => {
   const legacy = {
     sessionId: 'legacy', revision: 3, updatedAt: 100,
-    config: { readOnlyEnabled: true },
+    config: { readOnlyEnabled: false, superviseUnlimited: true },
   }
   const storage = sessionStorage(new Map([[encodeRecordKey(legacy.sessionId), legacy]]))
   let globalRoute = { provider: 'global', model: 'first' }
@@ -518,7 +520,7 @@ test('ADR-0009: native main model changes and cold legacy creation never select 
   const a = h.makeRoot('active', { model: { select: selectors[1] } })
   h.makeRoot('inherited', { model: { select: selectors[2] } })
   const before = await storage.remote.get(a.id)
-  const pinned = await storage.remote.setConfig(a.id, { readOnlyEnabled: true }, before.revision)
+  const pinned = await storage.remote.setConfig(a.id, { peerReadOnlyConsultEnabled: true, readOnlyEnabled: true }, before.revision)
   assert.equal(pinned.enabled, true)
   globalRoute = { provider: 'global', model: 'second' }
   for (const event of ['settings/document-updated', 'loader/volatile-update', 'settings/document-updated']) {
@@ -528,7 +530,8 @@ test('ADR-0009: native main model changes and cold legacy creation never select 
   await h.event('agent/created', { agent: resumed, source: 'resume' })
   const restored = await storage.remote.get(resumed.id)
   assert.equal(restored.storageReady, true)
-  assert.equal(restored.config.readOnlyEnabled, true)
+  assert.equal(Object.hasOwn(restored.config, 'readOnlyEnabled'), false)
+  assert.equal(restored.config.superviseUnlimited, true)
   const cleared = await storage.remote.clear(a.id, pinned.revision)
   assert.equal(cleared.enabled, false)
   await drain()
@@ -566,7 +569,7 @@ test('stored mainRoute and retired fields hydrate, stay in raw history on read, 
   assert.equal(restored.storageReady, true)
   assert.equal(restored.enabled, true)
   assert.equal(restored.revision, 3)
-  assert.equal(restored.config.readOnlyEnabled, true)
+  assert.equal(Object.hasOwn(restored.config, 'readOnlyEnabled'), false)
   assert.deepEqual(restored.config.workerRoute, workerRoute)
   assert.deepEqual(restored.config.allowedTools, ['delegate'])
   assert.equal(Object.hasOwn(restored.config, 'mainRoute'), false)
@@ -582,13 +585,13 @@ test('stored mainRoute and retired fields hydrate, stay in raw history on read, 
     assert.equal(rejected.error.message, `unknown config field: ${field}`)
     assert.deepEqual(storage.rows.get(key), stored, 'a rejected write leaves raw history untouched')
   }
-  const saved = await storage.remote.setConfig(resumed.id, { superviseUnlimited: true }, restored.revision)
+  const saved = await storage.remote.setConfig(resumed.id, { superviseUnlimited: true, readOnlyEnabled: false }, restored.revision)
   assert.equal(saved.error, undefined)
   assert.equal(saved.storageReady, true)
   assert.equal(saved.enabled, true)
   assert.equal(saved.revision, 4)
   assert.equal(saved.config.superviseUnlimited, true)
-  assert.equal(saved.config.readOnlyEnabled, true)
+  assert.equal(Object.hasOwn(saved.config, 'readOnlyEnabled'), false)
   assert.deepEqual(saved.config.workerRoute, workerRoute)
   assert.deepEqual(saved.config.allowedTools, ['delegate'])
   assert.equal(Object.hasOwn(saved.config, 'mainRoute'), false)
@@ -596,7 +599,7 @@ test('stored mainRoute and retired fields hydrate, stay in raw history on read, 
   const persisted = storage.rows.get(key)
   assert.equal(persisted.revision, 4)
   assert.deepEqual(persisted.config, {
-    workerRoute, readOnlyEnabled: true, allowedTools: ['delegate'], superviseUnlimited: true,
+    workerRoute, allowedTools: ['delegate'], superviseUnlimited: true,
   })
   assert.equal(Object.hasOwn(persisted.config, 'mainRoute'), false)
   assert.equal(Object.hasOwn(persisted.config, 'retiredScenarioRoutes'), false)
@@ -659,39 +662,27 @@ test('ADR-0009: scenario prompts isolate session overrides and immediately inher
   assert.equal(storage.rows.size, 0)
 })
 
-test('read-only dispatch is declared by default and hidden again only when explicitly disabled', async (t) => {
+test('read-only dispatch is always declared and accepted even if legacy config carries readOnlyEnabled: false', async (t) => {
   const h = harness(t)
   const declarations = () => h.ctx.tools.getAll(h.parent)
     .filter(({ name }) => name === 'delegate' || name === 'orchestrate')
-  const assertSchema = (enabled) => {
+  const assertSchema = () => {
     const definitions = declarations()
     assert.deepEqual(definitions.map(({ name }) => name).sort(), ['delegate', 'orchestrate'])
     for (const { name, parameters, description } of definitions) {
-      assert.equal(Object.hasOwn(parameters.properties ?? parameters, 'readOnly'), enabled, name)
+      assert.equal(Object.hasOwn(parameters.properties ?? parameters, 'readOnly'), true, name)
       if (name === 'delegate') {
-        const oldSharedAdvice = /isolation: "shared"/
-        assert.doesNotMatch(description, oldSharedAdvice)
-        if (enabled) assert.match(description, /只读任务须显式传 readOnly: true.*不要用 shared 或空写域代替只读声明/)
-        else assert.match(description, /开启.*readOnlyEnabled.*后重试.*不要用 shared 或空写域代替只读声明/)
+        assert.doesNotMatch(description, /isolation: "shared"/)
+        assert.match(description, /只读任务须显式传 readOnly: true.*不要用 shared 或空写域代替只读声明/)
       } else {
         assert.doesNotMatch(description, /主代理规则同 delegate|readOnlyEnabled|主代理仅规划/)
       }
+      assert.doesNotMatch(description, /readOnlyEnabled/)
     }
   }
-  // Unconfigured means the B1 default: both tools expose readOnly and accept it.
-  assertSchema(true)
-  // Explicitly closing the switch restores the legacy hidden schema, guidance and refusal.
+  assertSchema()
   h.config.readOnlyEnabled = false
-  assertSchema(false)
-  for (const invoke of [h.delegate, h.batch]) {
-    await assert.rejects(invoke({ readOnly: true }), (error) => error?.code === 'write-scope-invalid' &&
-      /readOnly 参数当前未启用.*开启「启用只读参数」（readOnlyEnabled）/.test(error.message) &&
-      !/isolation:\s*"shared"/.test(error.message))
-  }
-  assert.equal(h.starts.length, 0)
-
-  h.config.readOnlyEnabled = true
-  assertSchema(true)
+  assertSchema()
   const delegated = await h.delegate({ readOnly: true })
   assert.equal(delegated.subagentId, h.starts[0].agent.id)
   h.end(delegated.subagentId)
@@ -700,7 +691,7 @@ test('read-only dispatch is declared by default and hidden again only when expli
 })
 
 test('phase 1: read-only delegate and batch leave the active writer lease untouched', async (t) => {
-  const h = harness(t, { config: { readOnlyEnabled: true } })
+  const h = harness(t)
   const writer = await h.delegate({ writeScope: ['allowed.txt'] })
   const reader = await h.delegate({ readOnly: true })
   assert.equal(reader.readOnly, true)
@@ -775,7 +766,7 @@ test('phase 1: unknown retry delivery retains protection and blocks duplicate de
 })
 
 test('phase 1: a read-only retry remains lease-free even with a live writer', async (t) => {
-  const h = harness(t, { config: { readOnlyEnabled: true } })
+  const h = harness(t)
   const writer = await h.delegate({ writeScope: ['target.txt'] })
   const reader = await h.delegate({ readOnly: true })
   h.end(reader.subagentId, 'error')
@@ -812,7 +803,7 @@ const supervisionFor = (h) => rowsFor(h.parent.inbox.nextTurn, SUPERVISE_SOURCE_
 const statusOf = async (h, childId) => (await h.status({ childId })).items[0]
 
 test('phase 1 T1: delegate_status isolates parent sessions and discloses the exact dispatch and lease state', async (t) => {
-  const h = harness(t, { config: { readOnlyEnabled: true } })
+  const h = harness(t)
   const other = h.makeRoot('another-root')
   const running = await h.delegate({ description: '根会话写入', writeScope: ['output.txt'] })
   const reader = await h.delegate({ readOnly: true })
@@ -869,7 +860,7 @@ test('phase 1: native settlement is not rewritten and does not trigger another t
 test('peer consultation follows session scope from tool results through child and root pre-step', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] })
   const storage = sessionStorage()
-  const h = harness(t, { host: storage.host, config: { readOnlyEnabled: true } })
+  const h = harness(t, { host: storage.host })
   const other = h.makeRoot('other-consult-parent')
   await h.delegate({ readOnly: true, isolation: 'shared' })
   await h.delegate({ readOnly: true, isolation: 'shared' })
@@ -1008,7 +999,7 @@ test('session patrol intervals, limits and unlimited mode update already running
 
 test('phase 1: claimed patrols suppress the next tick and recompile without settled siblings', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] })
-  const h = harness(t, { config: { readOnlyEnabled: true } })
+  const h = harness(t)
   const runner = await h.delegate({ readOnly: true, description: '巡检触发项' })
   const sibling = await h.delegate({ readOnly: true, description: '同父安静项' })
   const tick = async () => { t.mock.timers.tick(10_001); await drain() }

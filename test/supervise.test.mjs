@@ -118,10 +118,10 @@ test('summarize reads assistant text from a string and from a content array', ()
   assert.equal(fromContent.lastText, 'via content')
 })
 
-test('summarize truncates lastText to about 300 characters', () => {
+test('summarize truncates lastText to about 150 characters', () => {
   const long = 'x'.repeat(600)
   const summary = summarize([E(1, 'assistant/message', { message: long })])
-  assert.equal(summary.lastText.length, 300)
+  assert.equal(summary.lastText.length, 150)
   assert.equal(summary.lastText.endsWith('…'), true)
 })
 
@@ -210,7 +210,7 @@ test('composeNotice lists id, label, duration, turns, steps, new tools and text'
   assert.equal(text.includes('最近工具：read'), true)
   assert.match(text, /仍在运行.*尚未交付/)
   assert.match(text, /最后输出：正在检查/)
-  assert.match(text, /仅最新文本前300字摘录，不代表最终成败/)
+  assert.match(text, /仅最新文本前150字摘录，不代表最终成败/)
   assert.equal(text.includes('delegate'), false)
   assert.match(text, /硬禁止调用 todo_write/)
   assert.match(text, /禁止回复「巡检：正常」/)

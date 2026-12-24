@@ -338,7 +338,6 @@ function createGlobalSnapshot(plugin, worker, catalog = catalogOf(plugin), offic
     enabled: plugin?.enabled ?? true,
     worktreeIsolationEnabled: worktreeIsolationOf(plugin),
     deleteWorktreeAfterMerge: plugin?.deleteWorktreeAfterMerge === true,
-    readOnlyEnabled: plugin?.readOnlyEnabled !== false,
     peerReadOnlyConsultEnabled: plugin?.peerReadOnlyConsultEnabled === true,
     mainAgentCollaborationEnabled: plugin?.mainAgentCollaborationEnabled === true,
     childReusePolicy: REUSE_POLICIES.includes(plugin?.childReusePolicy) ? plugin.childReusePolicy : 'adaptive',
@@ -489,7 +488,7 @@ function useSessionConfig(sessionId, remote, open, t) {
 }
 
 const GLOBAL_DRAFT_FIELD_ORDER = [
-  'enabled', 'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge', 'readOnlyEnabled',
+  'enabled', 'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge',
   'peerReadOnlyConsultEnabled', 'mainAgentCollaborationEnabled', 'childReusePolicy',
   'childIdleTimeoutMinutes', 'delegateInheritContextEnabled', 'workerAgentPreset',
   'autoRetryEnabled', 'autoRetryMaxAttempts', 'workerFallbackEnabled', 'workerFallbackMode',

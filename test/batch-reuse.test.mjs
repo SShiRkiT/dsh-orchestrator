@@ -145,7 +145,7 @@ function createHost(cwd, {
   agentsMap.set('root', parent)
   const config = {
     enabled: true, mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
-    worktreeIsolationEnabled: true, deleteWorktreeAfterMerge: false, readOnlyEnabled: true,
+    worktreeIsolationEnabled: true, deleteWorktreeAfterMerge: false,
     delegateInheritContextEnabled: false, allowedExternalCwdRoots: [],
     autoRetryEnabled: false, autoRetryMaxAttempts: 0, workerFallbackEnabled: false,
     superviseEnabled: true, superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
