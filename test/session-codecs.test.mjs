@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   AUTO_RETRY_MAX_ATTEMPTS, CONFIG_DEFAULTS, CONFIG_FIELDS, FALLBACK_MODES, IDLE,
+  CLIENT_LOCALE_METHOD,
   INHERIT_AGENT_PRESET_SENTINEL, INTERVAL, MAX_FALLBACK_ROUTES, MAX_SCENARIO_ROUTING_ENTRIES,
   MAX_WORKSPACE_ENTRIES, PATROL_COUNT, POLICY_DEFAULTS, RECOVERY_DEFAULTS, REUSE_POLICIES,
   SESSION_CONFIG_PARSERS, SESSION_GOVERNANCE_METHOD, SESSION_TOOLS_NAMESPACE,
@@ -14,7 +15,7 @@ const EXPECTED_FIELDS = [
   'mainAgentCollaborationEnabled', 'childReusePolicy', 'childIdleTimeoutMinutes', 'deleteWorktreeAfterMerge',
   'autoRetryEnabled', 'autoRetryMaxAttempts', 'workerFallbackEnabled', 'workerFallbackMode', 'workerFallbackRoutes',
   'enabled', 'worktreeIsolationEnabled', 'peerReadOnlyConsultEnabled',
-  'delegateInheritContextEnabled', 'workerRoute', 'workerAgentPreset', 'scenarioRoutingEnabled',
+  'delegateInheritContextEnabled', 'immediateConfigApply', 'workerRoute', 'workerAgentPreset', 'scenarioRoutingEnabled',
   'scenarioRoutingEntries', 'superviseIntervalSeconds', 'superviseMaxNoticesPerChild', 'superviseUnlimited',
   'allowedTools',
 ]
@@ -56,12 +57,12 @@ test('shared constants keep the canonical bounds, defaults, routing limits and R
   assert.equal(SESSION_GOVERNANCE_METHOD, 'getSessionGovernance')
 })
 
-test('CONFIG_FIELDS and the parser table follow the same 21-field canonical order', () => {
-  assert.equal(EXPECTED_FIELDS.length, 21)
+test('CONFIG_FIELDS and the parser table follow the same 22-field canonical order', () => {
+  assert.equal(EXPECTED_FIELDS.length, 22)
   assert.deepEqual([...CONFIG_FIELDS], EXPECTED_FIELDS)
   assert.deepEqual(Object.keys(CONFIG_DEFAULTS), EXPECTED_FIELDS)
   assert.deepEqual(Object.keys(SESSION_CONFIG_PARSERS), EXPECTED_FIELDS)
-  assert.equal(Object.keys(CONFIG_DEFAULTS).length, 21)
+  assert.equal(Object.keys(CONFIG_DEFAULTS).length, 22)
   for (const field of EXPECTED_FIELDS) assert.equal(typeof SESSION_CONFIG_PARSERS[field], 'function', field)
   assert.deepEqual(Object.keys(POLICY_DEFAULTS), EXPECTED_FIELDS.slice(0, 4))
   assert.deepEqual(Object.keys(RECOVERY_DEFAULTS), EXPECTED_FIELDS.slice(4, 9))
@@ -79,6 +80,7 @@ test('CONFIG_FIELDS and the parser table follow the same 21-field canonical orde
     worktreeIsolationEnabled: true,
     peerReadOnlyConsultEnabled: false,
     delegateInheritContextEnabled: false,
+    immediateConfigApply: false,
     workerRoute: null,
     workerAgentPreset: '',
     scenarioRoutingEnabled: false,
@@ -112,6 +114,12 @@ test('canonical error texts use the reuse enum wording and CONFIG_FIELDS order',
   const complete = { ...CONFIG_DEFAULTS }
   assert.throws(() => parseSessionToolsResult({ ...state, config: { ...complete, unexpected: true } }),
     { name: 'TypeError', message: recordMessage })
+  // A legacy 21-field wire snapshot omitting immediateConfigApply hydrates cleanly to false.
+  const { immediateConfigApply: _omitted, ...legacy21 } = complete
+  const hydrated = parseSessionToolsResult({ ...state, config: legacy21 })
+  assert.equal(hydrated.config.immediateConfigApply, false)
+  assert.throws(() => parseSessionToolsResult({ ...state, config: { ...complete, immediateConfigApply: 'yes' } }),
+    { name: 'TypeError', message: 'immediateConfigApply must be a boolean' })
 })
 
 test('retired readOnlyEnabled is ignored by patch, request and wire result parsers without loosening other unknown keys', () => {
@@ -209,7 +217,7 @@ test('parseSessionConfigPatch ignoreUnknown defaults to strict and only skips un
   }
 })
 
-test('createSessionToolsDescriptors builds eight strict direct descriptors in wire order', () => {
+test('createSessionToolsDescriptors builds nine strict direct descriptors in wire order', () => {
   const descriptors = createSessionToolsDescriptors()
   assert.deepEqual(descriptors.map((entry) => [
     entry.method,
@@ -224,6 +232,7 @@ test('createSessionToolsDescriptors builds eight strict direct descriptors in wi
     ['setWorkspaceRouting', [['sessionId', 'SessionId'], ['config', 'OrchestratorWorkspaceRoutingConfig']], 'OrchestratorWorkspaceRoutingResult'],
     [TOOL_CATALOG_METHOD, [], 'OrchestratorToolCatalogResult'],
     [SESSION_GOVERNANCE_METHOD, [['sessionId', 'SessionId']], 'OrchestratorSessionGovernanceResult'],
+    [CLIENT_LOCALE_METHOD, [['locale', 'OrchestratorClientLocale']], 'OrchestratorClientLocaleResult'],
   ])
   for (const entry of descriptors) {
     assert.equal(entry.id, `${SESSION_TOOLS_PACKAGE}/${SESSION_TOOLS_NAMESPACE}/${entry.method}`)

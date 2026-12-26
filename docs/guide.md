@@ -41,9 +41,9 @@ Open **Subagent behavior**. If you plan to iterate with the same subagent, check
 <details>
 <summary>Example settings for a long task (not the defaults)</summary>
 
-<img src="images/v2/behavior.png" width="500" alt="Adaptive reuse, zero-minute idle timeout, checks every 300 seconds with no limit">
+<img src="images/v2/behavior-en.png" width="500" alt="Prefer reuse, zero-minute archive timeout, checks every 240 seconds with unlimited notices">
 
-This example checks every 300 seconds with unlimited notices. The defaults are 600 seconds and up to 3 notices per subagent.
+This example checks every 240 seconds with unlimited notices. The defaults are 600 seconds and up to 3 notices per subagent.
 
 </details>
 
@@ -60,12 +60,12 @@ In v2.1.0, the independent `orchestrator-digest` component adds a **Prompts & De
 Hover over a subagent in the session status panel. Check the final outcome first, then the retry history and reuse status.
 
 <p align="center">
-  <img src="images/v2/child.png" width="290" alt="Completed task with one PI_AI_ERROR retry, no fallback, a discarded worktree and retired reuse status">
+  <img src="images/v2/child-en.png" width="290" alt="Completed task with one PI_AI_ERROR retry, a worktree ready for review, and hover tooltip showing the full status">
 </p>
 
 - **Completed** means the task ultimately succeeded. The last failure describes an earlier attempt.
-- **Retries 1 / 2, fallback 0** means one of two same-model retries was used. The model never changed.
-- **Reuse status `retired`** means the plugin will no longer reuse this subagent. Start a new delegation even if the host indicates the conversation can continue.
+- **Retries 1 / 1** means the single configured same-model retry was used after `PI_AI_ERROR`, with no model switch.
+- **Worktree: Ready for review** means the isolated worktree still holds unmerged changes waiting for the main agent to inspect or merge. (When a subagent is no longer eligible for reuse, the card shows a `retired` reuse status instead.)
 
 Narrow panels prioritize the model name and reasoning effort. Hover over a shortened value to see it in full.
 
@@ -74,7 +74,7 @@ Narrow panels prioritize the model name and reasoning effort. Hover over a short
 
 Open **Scenario & fallback routing → Default fallback**. Same-model retries and model switching have separate switches.
 
-<img src="images/v2/retry.png" width="700" alt="Same-model retries limited to two, model fallback disabled">
+<img src="images/v2/retry-en.png" width="700" alt="Same-model retries limited to one, model fallback disabled">
 
 Authentication failures, context overflow, content refusal and explicit cancellation do not trigger automatic retries or model changes.
 

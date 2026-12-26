@@ -7,7 +7,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { parseSessionGovernanceResult, parseToolCatalogResult } from '../lib/session-tools.js'
 import { REPEAT_TOOL_REMINDER_SOURCE_KIND } from '../lib/supervise.js'
-import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION } from '../lib/api.js'
+import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION, disabledToolMessage } from '../lib/api.js'
 import { allowGuard } from '../lib/gate.js'
 import { HANDOFF_RECENCY_REMINDER } from '../lib/turn-control.js'
 import { ROOT_RULES_REPLACEMENT, ROOT_RULES_RETIREMENT } from '../lib/rules.js'
@@ -680,9 +680,10 @@ test('a main agent is guarded, and the surface carries only the shipped whitelis
     assert.equal(namesOf(ctx.tools.getAll(agent)).includes(name), false, name)
   }
   for (const name of mod.DEFAULT_ALLOWED_TOOLS) assert.equal(guards[0]({ name }), undefined, name)
-  assert.match(guards[0]({ name: 'edit' }), /"edit" is not available to the main agent/)
-  assert.match(guards[0]({ name: 'subagent' }), /"subagent" is not available to the main agent/)
-  assert.match(guards[0]({ name: 'subagent' }), /not in the current allowedTools whitelist/)
+  assert.equal(guards[0]({ name: 'edit' }), allowGuard(mod.DEFAULT_ALLOWED_TOOLS)({ name: 'edit' }))
+  assert.match(guards[0]({ name: 'edit' }), /“edit”/)
+  assert.equal(guards[0]({ name: 'subagent' }), allowGuard(mod.DEFAULT_ALLOWED_TOOLS)({ name: 'subagent' }))
+  assert.match(guards[0]({ name: 'subagent' }), /不在当前 allowedTools 白名单中/)
   assert.doesNotMatch(guards[0]({ name: 'subagent' }), /ADR-0004|默认禁用/)
 })
 
@@ -737,7 +738,7 @@ test('the shipped whitelist contains ten planning, worktree and acceptance tools
     'wait_agent',
   ]) {
     assert.equal(shipped.includes(name), false, name)
-    assert.match(allowGuard(shipped)({ name }), /is not available to the main agent/, name)
+    assert.match(allowGuard(shipped)({ name }), /主代理当前不可调用/, name)
   }
   assert.equal(shipped.includes('wait_agent'), false)
   assert.equal(shipped.includes('subagent'), false)
@@ -749,7 +750,7 @@ test('the shipped whitelist contains ten planning, worktree and acceptance tools
   const names = namesOf(ctx.tools.getAll(agent))
   assert.equal(names.includes('compress'), false, 'compress requires an explicit whitelist entry')
   for (const name of ['ops_bash', 'read', 'compress', 'decompress']) {
-    assert.match(guards[0]({ name }), /is not available to the main agent/, name)
+    assert.match(guards[0]({ name }), /主代理当前不可调用/, name)
   }
   assert.equal(guards[0]({ name: 'delegate' }), undefined)
 })
@@ -963,7 +964,7 @@ test('the switch being off still installs the guard and restores host tools with
   assert.equal(delegate.description.includes('主代理仅规划'), false)
   assert.equal(orchestrate.description.includes('主代理规则同 delegate'), false)
   assert.equal(guards[0]({ name: 'edit' }), undefined)
-  assert.match(guards[0]({ name: 'delegate' }), /"delegate" is disabled while dispatch mode is off/)
+  assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'))
   assert.equal(logs.info.length, 0)
   assert.equal(logs.warn.length, 0)
 
@@ -981,20 +982,21 @@ test('a whitelist written in the panel reaches an open conversation, live', () =
   const { created, state } = start()
   const { agent, guards } = fakeAgent()
   created({ agent, source: 'create' })
-  assert.match(guards[0]({ name: 'read' }), /not available to the main agent/)
+  assert.match(guards[0]({ name: 'read' }), /主代理当前不可调用/)
   assert.equal(guards[0]({ name: 'delegate' }), undefined)
 
   state.allowed = [...mod.DEFAULT_ALLOWED_TOOLS, 'read']
   assert.equal(guards[0]({ name: 'read' }), undefined)
 
   state.allowed = mod.DEFAULT_ALLOWED_TOOLS.filter((name) => name !== 'delegate')
-  assert.match(guards[0]({ name: 'delegate' }), /"delegate" is not available to the main agent/)
+  assert.match(guards[0]({ name: 'delegate' }), /“delegate”/)
+  assert.match(guards[0]({ name: 'delegate' }), /主代理当前不可调用/)
   assert.equal(guards[0]({ name: 'orchestrate' }), undefined)
 
   // Unchecking every box disables every tool: an empty whitelist is not "use the default".
   state.allowed = []
   for (const name of ['delegate', 'orchestrate', 'compress', 'read']) {
-    assert.match(guards[0]({ name }), /is not available to the main agent/, name)
+    assert.match(guards[0]({ name }), /主代理当前不可调用/, name)
   }
 })
 
@@ -1403,14 +1405,14 @@ test('the enable switch flips the surface and rules in the open session through 
   assert.equal(delegate.description.includes('主代理仅规划'), false)
   assert.equal(orchestrate.description.includes('主代理规则同 delegate'), false)
   assert.equal(main.guards[0]({ name: 'edit' }), undefined, 'and lets regular host calls through')
-  for (const name of DISPATCH_TOOLS) assert.match(main.guards[0]({ name }), /disabled while dispatch mode is off/, name)
+  for (const name of DISPATCH_TOOLS) assert.equal(main.guards[0]({ name }), disabledToolMessage(name), name)
 
   state.enabled = true
   volatile()
   assert.deepEqual(namesOf(ctx.tools.getAll(main.agent)), mod.DEFAULT_ALLOWED_TOOLS)
   assert.match(ctx.tools.get('delegate', main.agent).description, /^主代理仅规划/)
   assert.doesNotMatch(ctx.tools.get('orchestrate', main.agent).description, /主代理/)
-  assert.match(main.guards[0]({ name: 'edit' }), /not available to the main agent/)
+  assert.match(main.guards[0]({ name: 'edit' }), /主代理当前不可调用/)
   assert.equal(main.guards[0]({ name: 'delegate' }), undefined)
 })
 
@@ -1426,7 +1428,7 @@ test('CUA: only the live program on this root lends its permission to its privat
   const token = Symbol('dsh.tool.execution')
   const program = { agent: main.agent, name: 'cua_run_code', token }
   const nested = { agent: main.agent, name: 'cua', parent: { token } }
-  const denied = /not available to the main agent/
+  const denied = /主代理当前不可调用/
 
   assert.deepEqual(namesOf(ctx.tools.getAll(main.agent)), ['cua_run_code'])
   assert.equal(guard(program), undefined)
@@ -1459,7 +1461,7 @@ test('CUA: ordinary PTC cannot lend access, concurrent transports clean up indep
   const check = (token) => guards[0]({ agent, name: 'cua', parent: { token } })
   const a = Symbol('dsh.tool.execution')
   const b = Symbol('dsh.tool.execution')
-  const denied = /not available to the main agent/
+  const denied = /主代理当前不可调用/
   await execute({ agent, name: 'run_code', token: a }, async () => {
     assert.match(check(a), denied)
     await execute({ agent, name: 'cua_run_code', token: b, parent: { token: a } }, async () => {
@@ -1930,7 +1932,11 @@ test('dispatch off hides and blocks all four tools, and descendants cannot gover
   for (const name of DISPATCH_TOOLS) {
     assert.equal(namesOf(harness.ctx.tools.getAll(root)).includes(name), false, name)
     assert.equal(namesOf(harness.ctx.tools.getAll(child)).includes(name), false, name)
-    await assert.rejects(toolNamed(harness, name).execute({}, { agent: root }), /disabled while dispatch mode is off/, name)
+    await assert.rejects(
+      toolNamed(harness, name).execute({}, { agent: root }),
+      (error) => error.message === disabledToolMessage(name),
+      name,
+    )
   }
   harness.state.enabled = true
   const manage = toolNamed(harness, 'worktree_manage')
@@ -2073,7 +2079,7 @@ test('phase 2: per-call isolation takes precedence over live configuration and r
   launch = 'empty'
   const failedBatch = await batch.execute({ ...batchArgs, isolation: 'worktree' }, exec)
   assert.equal(failedBatch.agentsStarted, 0)
-  assert.match(failedBatch.errors[0].message, /did not return a result promise/)
+  assert.match(failedBatch.errors[0].message, /startActivation 未返回结果 Promise/)
   assert.deepEqual(failedBatch.details.worktrees, [])
   assert.equal(git('worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).length, 1)
   launch = 'ok'
@@ -2821,7 +2827,7 @@ test('installed supervision gates forward whitelist misses and restore ordinary 
   h.state.allowed = mod.DEFAULT_ALLOWED_TOOLS
   await h.preStep()
   const guard = h.main.guards[0]
-  assert.match(guard({ name: 'read' }), /current supervision turn/)
+  assert.match(guard({ name: 'read' }), /当前巡检回合/)
   assert.doesNotMatch(guard({ name: 'read' }), /delegate|orchestrate/)
   h.event('turn/end', { turn: 1 })
   assert.equal(guard({ name: 'read' }), allowGuard(mod.DEFAULT_ALLOWED_TOOLS)({ name: 'read' }))

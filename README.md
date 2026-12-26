@@ -63,7 +63,7 @@ https://github.com/user-attachments/assets/f540b545-c697-4bbc-abb2-d55f74041172
 
 In dispatch mode, subagents handle file access, source searches and shell commands by default. The plugin omits those tool definitions from the main model’s requests and rejects direct calls to tools outside its allowlist.
 
-![Dispatch panel with subagent settings on the left and Allowed Tools for the main agent on the right](docs/images/v2/dispatch.png)
+![Dispatch panel with subagent settings on the left and Allowed Tools for the main agent on the right](docs/images/v2/dispatch-en.png)
 
 The **Allowed Tools** panel controls how much work the main agent can do itself. For instance, it can read and search the source without permission to edit files or run commands. Turning off dispatch mode restores normal tool access in the same session.
 
@@ -74,10 +74,10 @@ Dispatch mode is on by default. The [main agent allowlist](docs/configuration.md
 The model that works best for visual design may not be the one you want reviewing code. Each scenario can have its own model, reasoning effort and Agent Preset. The main agent chooses a scenario by its description. An explicit model request in the current message takes priority.
 
 <p align="center">
-  <img src="docs/images/v2/scenario.png" width="680" alt="The custom Visual design scenario uses minimax-m4 and the worker-PTC preset">
+  <img src="docs/images/v2/scenario-en.png" width="680" alt="The Testing & acceptance verification preset scenario uses GPT-6.3 Astra with the ptc preset and a custom fallback">
 </p>
 
-The six built-in scenarios include debugging, documentation and testing. The custom Visual design scenario above pairs `minimax-m4` with the `worker-PTC` preset.
+The six built-in scenarios include debugging, documentation and testing. The `Testing & acceptance verification` scenario above pairs `GPT-6.3 Astra` with the `ptc` preset and a custom fallback to `Gemini 4 Neon`.
 
 Scenario routes start disabled. Enable them individually in [Models and scenarios](docs/configuration.md#models-and-scenarios). Unmatched tasks use the default subagent model, which syncs with DSH and follows the parent model when left blank.
 
@@ -94,11 +94,11 @@ The main agent can send a correction or stop the task. Reading and summarizing l
 >
 > The task had been running for about 30 minutes, with 15 more tool calls since the previous check. The subagent had finished measuring a popover and moved on to an unrelated configuration change.
 >
-> ![The fifth check reports 15 additional tool calls and a task still in progress](docs/images/v2/patrol.png)
+> ![The fifth check reports 15 additional tool calls and a task still in progress](docs/images/v2/patrol-en.png)
 >
 > The main agent asked it to stop investigating, clean up the test environment and report what it had and hadn’t verified.
 >
-> ![The main agent sends a correction and receives a delivery confirmation](docs/images/v2/correction.png)
+> ![The main agent sends a correction and receives a delivery confirmation](docs/images/v2/correction-en.png)
 >
 > </details>
 
@@ -121,11 +121,11 @@ By default, the plugin reuses subagents as needed and archives them after 5 idle
 >
 > The changes from `wt-fa4a58e6` are now on the main branch. The merge receipt shows `deleteAfterMerge: false`, so the directory stays in place.
 >
-> ![Successful merge with the original worktree directory retained](docs/images/v2/merge.png)
+> ![Successful merge with the original worktree directory retained](docs/images/v2/merge-en.png)
 >
 > The same worktree now appears as `synced`. It matched the main branch at merge time. That status says nothing about whether the subagent is still running.
 >
-> ![The worktree list shows two synced worktrees after the merge](docs/images/v2/synced.png)
+> ![The worktree list shows two synced worktrees after the merge](docs/images/v2/synced-en.png)
 >
 > Before waking the subagent, the plugin updates a clean worktree to the latest mainline commit. It stops if it finds uncommitted changes or unmerged commits, leaving the work intact.
 >

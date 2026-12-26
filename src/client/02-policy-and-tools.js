@@ -188,9 +188,8 @@ const NATIVE_TEAM_TOOLS = [
   'team_task_get',
   'team_task_update',
 ]
-/** The whitelist key the panel reads and writes, and the Team compatibility switch it reads. */
+/** The whitelist key the panel reads and writes. */
 const ALLOW_KEY = 'allowedTools'
-const ALLOW_AGENT_TEAM_KEY = 'allowAgentTeam'
 /** The read-only config field the host publishes the live catalog into. */
 const CATALOG_KEY = 'toolCatalog'
 
@@ -221,8 +220,8 @@ function catalogFor(value, remembered) {
   return live.length > 0 ? live : remembered ?? []
 }
 
-function shippedToolsOf(catalog, allowAgentTeam = true, collaborate = false) {
-  const team = allowAgentTeam === false ? [] : NATIVE_TEAM_TOOLS.filter((name) => catalog.includes(name))
+function shippedToolsOf(catalog, collaborate = false) {
+  const team = NATIVE_TEAM_TOOLS.filter((name) => catalog.includes(name))
   const extra = collaborate ? [...COLLABORATION_TOOLS, ...COLLABORATION_ALIASES.filter((name) => catalog.includes(name))] : []
   return [...DEFAULT_ALLOWED_TOOLS, ...extra, ...team]
 }
@@ -248,16 +247,13 @@ function toolListOf(value, catalog = catalogOf(value)) {
 
 /**
  * Mirrors the host's resolveEffectiveAllowedTools() for the settings catalog. An
- * explicit array replaces the defaults (`[]` included); the Team switch can suppress
- * Team names even when they were explicitly stored.
+ * explicit array replaces the defaults (`[]` included).
  */
 function allowedSetOf(value, catalog = catalogOf(value)) {
-  const allowAgentTeam = value?.[ALLOW_AGENT_TEAM_KEY]
   if (!Array.isArray(value?.[ALLOW_KEY])) {
-    return new Set(shippedToolsOf(catalog, allowAgentTeam, value?.mainAgentCollaborationEnabled === true))
+    return new Set(shippedToolsOf(catalog, value?.mainAgentCollaborationEnabled === true))
   }
-  const names = namesOf(value, ALLOW_KEY)
-  return new Set(allowAgentTeam === false ? names.filter((name) => !NATIVE_TEAM_TOOLS.includes(name)) : names)
+  return new Set(namesOf(value, ALLOW_KEY))
 }
 
 /** Case-insensitive substring match on the tool name; an empty query keeps every row. */
@@ -268,19 +264,12 @@ function filterTools(names, query) {
 }
 
 /**
- * A set equal to the current defaults clears the override. While Team is switched
- * off, changing another checkbox must not discard a stored Team preference.
+ * A set equal to the current defaults clears the override.
  */
 function allowOps(checked, value, catalog = catalogOf(value)) {
-  const allowAgentTeam = value?.[ALLOW_AGENT_TEAM_KEY]
   const next = new Set(checked)
-  if (allowAgentTeam === false) {
-    for (const name of namesOf(value, ALLOW_KEY)) {
-      if (NATIVE_TEAM_TOOLS.includes(name)) next.add(name)
-    }
-  }
   const list = [...next]
-  const defaults = shippedToolsOf(catalog, allowAgentTeam, value?.mainAgentCollaborationEnabled === true)
+  const defaults = shippedToolsOf(catalog, value?.mainAgentCollaborationEnabled === true)
   const isDefault = list.length === defaults.length && defaults.every((name) => next.has(name))
   return [isDefault ? { op: 'unset', path: [ALLOW_KEY] } : { op: 'set', path: [ALLOW_KEY], value: list }]
 }

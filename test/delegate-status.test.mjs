@@ -147,7 +147,9 @@ test('O1: delegate_status 附带静态 guidance，非标准工具名不附加', 
   const tool = createDelegateStatusTool({ timeline })
   const guidance = tool.guidance
   const expected = toolGuidanceFor(DEFAULT_DELEGATE_STATUS_TOOL_NAME)
-  assert.equal(guidance, expected)
+  assert.strictEqual(tool.guidance, guidance)
+  assert.equal(guidance.text, expected.text)
+  assert.equal(guidance.retirement, expected.retirement)
   assert.equal(guidance.section, TOOL_GUIDANCE_SECTION_PREFIX + DEFAULT_DELEGATE_STATUS_TOOL_NAME)
   assert.equal(guidance.section, 'tool:delegate_status')
   assert.equal(guidance.order, 'TOOL_SUBAGENT')

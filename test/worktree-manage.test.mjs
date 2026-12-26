@@ -117,7 +117,9 @@ test('O1: 工作树管理工具附带静态 guidance，非标准工具名不附�
   const tool = createWorktreeManageTool({})
   const guidance = tool.guidance
   const expected = toolGuidanceFor(WORKTREE_MANAGE_TOOL)
-  assert.equal(guidance, expected)
+  assert.strictEqual(tool.guidance, guidance)
+  assert.equal(guidance.text, expected.text)
+  assert.equal(guidance.retirement, expected.retirement)
   assert.equal(guidance.section, TOOL_GUIDANCE_SECTION_PREFIX + WORKTREE_MANAGE_TOOL)
   assert.equal(guidance.section, 'tool:worktree_manage')
   assert.equal(guidance.order, 'TOOL_SUBAGENT')

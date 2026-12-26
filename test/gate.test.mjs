@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ORCHESTRATE_TOOL } from '../lib/api.js'
+import { ORCHESTRATE_TOOL, disabledToolMessage } from '../lib/api.js'
 import { runCodeRefusal } from '../lib/run-code-guard.js'
 import {
   DELEGATE_TOOL,
@@ -12,6 +12,7 @@ import {
   hiddenTools,
   installGate,
   isDelegatedChild,
+  supervisionWhitelistDenial,
 } from '../lib/gate.js'
 
 test('supervision state binds exact turns and reserves only todo before normal declaration', () => {
@@ -89,9 +90,10 @@ test('supervision whitelist misses use a dedicated refusal without dispatch sugg
   state.bindTurn(agent.id, 1)
   const guard = getGuard()
   const denial = guard({ name: 'read' })
-  assert.match(denial, /current supervision turn/)
-  assert.match(denial, /not in allowedTools/)
-  assert.match(denial, /currently allowed tools.*existing workers/)
+  assert.equal(denial, supervisionWhitelistDenial())
+  assert.match(denial, /当前巡检回合/)
+  assert.match(denial, /不在 allowedTools 中/)
+  assert.match(denial, /已放行工具处理现有子代理/)
   assert.match(denial, /巡检：正常/)
   assert.doesNotMatch(denial, /delegate|orchestrate/)
   for (const name of ['delegate', 'orchestrate']) assert.equal(guard({ name }), denial, name)
@@ -139,7 +141,7 @@ test('supervision run_code argument refusals omit dispatch suggestions while leg
     ...['await import("node:fs")', 'require("node:fs")', 'process.pid', 'fetch("x")', 'eval("1")']
       .map((code) => ({ code })),
   ]
-  assert.match(denial, /current supervision turn/)
+  assert.equal(denial, supervisionWhitelistDenial())
   for (const args of forbiddenArgs) {
     const result = guard({ name: 'run_code', arguments: args })
     assert.equal(result, denial, JSON.stringify(args))
@@ -205,7 +207,7 @@ test('ordinary-turn run_code argument refusals retain the original guard wording
     ]) {
       const result = guard({ name: 'run_code', arguments: args })
       assert.equal(result, runCodeRefusal(args, true))
-      assert.match(result, /with the delegate or orchestrate tools/)
+      assert.match(result, /使用 delegate \/ orchestrate 委派子代理执行/)
     }
   }
   checkRefusals()
@@ -246,7 +248,7 @@ const CATALOG = [...ALLOWED, ...HOST_TOOLS]
 
 /** The one home for the refusal text; a copy here is what keeps the wording honest. */
 const refusal = (tool) =>
-  `orchestrator: "${tool}" is not available to the main agent. It is not in the current allowedTools whitelist; use an allowed tool or hand off work with the delegate or orchestrate tools.`
+  `orchestrator: 主代理当前不可调用“${tool}”。该工具不在当前 allowedTools 白名单中，请使用白名单内工具，或通过 delegate / orchestrate 委派子代理执行。`
 
 /**
  * A stand-in agent whose `restrict` records calls and rejects unknown names like the host.
@@ -365,7 +367,7 @@ test('allowGuard lets an allowed name through and refuses every other one', () =
 test('allowGuard refuses a name nobody has heard of, so a new tool is blocked by default', () => {
   const guard = allowGuard(ALLOWED)
   assert.equal(guard({ name: 'ops_brand_new_tool' }), refusal('ops_brand_new_tool'))
-  assert.match(guard({ name: 'subagent' }), /"subagent" is not available to the main agent/)
+  assert.equal(guard({ name: 'subagent' }), refusal('subagent'))
 })
 
 test('allowGuard tolerates an execution without a name', () => {
@@ -402,9 +404,12 @@ test('run_code outside the whitelist stays callable, but only for a legal progra
   const permissions = { sandbox_permissions: 'danger-full-access', justification: 'workspace access' }
   assert.equal(guard(program('return 1', permissions)), undefined)
   assert.equal(guard(program('return 1', { justification: '' })), undefined)
-  assert.match(guard(program('const fs = await import("node:fs/promises")', permissions)), /"run_code" cannot reach the Node\.js or host runtime \("import"\)/)
-  assert.match(guard(program('process.getBuiltinModule("fs")')), /\("process"\)/)
-  assert.match(guard(program('await fetch("https://example.com")')), /\("fetch"\)/)
+  assert.equal(
+    guard(program('const fs = await import("node:fs/promises")', permissions)),
+    runCodeRefusal({ code: 'const fs = await import("node:fs/promises")', description: 'x', ...permissions }, true),
+  )
+  assert.equal(guard(program('process.getBuiltinModule("fs")')), runCodeRefusal({ code: 'process.getBuiltinModule("fs")' }, true))
+  assert.equal(guard(program('await fetch("https://example.com")')), runCodeRefusal({ code: 'await fetch("https://example.com")' }, true))
 })
 
 test('run_code checked in the whitelist is allowed outright, arguments and all', () => {
@@ -463,12 +468,12 @@ test('the guard reads the whitelist and the switch per call, so nothing is reins
   on = false
   assert.equal(guard({ name: 'edit' }), undefined, 'off lets regular host tools through')
   assert.equal(guard({ name: 'run_code', arguments: { code: 'await import("node:fs")' } }), undefined, 'off lifts run_code restrictions too')
-  assert.match(guard({ name: DELEGATE_TOOL }), /"delegate" is disabled while dispatch mode is off/)
-  assert.match(guard({ name: ORCHESTRATE_TOOL }), /"orchestrate" is disabled while dispatch mode is off/)
+  assert.equal(guard({ name: DELEGATE_TOOL }), disabledToolMessage(DELEGATE_TOOL))
+  assert.equal(guard({ name: ORCHESTRATE_TOOL }), disabledToolMessage(ORCHESTRATE_TOOL))
   // Nested dispatch calls from inside run_code are also refused while off.
-  assert.match(
+  assert.equal(
     guard({ name: DELEGATE_TOOL, agent, parent: Symbol('parent-execution'), arguments: {} }),
-    /"delegate" is disabled while dispatch mode is off/,
+    disabledToolMessage(DELEGATE_TOOL),
   )
   on = true
   assert.equal(guard({ name: 'edit' }), refusal('edit'))

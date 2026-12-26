@@ -5,9 +5,9 @@ import { findForbiddenIdentifier, runCodeRefusal, RUN_CODE_TOOL } from '../lib/r
 /** A refusal for one host identifier, in the exact wording the guard produces. */
 function refusalFor(name) {
   return (
-    'orchestrator: "run_code" cannot reach the Node.js or host runtime ("' +
+    'orchestrator: “run_code”不允许直接访问 Node.js 或宿主运行时（“' +
     name +
-    '"). Use allowed tools via tools.* or hand off work with the delegate or orchestrate tools.'
+    '”）。请通过 tools.* 调用白名单内工具，或使用 delegate / orchestrate 委派子代理执行。'
   )
 }
 

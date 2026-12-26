@@ -90,7 +90,11 @@ function MoreSettingsPanel({
         onValidityChange: (message) => onValidityChange?.('superviseMaxNoticesPerChild', message) }) : null,
       moreFields.filter(([field]) => behaviorFields.has(field) === behavior).map(([field, prefix]) => h(SettingSwitch, {
         key: field,
-        badge: prefix === 'collaboration' ? t('collaboration.badge') : null,
+        badge: prefix === 'collaboration'
+          ? t('collaboration.badge')
+          : prefix === 'immediateConfigApply' && config[field] === true
+            ? t('immediateConfigApply.badge')
+            : null,
         field,
         checked: config[field] === true,
         disabled: !editable,
@@ -168,29 +172,14 @@ function useAllowedToolsEditor({ config, pluginValue, catalog, saveTools, stored
   const value = { ...pluginValue, [ALLOW_KEY]: config.allowedTools }
   const names = toolListOf(value, catalog)
   const allowed = allowedSetOf(value, catalog)
-  const teamEnabled = pluginValue?.[ALLOW_AGENT_TEAM_KEY] !== false
   const visible = filterTools(names, query)
   const toggle = (name, on) => {
-    // Preserve latent Team settings when ordinary checkboxes are edited; the
-    // hard Team switch still filters what is shown and what the backend permits.
     const next = new Set(storedBase ? config.allowedTools : allowed)
     if (on) next.add(name)
     else next.delete(name)
     return saveTools([...next])
   }
-  return { query, setQuery, detailMode, names, allowed, teamEnabled, visible, toggle }
-}
-
-/**
- * Disabled state and explanation for one tool row: a read-only panel disables every
- * checkbox, and the backend-owned Team switch additionally greys out Team tools.
- * @param {string} name
- * @param {{ editable: boolean, teamEnabled: boolean, t: (key: string) => string }} options
- */
-function allowedToolRowState(name, { editable, teamEnabled, t }) {
-  const teamDisabled = !teamEnabled && NATIVE_TEAM_TOOLS.includes(name)
-  const hint = teamDisabled ? t('allowed.teamDisabled') : undefined
-  return { disabled: !editable || teamDisabled, hint }
+  return { query, setQuery, detailMode, names, allowed, visible, toggle }
 }
 
 /**
@@ -201,7 +190,7 @@ function allowedToolRowState(name, { editable, teamEnabled, t }) {
  *   t: (key: string) => string }} options
  */
 function renderAllowedToolList({ view, editable, showOrigins, origins, t }) {
-  const { visible, allowed, teamEnabled, toggle } = view
+  const { visible, allowed, toggle } = view
   if (visible.length === 0) {
     return h(
       'div',
@@ -209,8 +198,8 @@ function renderAllowedToolList({ view, editable, showOrigins, origins, t }) {
       t('allowed.empty'),
     )
   }
+  const disabled = !editable
   return visible.map((name) => {
-    const { disabled, hint } = allowedToolRowState(name, { editable, teamEnabled, t })
     return h(
       'label',
       { key: name, style: allowedRowStyle(allowed.has(name)), 'data-tool': name },
@@ -222,7 +211,7 @@ function renderAllowedToolList({ view, editable, showOrigins, origins, t }) {
         style: allowedCheckboxStyle(!disabled),
         onChange: (event) => toggle(name, event.target.checked),
       }),
-      h('span', { style: allowedNameStyle, title: hint === undefined ? name : `${name}: ${hint}` }, name),
+      h('span', { style: allowedNameStyle, title: name }, name),
       showOrigins ? originLabel(origins, name, t) : null,
     )
   })

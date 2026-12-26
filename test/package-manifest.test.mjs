@@ -6,8 +6,8 @@ const manifest = JSON.parse(await readFile(new URL('../package.json', import.met
 // DSH includes prereleases across patch versions. Exclude even the first 0.5.0 prerelease.
 const hostRange = '>=0.4.0-alpha.1 <0.5.0-0'
 
-test('the manifest declares version 2.1.1 and the supported DSH range', () => {
-  assert.equal(manifest.version, '2.1.1')
+test('the manifest declares version 2.1.2 and the supported DSH range', () => {
+  assert.equal(manifest.version, '2.1.2')
   assert.equal(manifest.engines.dsh, hostRange)
 })
 
@@ -30,9 +30,11 @@ test('the manifest exposes the standalone digest component beside the existing e
     '.': './lib/index.js',
     './client': './lib/client.js',
     './digest': './lib/digest-plugin.js',
+    './locale/*.json': './locale/*.json',
     './package.json': './package.json',
   })
   assert.ok(manifest.files.includes('lib'))
+  assert.ok(manifest.files.includes('locale'))
   assert.ok(manifest.files.includes('cordis.patch.yml'))
 })
 

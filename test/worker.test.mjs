@@ -49,7 +49,7 @@ test('readRouteOverride normalizes off, keeps pair semantics and preserves half-
   assert.deepEqual(readRouteOverride({ provider: ' p ', model: ' m ', reasoning_effort: ' high ' }, tool), {
     provider: 'p', model: 'm', reasoningEffort: 'high',
   })
-  assert.throws(() => readRouteOverride({ reasoning_effort: 'high' }, tool), /"provider" and "model" must be given together/)
+  assert.throws(() => readRouteOverride({ reasoning_effort: 'high' }, tool), /必须同时提供 "provider" 和 "model"/)
   for (const args of [
     { provider: 'p' },
     { model: 'm' },
@@ -58,12 +58,12 @@ test('readRouteOverride normalizes off, keeps pair semantics and preserves half-
   ]) {
     assert.throws(
       () => readRouteOverride(args, tool),
-      /"provider" and "model" must be given together/,
+      /必须同时提供 "provider" 和 "model"/,
       JSON.stringify(args),
     )
   }
-  assert.throws(() => readRouteOverride({ provider: 7, model: 'm' }, tool), /"provider" must be a string/)
-  assert.throws(() => readRouteOverride({ provider: 'p', model: 'm', reasoning_effort: 7 }, tool), /"reasoning_effort" must be a string/)
+  assert.throws(() => readRouteOverride({ provider: 7, model: 'm' }, tool), /"provider" 提供时必须为字符串/)
+  assert.throws(() => readRouteOverride({ provider: 'p', model: 'm', reasoning_effort: 7 }, tool), /"reasoning_effort" 提供时必须为字符串/)
 })
 
 test('buildSpawnActivation omits agentOptions when no route is set and keeps an explicit route unchanged', () => {

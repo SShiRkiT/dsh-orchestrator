@@ -150,10 +150,15 @@ test('an absent Team service or unavailable live Team root never breaks declarat
 test('the plugin gate and actual tool admission both suppress shared-goal guidance', (t) => {
   const { root, config, description } = declarations(t, { agentTeams: { isEnabled: () => true } })
   assert.doesNotMatch(description('delegate', root, new Set(['delegate', 'orchestrate'])), GUIDE)
+  // Legacy allowAgentTeam: false no longer gates Team tools or guidance.
   config.allowAgentTeam = false
+  assert.equal(description(TEAM_CREATE, root), 'Host Team creation')
+  assert.match(description('delegate', root), GUIDE)
+  // Excluding team_task_create via allowedTools suppresses both the tool and shared-goal guidance.
+  config.allowedTools = ['delegate', 'orchestrate']
   assert.doesNotMatch(description('delegate', root), GUIDE)
   assert.equal(description(TEAM_CREATE, root), undefined)
-  config.allowAgentTeam = true
+  config.allowedTools = undefined
   assert.equal(description(TEAM_CREATE, root), 'Host Team creation')
   assert.match(description('delegate', root), GUIDE)
 })
@@ -261,7 +266,7 @@ for (const name of ['delegate', 'orchestrate']) {
 
   test(`${name} rejects non-string Team IDs without launching workers`, async () => {
     const { launches, [name]: dispatch } = dispatchers()
-    const error = new RegExp(`${name}: "team_task_id" must be a string when provided`)
+    const error = new RegExp(`${name}："team_task_id" 提供时必须为字符串`)
     for (const value of [23, false, null, [], {}]) {
       await assert.rejects(dispatch({ team_task_id: value }), error)
     }

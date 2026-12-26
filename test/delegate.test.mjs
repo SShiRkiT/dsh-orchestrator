@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { TOOL_GUIDANCE_SECTION_PREFIX } from '../lib/api.js'
+import { TOOL_GUIDANCE_SECTION_PREFIX, disabledToolMessage } from '../lib/api.js'
 import {
   DELEGATE_TOOL, WRITE_SCOPE_TOOL_CODES, WriteScopeError, buildActivation, createDelegateTool, dispatchWorkspaceRoot,
   dispatchWriteParameters, languageNote, readAgentPresetOverride, resolveEffectiveAgentPreset,
@@ -168,11 +168,11 @@ test('execute rejects a missing prompt or description before touching the route'
   const tool = createDelegateTool({ defineTool: (d) => d, subagents: {}, config: cfg(), leases: leases() })
   await assert.rejects(
     () => tool.execute({ description: 'x', writeScope: SCOPE }, { agent: {} }),
-    /non-empty prompt/,
+    /delegate 需要非空 prompt/,
   )
   await assert.rejects(
     () => tool.execute({ prompt: 'x', writeScope: SCOPE }, { agent: {} }),
-    /non-empty description/,
+    /delegate 需要非空 description/,
   )
 })
 
@@ -253,7 +253,7 @@ test('execute fails loudly without a calling agent and does not start anything',
   const tool = createDelegateTool({ defineTool: (d) => d, subagents, config: cfg(), leases: leases() })
   await assert.rejects(
     () => tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, { signal: new AbortController().signal }),
-    /requires a calling agent/,
+    /delegate 需要调用代理（exec\.agent 未定义）/,
   )
   assert.equal(started, false)
 })
@@ -470,7 +470,7 @@ test('provider and model must be given together, and nothing starts', async () =
   ]) {
     await assert.rejects(
       () => tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE, ...args }, exec()),
-      /"provider" and "model" must be given together/,
+      /必须同时提供 "provider" 和 "model"/,
     )
     assert.equal(seen.length, 0, JSON.stringify(args))
   }
@@ -480,7 +480,7 @@ test('a non-string override field is refused instead of coerced', async () => {
   const { seen, tool } = recordingTool(cfg())
   await assert.rejects(
     () => tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE, provider: 7, model: 'm' }, exec()),
-    /"provider" must be a string/,
+    /delegate："provider" 提供时必须为字符串/,
   )
   assert.equal(seen.length, 0)
 })
@@ -604,7 +604,7 @@ test('when dispatch mode is off, delegate drops the main-agent rule and refuses 
 
   await assert.rejects(
     () => tool.execute({ description: 'a', prompt: 'x', writeScope: SCOPE }, exec()),
-    /"delegate" is disabled while dispatch mode is off/,
+    (error) => error instanceof Error && error.message === disabledToolMessage('delegate'),
   )
   assert.equal(started, false)
   assert.equal(leaseTable.size, 0)
@@ -624,8 +624,8 @@ test('agentPreset helpers resolve priority, inherit sentinels, and spawn vs fork
   assert.equal(readAgentPresetOverride({ agent_preset: '   ' }, DELEGATE_TOOL), undefined)
   assert.equal(readAgentPresetOverride({ agent_preset: ' worker-ptc ' }, DELEGATE_TOOL), 'worker-ptc')
   assert.equal(readAgentPresetOverride({ agent_preset: 'inherit' }, DELEGATE_TOOL), 'inherit')
-  assert.throws(() => readAgentPresetOverride({ agent_preset: 123 }, DELEGATE_TOOL), /"agent_preset" must be a string/)
-  assert.throws(() => readAgentPresetOverride({ agent_preset: null }, DELEGATE_TOOL), /"agent_preset" must be a string/)
+  assert.throws(() => readAgentPresetOverride({ agent_preset: 123 }, DELEGATE_TOOL), /"agent_preset" 提供时必须为字符串/)
+  assert.throws(() => readAgentPresetOverride({ agent_preset: null }, DELEGATE_TOOL), /"agent_preset" 提供时必须为字符串/)
 
   assert.equal(resolveEffectiveAgentPreset({ override: 'worker-ptc', defaultPreset: 'ptc' }), 'worker-ptc')
   assert.equal(resolveEffectiveAgentPreset({ override: 'inherit', defaultPreset: 'ptc' }), undefined)
@@ -718,7 +718,7 @@ test('delegate resolves agent_preset > session workerAgentPreset > global config
   const beforeLeases = leaseTable.size
   await assert.rejects(
     () => tool.execute({ description: 'd7', prompt: 'p7', writeScope: ['C:/repo/src/7.js'], agent_preset: 42 }, exec()),
-    /"agent_preset" must be a string/,
+    /"agent_preset" 提供时必须为字符串/,
   )
   assert.equal(leaseTable.size, beforeLeases)
   assert.equal(specs.length, 6)
@@ -728,7 +728,9 @@ test('O1: delegate defines the static tool guidance contract', () => {
   const tool = createDelegateTool({ defineTool: (d) => d, subagents: {}, config: cfg(), leases: leases() })
   const guidance = tool.guidance
   const expected = toolGuidanceFor(DELEGATE_TOOL)
-  assert.equal(guidance, expected)
+  assert.strictEqual(tool.guidance, guidance)
+  assert.equal(guidance.text, expected.text)
+  assert.equal(guidance.retirement, expected.retirement)
   assert.equal(guidance.section, TOOL_GUIDANCE_SECTION_PREFIX + DELEGATE_TOOL)
   assert.equal(guidance.section, 'tool:delegate')
   assert.equal(guidance.order, 'TOOL_SUBAGENT')

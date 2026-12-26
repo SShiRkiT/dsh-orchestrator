@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [简体中文](configuration.zh.md) · [Guide](guide.md) · [Tool arguments](tools.md)
 
-These are the **25 global plugin settings**. **Only for this session** overrides the **21 session panel settings** locally without changing global defaults. Choose the main agent’s model in DSH. The right-sidebar component **Prompts & Deliveries** (`orchestrator-digest`) is enabled or disabled independently on the DSH Plugins page.
+These are the **25 global plugin settings**. **Only for this session** overrides the **22 session panel settings** locally without changing global defaults. Choose the main agent’s model in DSH. The right-sidebar component **Prompts & Deliveries** (`orchestrator-digest`) is enabled or disabled independently on the DSH Plugins page.
 
 ## Main agent tools
 
@@ -11,9 +11,9 @@ These are the **25 global plugin settings**. **Only for this session** overrides
 | `enabled` | `true` | Enables dispatch. Turning it off restores normal tools and disables new delegations and batches. |
 | `allowedTools` | Unset | An explicit array replaces the default list. `[]` clears it. |
 | `mainAgentCollaborationEnabled` | `false` | Lets the main agent join execution within its permissions. May increase calls and write conflicts. |
-| `allowAgentTeam` | `true` | Permits registered task board tools. Disabling overrides the allowlist without toggling DSH team mode. |
+| `immediateConfigApply` | `false` | Off waits until the current turn ends to refresh prompts and tool schemas (preserving prompt cache); on refreshes immediately and injects a next-step notice. |
 
-The default list contains these ten tools, plus registered `team_task_*` tools when `allowAgentTeam` permits them.
+The default list contains these ten tools, plus any registered `team_task_*` tools (native Team tools are controlled by DSH’s official Team switcher and `allowedTools`; the legacy `allowAgentTeam` gate key is retired).
 
 | Purpose | Tools |
 | --- | --- |
@@ -31,14 +31,14 @@ The tool list updates on the next model request. Permissions are checked again a
 | `childIdleTimeoutMinutes` | `5` | Archive after 0–525600 idle minutes. `0` stops new automatic archiving. |
 | `worktreeIsolationEnabled` | `true` | Use separate worktrees for Git writes in automatic mode. |
 | `deleteWorktreeAfterMerge` | `false` | Keep the directory and branch after merging. An explicit `deleteAfterMerge` takes priority. |
-| `delegateInheritContextEnabled` | `false` | Copy completed main-session turns into newly delegated tasks. |
+| `delegateInheritContextEnabled` | `false` | Copy parent history recorded before dispatch into newly delegated tasks (includes completed steps of the current turn on DSH 0.4.0-alpha.2+). |
 | `peerReadOnlyConsultEnabled` | `false` | Allow sibling subagents to share an index of file locations and consult one another. |
 
 `strict` prioritizes idle subagents with compatible routes, presets and working environments. `independent` prevents manual reactivation after settlement while letting you send updates to running tasks. Changing policy or extending the timeout does not restore archived subagents.
 
 The `readOnly` parameter is always available on dispatch tools in v2.1.0 (the retired `readOnlyEnabled` key in legacy stored configs is silently ignored). Pass `readOnly: true` explicitly with an omitted or empty `writeScope`; it takes no write lease and creates no worktree. This declaration operates at the plugin governance layer rather than as a physical read-only mount, file attribute or OS ACL.
 
-History inheritance sends completed turns to the subagent’s model provider and may increase input costs. An independent Agent Preset skips inheritance. If the host lacks `fork`, turn inheritance off and retry. This setting does not affect `send_message` or `orchestrate`.
+History inheritance sends parent history recorded before dispatch (excluding the currently executing step) to the subagent’s model provider and may increase input costs. An independent Agent Preset skips inheritance. If the host lacks `fork`, turn inheritance off and retry. This setting does not affect `send_message` or `orchestrate`.
 
 ## Models and scenarios
 

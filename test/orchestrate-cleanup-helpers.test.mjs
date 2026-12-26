@@ -133,7 +133,7 @@ test('O8 helper: start receipts require a non-null object with a thenable result
   for (const invalid of [null, undefined, {}, { result: undefined }, { result: 'text' }, () => {}]) {
     assert.throws(
       () => assertStartHandle(invalid),
-      (error) => error instanceof Error && error.message === 'subagent startActivation did not return a result promise' && error.name === 'Error',
+      (error) => error instanceof Error && error.message === 'subagent startActivation 未返回结果 Promise' && error.name === 'Error',
     )
   }
 })

@@ -155,9 +155,9 @@ function PluginAllowedToolsPanel({ t, config, pluginValue, catalog, editable, sa
 
 /**
  * The inline global-configuration page behind `plugins.bundle.config` and
- * `plugins.row.config`. It edits global fields only: the four backend-owned
- * fields (`allowAgentTeam`, `superviseEnabled`, `superviseNotifyOnNoProgress`,
- * `restoreTodoOnSupervision`) have no control here, and the advanced switches are
+ * `plugins.row.config`. It edits global fields only: the three backend-owned
+ * fields (`superviseEnabled`, `superviseNotifyOnNoProgress`, `restoreTodoOnSupervision`)
+ * have no control here, and the advanced switches are
  * laid out inline instead of behind the conversation panel's "more" dialog.
  *
  * There is no session in this surface: mounting loads the model catalog and the agent
@@ -386,7 +386,11 @@ function PluginSettingsPage({ t, scopes, orch, loadCatalog, loadAgentPresets }) 
         { 'data-section': 'advanced-switches', className: 'dsh-orch-page-switches' },
         moreFields.map(([field, prefix]) => h(SettingSwitch, {
           key: field,
-          badge: prefix === 'collaboration' ? t('collaboration.badge') : null,
+          badge: prefix === 'collaboration'
+            ? t('collaboration.badge')
+            : prefix === 'immediateConfigApply' && config[field] === true
+              ? t('immediateConfigApply.badge')
+              : null,
           field,
           checked: config[field] === true,
           disabled: !pluginEditable,
@@ -453,13 +457,33 @@ function apply(ctx) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'orchestrator: dictionaries')
   const sessionRemote = mountSessionRemote(ctx)
   ctx.effect(() => sessionRemote.dispose, 'orchestrator: session tools Remote')
+  // Sync the browser's resolved active language to the host plugin so system/auto locale tracks live.
+  ctx.effect(() => {
+    let sent
+    let disposed = false
+    const sync = () => {
+      if (disposed) return
+      const active = ctx.locale?.getSnapshot?.()?.active
+      if (typeof active !== 'string' || active.trim() === '' || active === sent) return
+      sent = active
+      void sessionRemote.call(CLIENT_LOCALE_METHOD, active).catch(() => {
+        if (sent === active) sent = undefined
+      })
+    }
+    const unsubscribe = typeof ctx.locale?.subscribe === 'function' ? ctx.locale.subscribe(sync) : undefined
+    sync()
+    return () => {
+      disposed = true
+      unsubscribe?.()
+    }
+  }, 'orchestrator: browser locale sync')
   const digest = mountDigestSidebar(ctx)
   const scopes = { worker: ctx.configForms.get(WORKER.ns), orch: ctx.configForms.get(NS) }
   try { scopes.official = ctx.configForms.get('subagent-model-selection-settings') } catch { /* Optional form. */ }
   const settingsEvent = 'settings/document-updated'
   scopes.toolCatalog = liveReader(ctx, () => sessionRemote.call('getToolCatalog'), [settingsEvent])
   const governance = liveReader(ctx, id => sessionRemote.call('getSessionGovernance', id),
-    [settingsEvent, 'api-session/activity', 'api-session/status'])
+    [settingsEvent, 'api-session/added', 'api-session/removed', 'api-session/activity', 'api-session/status'])
   // DSH 0.3.x exposes the model catalog as remote.models.catalog().
   const loadCatalog = async () => {
     let models
@@ -541,7 +565,8 @@ exports.inject = inject
 exports.__test = {
   docOf, winOf,
   get DIGEST_REMOTE_DESCRIPTORS() { return DIGEST_REMOTE_DESCRIPTORS },
-  mergeDigestItems, filterDigestItems, watchDigest, mountDigestRemote, mountDigestSidebar,
+  mergeDigestItems, filterDigestItems, groupDigestItems, groupDigestChains, DigestMarkdown, digestFileAddress, openDigestFile, registerDigestTabs,
+  watchDigest, mountDigestRemote, mountDigestSidebar,
   DigestGuide, DigestSidebarBody,
   // Detail description modes: module state, the formatter and the bubble.
   DETAIL_MODES,
@@ -564,7 +589,6 @@ exports.__test = {
   DEFAULT_ALLOWED_TOOLS,
   NATIVE_TEAM_TOOLS,
   ALLOW_KEY,
-  ALLOW_AGENT_TEAM_KEY,
   CATALOG_KEY,
   namesOf,
   catalogOf,

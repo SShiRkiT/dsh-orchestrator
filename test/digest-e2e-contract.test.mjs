@@ -26,6 +26,7 @@ function loadClientBundle() {
     module = definition.factory((id) => {
       if (id === 'react') return React
       if (id === 'react-dom') return { createPortal: (node) => node }
+      if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return { MarkdownDelegateProvider: ({ children }) => children, MarkdownText: () => null }
       throw new Error(`unexpected module ${id}`)
     })
   } } }
@@ -823,7 +824,7 @@ test('R5 回归：严格 package#face 注册表下 session-tools 与 digest 双�
   assert.deepEqual(warnings, [])
   assert.deepEqual(typert.packages(), ['@sshirkit/dsh-orchestrator#host', '@sshirkit/dsh-orchestrator/digest#host'])
   const endpoints = typert.endpoints()
-  assert.equal(endpoints.length, 10)
+  assert.equal(endpoints.length, 11)
   const sessionEndpoints = createSessionToolsDescriptors().map((descriptor) => `${descriptor.namespace}/${descriptor.method}`).sort()
   assert.deepEqual(endpoints.filter((endpoint) => endpoint.startsWith(`${SESSION_TOOLS_NAMESPACE}/`)), sessionEndpoints)
   assert.deepEqual(endpoints.filter((endpoint) => endpoint.startsWith(`${DIGEST_REMOTE_NAMESPACE}/`)), [

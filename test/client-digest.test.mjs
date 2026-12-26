@@ -7,11 +7,19 @@ const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'ut
 function loadClient(hooks = {}) {
   let mod
   const intervals = []
+  const modules = {
+    '@deepseek-ai/dsh-client-ui-primitives/client': {
+      MarkdownDelegateProvider: ({ children, ...props }) => ({ type: 'dsh-markdown-delegate', props, children }),
+      MarkdownText: props => ({ type: 'dsh-markdown-text', props, children: [] }),
+    },
+    ...(hooks.modules ?? {}),
+  }
   const React = { ...hooks, createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) }
   const window = { __ModuleLoader__: { load(def) {
     mod = def.factory((id) => {
       if (id === 'react') return React
       if (id === 'react-dom') return { createPortal: (node) => node }
+      if (Object.hasOwn(modules, id)) return modules[id]
       throw new Error(`unexpected module ${id}`)
     })
   } } }
@@ -33,6 +41,21 @@ function findNode(node, predicate) {
     if (match) return match
   }
   return undefined
+}
+function materializeComponents(node) {
+  if (Array.isArray(node)) return node.map(materializeComponents)
+  if (!node || typeof node !== 'object') return node
+  if (typeof node.type === 'function') {
+    return materializeComponents(node.type({ ...node.props, children: node.children }))
+  }
+  return { ...node, children: (node.children ?? []).map(materializeComponents) }
+}
+function hasNestedButton(node, insideButton = false) {
+  if (Array.isArray(node)) return node.some(child => hasNestedButton(child, insideButton))
+  if (!node || typeof node !== 'object') return false
+  const isButton = node.type === 'button'
+  if (insideButton && isButton) return true
+  return (node.children ?? []).some(child => hasNestedButton(child, insideButton || isButton))
 }
 function item(id, seq, kind, title) {
   return { id, seq, kind, title, subtitle: title, preview: title, replyPreview: title }
@@ -68,6 +91,114 @@ test('digest merge, search, counts and order stay stable', () => {
   assert.deepEqual(Array.from(filtered.visible, ({ id }) => id), ['a'])
   assert.deepEqual(JSON.parse(JSON.stringify(filtered.counts)), { all: 1, user: 1, delegate: 0, orchestrate: 0 })
   assert.deepEqual(Array.from(api.filterDigestItems(merged, '', 'all', true).visible, ({ seq }) => seq), [4, 3, 2])
+})
+
+test('digest groups user prompts and subagent deliveries by turn', () => {
+  const entries = [
+    { ...item('d1', 4, 'delegate', 'Worker A'), turn: 12, replyPreview: 'Shared reply' },
+    { ...item('u1', 3, 'user', 'Prompt'), turn: 12, replyPreview: 'Shared reply' },
+    { ...item('d2', 2, 'delegate', 'Worker B'), turn: 12, replyPreview: 'Shared reply' },
+    { ...item('b1', 1, 'orchestrate', 'Batch'), turn: 12 },
+    { ...item('u2', 5, 'user', 'Inserted prompt'), turn: 12, replyPreview: 'Shared reply' },
+    { ...item('d4', 6, 'delegate', 'Worker C'), turn: 12, replyPreview: 'Shared reply' },
+    item('d3', 0, 'delegate', 'Unlinked'),
+  ]
+  const groups = api.groupDigestItems(entries)
+  assert.equal(groups.length, 3)
+  assert.equal(groups[0].kind, 'turn')
+  assert.deepEqual(Array.from(groups[0].userItems, row => row.id), ['u1', 'u2'])
+  assert.deepEqual(Array.from(groups[0].delegates, row => row.id), ['d2', 'd1', 'd4'])
+  assert.equal(groups[0].replyPreview, 'Shared reply')
+  assert.deepEqual(Array.from(groups[0].entries, row => row.id), ['d2', 'u1', 'd1', 'u2', 'd4'])
+  assert.equal(groups[0].replyItem.id, 'u2')
+  assert.deepEqual(Array.from(groups.slice(1), group => group.items[0].id), ['b1', 'd3'])
+  const delegateOnly = api.filterDigestItems(entries, '', 'delegate', true).visible
+  assert.equal(api.groupDigestItems(delegateOnly)[0].userItems.length, 0)
+})
+
+test('digest merges a user prompt turn with subsequent subagent-main turns into one chronological task chain', () => {
+  const entries = [
+    { ...item('d27', 1, 'delegate', 'Early worker'), turn: 27, replyPreview: 'Early reply' },
+    { ...item('u32', 2, 'user', 'Prompt 32'), turn: 32, replyPreview: 'Start 32' },
+    { ...item('d34', 3, 'delegate', 'Worker 34'), turn: 34, replyPreview: 'Mid 34' },
+    { ...item('d35', 4, 'delegate', 'Worker 35'), turn: 35, replyPreview: 'Final 35' },
+    { ...item('u36', 5, 'user', 'Prompt 36'), turn: 36, replyPreview: 'Start 36' },
+    { ...item('d37', 6, 'delegate', 'Worker 37'), turn: 37, replyPreview: 'Final 37' },
+    { ...item('b1', 7, 'orchestrate', 'Batch'), turn: 38 },
+  ]
+  const newestVisible = api.filterDigestItems(entries, '', 'all', true).visible
+  const newestBlocks = api.groupDigestChains(newestVisible, { allItems: entries, newest: true })
+  assert.deepEqual(Array.from(newestBlocks, block => block.id), ['b1', 'chain:36', 'chain:32', 'chain:27'])
+  assert.deepEqual(Array.from(newestBlocks[1].turns, group => group.turn), [36, 37])
+  assert.deepEqual(Array.from(newestBlocks[2].turns, group => group.turn), [32, 34, 35])
+  assert.deepEqual(Array.from(newestBlocks[3].turns, group => group.turn), [27])
+
+  const oldestVisible = api.filterDigestItems(entries, '', 'all', false).visible
+  const oldestBlocks = api.groupDigestChains(oldestVisible, { allItems: entries, newest: false })
+  assert.deepEqual(Array.from(oldestBlocks, block => block.id), ['chain:27', 'chain:32', 'chain:36', 'b1'])
+  assert.deepEqual(Array.from(oldestBlocks[1].turns, group => group.turn), [32, 34, 35])
+
+  const delegateOnly = api.filterDigestItems(entries, '', 'delegate', true).visible
+  const delegateBlocks = api.groupDigestChains(delegateOnly, { allItems: entries, newest: true })
+  assert.deepEqual(Array.from(delegateBlocks, block => [block.id, Array.from(block.turns, group => group.turn)]), [
+    ['chain:36', [37]],
+    ['chain:32', [34, 35]],
+    ['chain:27', [27]],
+  ])
+})
+
+test('digest delegates GFM Markdown, including tables, to the DSH native renderer', () => {
+  const markdown = '| Worker | Result |\n| --- | --- |\n| scout | ready |'
+  const openFile = () => {}
+  const tree = materializeComponents(api.DigestMarkdown({ value: markdown, t: key => key, openFile }))
+  const renderer = findNode(tree, node => node.type === 'dsh-markdown-text')
+  const delegate = findNode(tree, node => node.type === 'dsh-markdown-delegate')
+  assert.equal(renderer.props.text, markdown)
+  assert.equal(renderer.props.omitHtml, true)
+  assert.equal(renderer.props.labels.code.copyLabel, 'digest.copy')
+  assert.equal(renderer.props.labels.code.copiedLabel, 'digest.copied')
+  assert.equal(renderer.props.labels.footnotes, 'digest.markdownFootnotes')
+  assert.strictEqual(delegate.props.openFile, openFile)
+})
+
+test('digest file links resolve against the session and preserve line navigation', () => {
+  const requires = [...new Set([...source.matchAll(/require\((['"])([^'"]+)\1\)/g)].map(match => match[2]))].sort()
+  assert.deepEqual(requires, ['@deepseek-ai/dsh-client-ui-primitives/client', 'react', 'react-dom'])
+  const opened = [], registered = []
+  const { api: testApi } = loadClient()
+  const sidebarRight = { openTabs: [], openResource(...args) { opened.push(JSON.parse(JSON.stringify(args))) } }
+  const ctx = {
+    locale: {},
+    sessions: {
+      binding: sessionId => sessionId === 's1'
+        ? { session: { workingDirectory: () => '/workspace/s1' } }
+        : sessionId === 'win'
+          ? { session: { workingDirectory: () => 'D:\\AI workstation\\repo' } }
+          : undefined,
+    },
+    slots: {
+      inject(name, register) { return register() },
+      register(spec, component) { registered.push({ spec, component }); return () => {} },
+    },
+  }
+  const release = testApi.registerDigestTabs(ctx, { sidebarRight, sidebarRightTabs: { register: () => () => {} } }, () => {})
+  const tab = registered.find(entry => entry.spec.name === 'sidebar.right.pane.tab')
+  const injected = tab.spec.inject('s1')
+  injected.openFile('src/task.ts', { line: 35 })
+  injected.openFile('./src/other.ts')
+  tab.spec.inject('win').openFile('src/client/10-digest-sidebar.js', { line: 12 })
+  tab.spec.inject('s2').openFile('src/missing.ts')
+  assert.deepEqual(opened, [
+    ['dsh-resource://file/session/s1//workspace/s1/src/task.ts', { params: { line: 35 } }],
+    ['dsh-resource://file/session/s1//workspace/s1/src/other.ts'],
+    ['dsh-resource://file/session/win/D:/AI%20workstation/repo/src/client/10-digest-sidebar.js', { params: { line: 12 } }],
+  ])
+  assert.equal(testApi.digestFileAddress('s1', undefined, './src/rel.ts'), 'dsh-resource://file/session/s1/src/rel.ts')
+  release()
+  const { api: bareApi } = loadClient({ modules: { '@deepseek-ai/dsh-client-ui-primitives/client': null } })
+  const fallback = bareApi.DigestMarkdown({ value: 'plain fallback', t: key => key })
+  assert.equal(fallback.type, 'div')
+  assert.deepEqual(fallback.children, ['plain fallback'])
 })
 
 test('digest polling sends an incremental cursor and stops cleanly', async () => {
@@ -220,13 +351,15 @@ function renderSession() {
     },
   })
   const seen = []
-  const row = { ...item('u', 1, 'user', 'Prompt'), turn: 42 }
+  const row = { ...item('u1', 1, 'user', 'Prompt'), turn: 42, replyPreview: 'Main reply' }
+  const insertedPrompt = { ...item('u2', 2, 'user', 'Inserted prompt'), turn: 42, replyPreview: 'Main reply' }
   const props = {
     sessionId: 'active', t: key => api.zh[key],
     async call(method, input) {
       seen.push([method, input.itemId])
-      if (method === 'listDigest') return { headSeq: 1, items: [row] }
-      return { item: { ...row, sourceText: 'Source', replyText: 'Reply' } }
+      if (method === 'listDigest') return { headSeq: 2, items: [row, insertedPrompt] }
+      const selected = input.itemId === insertedPrompt.id ? insertedPrompt : row
+      return { item: { ...selected, sourceText: '# User text', replyText: '# Main reply' } }
     },
   }
   const render = (visible = true) => {
@@ -248,19 +381,110 @@ test('visible pane caches detail, locates via owner document and pauses when hid
   toggle()
   render()
   await tick()
-  const pane = render()
+  const pane = materializeComponents(render())
+  assert.equal(hasNestedButton(pane), false)
+  assert.ok(findNode(pane, node => node.type === 'div' && node.props.style?.justifyItems === 'end'))
+  assert.ok(findNode(pane, node => node.type === 'div' && node.props.style?.justifyItems === 'start'))
+  assert.equal(JSON.stringify(pane).split('# User text').length - 1, 1)
+  assert.equal(findNode(pane, node => node.type === 'h1'), undefined)
+  const replyButton = findNode(pane, node => node.type === 'button' && node.props['aria-expanded'] === false && JSON.stringify(node.children).includes('Main reply'))
+  assert.ok(replyButton)
+  replyButton.props.onClick()
+  render()
+  await tick()
+  const replyPane = materializeComponents(render())
+  assert.equal(findNode(replyPane, node => node.type === 'dsh-markdown-text')?.props.text, '# Main reply')
+  assert.ok(!JSON.stringify(replyPane).includes('# User text'))
   let target
-  pane.props.ref.current = { ownerDocument: { querySelector(selector) {
+  replyPane.props.ref.current = { ownerDocument: { querySelector(selector) {
     return { scrollIntoView: options => { target = [selector, options.block, options.behavior] } }
   } } }
-  const locate = findNode(pane, node => node.children.includes('定位到主对话 #42'))
+  const locate = findNode(replyPane, node => node.children.includes('定位到主对话 #42'))
   locate.props.onClick()
   assert.deepEqual(target, ['[data-chat-turn="42"]', 'start', 'smooth'])
   toggle()
   toggle()
   render()
-  assert.deepEqual(seen, [['listDigest', undefined], ['getDigestDetail', 'u']])
+  assert.deepEqual(seen, [['listDigest', undefined], ['getDigestDetail', 'u1'], ['getDigestDetail', 'u2']])
   render(false)
   assert.equal(intervals[0].cancelled, true)
   dispose()
+})
+
+test('task-chain rendering uses blockquote rail accents, high-contrast prompt borders and safe delivery collapse', async () => {
+  const slots = []
+  let index = 0
+  const { api } = loadClient({
+    useRef(value) { return slots[index++] ??= { current: value } },
+    useState(value) {
+      const slot = slots[index++] ??= { value }
+      return [slot.value, next => { slot.value = typeof next === 'function' ? next(slot.value) : next }]
+    },
+    useEffect(effect, deps) {
+      const slot = slots[index++] ??= {}
+      if (slot.deps && deps.every((value, i) => slot.deps[i] === value)) return
+      slot.cleanup?.()
+      slot.deps = deps
+      slot.cleanup = effect()
+    },
+  })
+  const rows = [
+    { ...item('u32', 1, 'user', 'Prompt 32'), turn: 32, replyPreview: 'Reply 32' },
+    { ...item('d34', 2, 'delegate', 'Worker 34'), turn: 34, replyPreview: 'Reply 34' },
+    { ...item('u36', 3, 'user', 'Prompt 36'), turn: 36, replyPreview: 'Reply 36' },
+    { ...item('d37', 4, 'delegate', 'Worker 37'), turn: 37, replyPreview: 'Final 37' },
+  ]
+  const props = {
+    sessionId: 'chain-ui', t: key => api.zh[key],
+    async call(method, input) {
+      if (method === 'listDigest') return { headSeq: 4, items: rows }
+      const selected = rows.find(row => row.id === input.itemId)
+      return { item: { ...selected, sourceText: `Source ${selected.id}`, replyText: `Reply ${selected.id}` } }
+    },
+  }
+  const render = () => {
+    index = 0
+    const pane = api.DigestSidebarBody({ ...props, useTabInfo: () => ({ tab: { visible: true } }) })
+    return materializeComponents(pane.type(pane.props))
+  }
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  render()
+  await tick()
+  const pane = render()
+  const articles = []
+  const collect = node => {
+    if (Array.isArray(node)) { node.forEach(collect); return }
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'article' && node.props['data-digest-chain']) articles.push(node)
+    ;(node.children ?? []).forEach(collect)
+  }
+  collect(pane)
+  assert.equal(articles.length, 2)
+  assert.deepEqual(Array.from(articles, node => node.props['data-digest-chain']), ['chain:36', 'chain:32'])
+  assert.match(articles[0].props.style.borderLeft, /^3px solid var\(--dsw-alias-link/)
+  assert.equal(articles[0].props.style.borderLeft, articles[1].props.style.borderLeft)
+  assert.equal(articles[0].props.style.background, undefined)
+  assert.equal(articles[0].props.style.borderRadius, undefined)
+  const chain36Turns = articles[0].children.filter(node => node?.props?.['data-digest-turn'] != null)
+  assert.deepEqual(Array.from(chain36Turns, node => node.props['data-digest-turn']), [36, 37])
+  assert.equal(chain36Turns[0].props.style.borderTop, undefined)
+  assert.match(chain36Turns[1].props.style.borderTop, /^1px dashed /)
+  const promptButton = findNode(articles[0], node => node.type === 'button' && JSON.stringify(node.children).includes('Prompt 36'))
+  assert.ok(promptButton)
+  assert.match(promptButton.props.style.border, /^1\.5px solid .*--dsw-alias-link/)
+  assert.match(promptButton.props.style.background, /--dsw-alias-link/)
+  const deliveryToggle = findNode(articles[0], node => node.type === 'button' && JSON.stringify(node.children).includes('子代理交付 · 1'))
+  assert.ok(deliveryToggle)
+  deliveryToggle.props.onClick()
+  const expandedPane = render()
+  const workerButton = findNode(expandedPane, node => node.type === 'button' && JSON.stringify(node.children).includes('Worker 37'))
+  assert.ok(workerButton)
+  workerButton.props.onClick()
+  render()
+  await tick()
+  const collapseToggle = findNode(render(), node => node.type === 'button' && JSON.stringify(node.children).includes('子代理交付 · 1'))
+  collapseToggle.props.onClick()
+  const collapsedPane = render()
+  assert.equal(findNode(collapsedPane, node => node.type === 'button' && JSON.stringify(node.children).includes('Worker 37')), undefined)
+  slots.forEach(slot => slot.cleanup?.())
 })

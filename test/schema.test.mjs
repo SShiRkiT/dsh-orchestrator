@@ -214,19 +214,19 @@ test('the raw stage-schema subset accepts object roots with the documented keywo
 
 test('the raw stage-schema subset rejects shapes it would otherwise silently ignore', () => {
   // Root object-ness is enforced for stage schemas specifically.
-  assert.throws(() => assertObjectSchema({ type: 'array', items: { type: 'string' } }), /type must be "object"/)
+  assert.throws(() => assertObjectSchema({ type: 'array', items: { type: 'string' } }), /schema\.type 必须为 "object"/)
   const cases = [
-    [{ properties: {} }, /properties is not supported without "type" or "oneOf"/],
-    [{ type: 'object', 'x-unknown': true }, /x-unknown is not a supported keyword/],
-    [{ type: 'object', properties: { a: { type: 'object' } }, required: ['a', 'b'] }, /required names "b"/],
-    [{ type: 'object', properties: {}, additionalProperties: 'no' }, /additionalProperties must be a boolean/],
-    [{ oneOf: [{ type: 'string' }] }, /at least two schemas/],
-    [{ type: 'object', oneOf: [{ type: 'object' }, { type: 'null' }] }, /cannot combine/],
-    [{ type: 'string', enum: [1] }, /enum must be a non-empty array of string values/],
-    [{ type: 'string', default: undefined }, /default must be a lossless JSON value/],
-    [{ type: 'string', examples: [() => 1] }, /examples must be a lossless JSON value/],
-    [{ type: 'object', properties: {}, enum: [{}] }, /enum is only supported on scalar types/],
-    [{ type: 'array', const: [] }, /const is only supported on scalar types/],
+    [{ properties: {} }, /properties 需要配合 "type" 或 "oneOf" 使用/],
+    [{ type: 'object', 'x-unknown': true }, /x-unknown 不是受支持的关键字/],
+    [{ type: 'object', properties: { a: { type: 'object' } }, required: ['a', 'b'] }, /required 引用了未在 properties 中声明的字段 "b"/],
+    [{ type: 'object', properties: {}, additionalProperties: 'no' }, /additionalProperties 必须是布尔值/],
+    [{ oneOf: [{ type: 'string' }] }, /oneOf 必须是至少包含两个 schema 的数组/],
+    [{ type: 'object', oneOf: [{ type: 'object' }, { type: 'null' }] }, /不能同时包含 "type" 和 "oneOf"/],
+    [{ type: 'string', enum: [1] }, /enum 必须是由 string 值组成的非空数组/],
+    [{ type: 'string', default: undefined }, /default 必须是无损 JSON 值/],
+    [{ type: 'string', examples: [() => 1] }, /examples 必须是无损 JSON 值/],
+    [{ type: 'object', properties: {}, enum: [{}] }, /enum 仅支持用于标量类型/],
+    [{ type: 'array', const: [] }, /const 仅支持用于标量类型/],
   ]
   for (const [schema, pattern] of cases) {
     assert.throws(() => assertSupportedSchema(schema), (error) => error instanceof SchemaError && pattern.test(error.message))
@@ -243,16 +243,16 @@ test('validateJsonSchemaValue reports type, required and additionalProperties vi
     required: ['answer'],
     additionalProperties: false,
   }
-  assert.match(validateJsonSchemaValue(schema, { answer: 'x' }).join('\n'), /value\.answer must be a integer/)
-  assert.match(validateJsonSchemaValue(schema, {}).join('\n'), /missing required property "answer"/)
-  assert.match(validateJsonSchemaValue(schema, { answer: 1, mode: 'other' }).join('\n'), /must be one of/)
-  assert.match(validateJsonSchemaValue(schema, { answer: 1, extra: true }).join('\n'), /not a declared property/)
+  assert.match(validateJsonSchemaValue(schema, { answer: 'x' }).join('\n'), /value\.answer 必须是 integer 类型/)
+  assert.match(validateJsonSchemaValue(schema, {}).join('\n'), /value 缺少必填属性 "answer"/)
+  assert.match(validateJsonSchemaValue(schema, { answer: 1, mode: 'other' }).join('\n'), /value\.mode 必须是 \["fast","slow"\] 之一/)
+  assert.match(validateJsonSchemaValue(schema, { answer: 1, extra: true }).join('\n'), /value 包含未声明的属性 "extra"/)
 })
 
 test('oneOf requires exactly one matching branch', () => {
   const schema = { oneOf: [{ type: 'string' }, { type: 'integer' }] }
   assert.deepEqual(validateJsonSchemaValue(schema, 'x'), [])
-  assert.deepEqual(validateJsonSchemaValue(schema, [], 'value'), ['value must match exactly one oneOf branch (matched 0)'])
+  assert.deepEqual(validateJsonSchemaValue(schema, [], 'value'), ['value 必须恰好匹配一个 oneOf 分支（实际匹配 0 个）'])
   const overlapping = { oneOf: [{ type: 'integer' }, { type: 'number' }] }
-  assert.match(validateJsonSchemaValue(overlapping, 1).join('\n'), /matched 2/)
+  assert.match(validateJsonSchemaValue(overlapping, 1).join('\n'), /实际匹配 2 个/)
 })

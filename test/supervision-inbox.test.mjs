@@ -317,3 +317,67 @@ test('first-step pure supervision still binds todo gate and rejects stale-only f
   const staleFirst = await rig.invoke([rig.notice], { step: 1, turn: 2 })
   assert.equal(staleFirst.kind, 'reject')
 })
+
+test('createSupervision patrol notices follow live getLocale switch and rebuildNotice preserves English', async () => {
+  let current = 'zh'
+  const env = makeEnv({ mode: 'idle' })
+  let msgSeq = 0
+  const events = [
+    { type: 'turn/start', seq: 1, data: {} },
+    { type: 'assistant/message', seq: 2, data: { message: { content: [{ type: 'text', text: 'implementing parser' }] } } },
+    { type: 'tool/call', seq: 3, data: { name: 'read', arguments: '{}' } },
+  ]
+  env.ctx.sessions.get = () => ({ log: events })
+  const s = createSupervision({
+    ctx: env.ctx,
+    config: { superviseEnabled: true, superviseIntervalSeconds: 0.001, superviseUnlimited: true },
+    logger: { warn: () => {} },
+    getLocale: () => current,
+    loadLlm: async () => ({ createUserMessage: (input) => ({ ...input, id: input.id ?? `i18n-${++msgSeq}` }) }),
+  })
+  const delivered = []
+  env.parent.followup = (m) => { delivered.push(m); env.inbox.nextTurn.push(m) }
+  env.parent.inject = (m) => { delivered.push(m); env.inbox.nextStep.push(m) }
+  const waitPastInterval = () => new Promise((resolve) => setTimeout(resolve, 25))
+
+  s.supervisor.track({ childId: 'c1', parentId: 'p1', startedAt: Date.now() - 10_000 })
+  await waitPastInterval()
+  await s.supervisor.inspectNow('c1', { urgent: true })
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0].content[0].text, /[\u4e00-\u9fff]/)
+
+  current = 'en'
+  env.inbox.nextTurn.length = 0 // consume the zh notice so parent pending dedupe clears
+  s.supervisor.forget('c1')
+  s.supervisor.track({ childId: 'c1', parentId: 'p1', startedAt: Date.now() - 10_000 })
+  await waitPastInterval()
+  await s.supervisor.inspectNow('c1', { urgent: true })
+  assert.equal(delivered.length, 2)
+  const enText = delivered[1].content[0].text
+  assert.match(enText, /\[Plugin supervision \| Check 1/)
+  assert.match(enText, /Subagent/)
+  assert.match(enText, /Running/)
+  assert.match(enText, /A\) On track/)
+  assert.doesNotMatch(enText, /[\u4e00-\u9fff]/)
+
+  // Saved zh-era notice without composeMeta.locale recomposes in live English.
+  const legacy = {
+    id: 'legacy-zh-notice',
+    content: [{ type: 'text', text: delivered[0].content[0].text }],
+    source: { kind: SUPERVISE_SOURCE_KIND, senderSessionId: 'c1', childIds: ['c1'] },
+  }
+  s.pendingNoticeMeta.set(legacy.id, {
+    parentId: 'p1',
+    rowsByChildId: new Map([['c1', { childId: 'c1', label: 'parser', startedAt: Date.now() - 10_000 }]]),
+    composeMeta: { now: Date.now(), index: 1, max: 3 },
+  })
+  const rebuilt = s.rebuildNotice(legacy, ['c1'], 'p1')
+  assert.match(rebuilt.content[0].text, /\[Plugin supervision \| Check 1/)
+  assert.match(rebuilt.content[0].text, /A\) On track/)
+  assert.doesNotMatch(rebuilt.content[0].text, /[\u4e00-\u9fff]/)
+
+  // No saved metadata: noticeMetaFor falls back to live log summaries in current locale.
+  const fallbackRebuilt = s.rebuildNotice({ ...legacy, id: 'unknown-meta' }, ['c1'], 'p1')
+  assert.doesNotMatch(fallbackRebuilt.content[0].text, /[\u4e00-\u9fff]/)
+  s.supervisor.forget('c1')
+})

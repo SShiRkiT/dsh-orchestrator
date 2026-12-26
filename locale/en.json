@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Orchestrator",
+    "description": "Main agent that plans and delegates work; orchestrate fans out with pipelines, worktree isolation, structured results, and log-based supervision.",
+    "detail": "README.md"
+  }
+}

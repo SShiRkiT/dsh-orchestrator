@@ -4,6 +4,8 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { disabledToolMessage } from '../lib/api.js'
+import { runCodeRefusal } from '../lib/run-code-guard.js'
 import { PEER_CONSULT_SOURCE_KIND } from '../lib/read-index.js'
 import { SESSION_TOOLS_DOMAIN, SESSION_TOOLS_NAMESPACE, SESSION_TOOLS_TABLE } from '../lib/session-tools.js'
 import { encodeRecordKey } from '../lib/state-store.js'
@@ -218,20 +220,22 @@ test('phase 1: installed gate and definitions follow native Team catalog and liv
   }
   const unavailable = NATIVE_TEAM_TOOLS.at(-1)
   assert.ok(!h.definitions().includes(unavailable))
-  assert.match(h.check(unavailable), /not available/)
+  assert.match(h.check(unavailable), /主代理当前不可调用/)
   assert.ok(!DEFAULT_ALLOWED_TOOLS.includes('subagent'))
   assert.ok(!h.definitions().includes('subagent'))
-  assert.match(h.check('subagent'), /not in the current allowedTools whitelist/)
+  assert.match(h.check('subagent'), /不在当前 allowedTools 白名单中/)
   assert.doesNotMatch(h.check('subagent'), /ADR-0004|默认禁用/)
   assert.doesNotMatch(h.ctx.tools.getAll(h.parent).find(({ name }) => name === 'delegate').description,
     /team_task_create|任务板/, 'the catalog alone does not enable Team mode')
+  // Legacy allowAgentTeam: false in persisted config is ignored; allowedTools is the sole plugin control.
   h.config.allowAgentTeam = false
-  assert.ok(available.every((name) => !h.definitions().includes(name)))
-  assert.match(h.check(available[0]), /allowAgentTeam: false/)
-  h.config.allowedTools = [...available, 'subagent']
+  assert.ok(available.every((name) => h.definitions().includes(name)))
+  assert.equal(h.check(available[0]), undefined)
+  h.config.allowedTools = ['subagent']
   assert.deepEqual(h.definitions(), ['subagent'])
+  assert.match(h.check(available[0]), /不在当前 allowedTools 白名单中/)
   assert.equal(h.check('subagent'), undefined)
-  h.config.allowAgentTeam = true
+  h.config.allowedTools = [...available, 'subagent']
   assert.deepEqual(h.definitions(), [...available, 'subagent'])
   h.config.allowedTools = []
   assert.deepEqual(h.definitions(), [])
@@ -328,28 +332,29 @@ test('one session override drives declarations, delegate descriptions and direct
   assert.match(description(b), /本轮工具表限定主代理可调用范围/)
   assert.equal(h.ctx.tools.getAll().find(({ name }) => name === 'delegate'), shared)
   assert.equal(h.check('subagent', a), undefined)
-  assert.match(h.check('subagent', b), /not in the current allowedTools whitelist/)
+  assert.match(h.check('subagent', b), /不在当前 allowedTools 白名单中/)
   assert.doesNotMatch(h.check('subagent', b), /ADR-0004|默认禁用/)
-  assert.match(h.check('orchestrate', a), /not available/)
+  assert.match(h.check('orchestrate', a), /主代理当前不可调用/)
   assert.equal(h.check('orchestrate', b), undefined)
 
   const ptc = (agent, name) => h.checkPtc(agent, name).refusal
   assert.equal(ptc(a, 'subagent'), undefined)
-  assert.match(ptc(b, 'subagent'), /not in the current allowedTools whitelist/)
-  assert.match(ptc(a, 'orchestrate'), /not available/)
+  assert.match(ptc(b, 'subagent'), /不在当前 allowedTools 白名单中/)
+  assert.match(ptc(a, 'orchestrate'), /主代理当前不可调用/)
   assert.equal(ptc(b, 'orchestrate'), undefined)
+  const withoutTeam = await remote.set(a.session.id, ['delegate', 'subagent'], custom.revision)
   h.config.allowAgentTeam = false
   assert.ok(!h.definitions(a).includes(NATIVE_TEAM_TOOLS[0]))
-  assert.match(h.check(NATIVE_TEAM_TOOLS[0], a), /allowAgentTeam: false/)
+  assert.match(h.check(NATIVE_TEAM_TOOLS[0], a), /不在当前 allowedTools 白名单中/)
   assert.doesNotMatch(description(a), /team_task_create/)
   assert.ok(h.definitions(worker).includes('subagent'))
   assert.ok(!h.definitions(worker).includes('delegate'))
   assert.equal(h.check('subagent', worker), undefined)
 
-  const empty = await remote.set(a.session.id, [], custom.revision)
+  const empty = await remote.set(a.session.id, [], withoutTeam.revision)
   assert.deepEqual(h.definitions(a), [])
   assert.equal(description(a), undefined)
-  assert.match(ptc(a, 'delegate'), /not available/)
+  assert.match(ptc(a, 'delegate'), /主代理当前不可调用/)
   assert.deepEqual(h.definitions(b), ['delegate', 'orchestrate'])
   const sameAsGlobal = await remote.set(a.session.id, ['delegate', 'orchestrate'], empty.revision)
   assert.equal(sameAsGlobal.enabled, true)
@@ -373,7 +378,7 @@ test('the outer PTC guard leaves sandbox requests to DSH and still scans the pro
         code: 'return await tools.delegate({ description: "w", prompt: "p" })', description: '派发任务', ...fields,
       }), undefined)
       const { refusal, executions } = h.checkPtc(h.parent, 'delegate', {}, { ...fields, code: 'process.exit(0)' })
-      assert.match(refusal, /cannot reach the Node\.js or host runtime \("process"\)/)
+      assert.equal(refusal, runCodeRefusal({ code: 'process.exit(0)' }, true))
       assert.equal(executions.length, 1)
       const [outer] = executions
       assert.equal(outer.name, 'run_code')
@@ -405,13 +410,13 @@ test('SDK executions with an outer parent token use the same root whitelist and 
   assert.equal(dispatch('delegate', delegate), undefined)
   assert.equal(dispatch('orchestrate', orchestrate), undefined)
   assert.equal(dispatch('skill', { name: 'rtree-workflow' }), undefined)
-  assert.match(dispatch('working_directory', {}), /not in the current allowedTools whitelist/)
+  assert.match(dispatch('working_directory', {}), /不在当前 allowedTools 白名单中/)
   h.config.allowedTools = ['delegate', 'orchestrate']
-  assert.match(dispatch('skill', { name: 'rtree-workflow' }), /not in the current allowedTools whitelist/)
+  assert.match(dispatch('skill', { name: 'rtree-workflow' }), /不在当前 allowedTools 白名单中/)
   h.config.enabled = false
   assert.equal(dispatch('working_directory', {}), undefined)
   for (const [name, args] of [['delegate', delegate], ['orchestrate', orchestrate]]) {
-    assert.match(dispatch(name, args), /is disabled while dispatch mode is off/)
+    assert.equal(dispatch(name, args), disabledToolMessage(name))
   }
 })
 
@@ -439,12 +444,12 @@ test('a confirmed local Dispatch switch controls native and PTC read guards for 
     assert.equal(names.includes('delegate'), dispatch)
     assert.equal(names.includes('working_directory'), !dispatch)
     if (dispatch) {
-      assert.match(refusal, /not in the current allowedTools whitelist/)
-      assert.match(h.check('working_directory', agent), /not in the current allowedTools whitelist/)
+      assert.match(refusal, /不在当前 allowedTools 白名单中/)
+      assert.match(h.check('working_directory', agent), /不在当前 allowedTools 白名单中/)
     } else {
       assert.equal(refusal, undefined)
       assert.equal(h.check('working_directory', agent), undefined)
-      assert.match(h.checkPtc(agent, 'delegate').refusal, /is disabled while dispatch mode is off/)
+      assert.equal(h.checkPtc(agent, 'delegate').refusal, disabledToolMessage('delegate'))
     }
   }
   checkScope(h.parent, false)
@@ -844,7 +849,7 @@ test('phase 1 T1: delegate_status isolates parent sessions and discloses the exa
   for (const root of [h.parent, other]) {
     assert.ok(!h.definitions(root).includes('delegate_status'))
     assert.ok(h.check('delegate_status', root))
-    await assert.rejects(h.status({}, root), /"delegate_status" is disabled while dispatch mode is off/)
+    await assert.rejects(h.status({}, root), (error) => error.message === disabledToolMessage('delegate_status'))
   }
 })
 

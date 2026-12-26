@@ -1045,18 +1045,17 @@ test('a lightweight getAll/get registry keeps get and getAll projection identity
   dispose()
 })
 
-test('O1: registered() keeps the main run_code exception, Team gating and disabled-scope policy aligned with getAll', () => {
+test('O1: registered() keeps the main run_code exception, whitelist gating and disabled-scope policy aligned with getAll', () => {
   const { tools, entries } = registryTools({ names: [...HOST_SURFACE, 'run_code'] })
   const rawRunCode = { name: 'run_code', description: 'PTC transport' }
   entries.set('run_code', rawRunCode)
   entries.set('team_task_create', { name: 'team_task_create', description: 'host Team creation' })
-  let allowTeam = true
+  let allowed = ['delegate', 'team_task_create']
   let enabled = true
   const dispose = installToolSurface({
     tools,
-    allowed: ['delegate', 'team_task_create'],
+    allowed: () => allowed,
     enabled: () => enabled,
-    allowAgentTeam: () => allowTeam,
     shadow: [['run_code', 'ops_run_code']],
   })
   assert.equal(tools.registered('run_code', mainAgent), rawRunCode)
@@ -1065,12 +1064,12 @@ test('O1: registered() keeps the main run_code exception, Team gating and disabl
   assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
   assert.equal(tools.registered('team_task_create', mainAgent), entries.get('team_task_create'))
 
-  allowTeam = false
+  allowed = ['delegate']
   assert.equal(tools.registered('team_task_create', mainAgent), undefined)
   assert.equal(tools.registrations.get('team_task_create', mainAgent), undefined)
   assert.equal(namesOf(tools.registrations.getAll(mainAgent)).includes('team_task_create'), false)
 
-  allowTeam = true
+  allowed = ['delegate', 'team_task_create']
   enabled = false
   assert.equal(tools.registered('delegate', mainAgent), undefined)
   assert.equal(tools.registered('run_code', mainAgent), rawRunCode)

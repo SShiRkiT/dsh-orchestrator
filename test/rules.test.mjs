@@ -17,6 +17,7 @@ import {
   SCENARIO_ROUTING_REPLACEMENT,
   SCENARIO_ROUTING_RETIREMENT,
   dispatchRule,
+  liveToolGuidanceFor,
   mainAgentRule,
   toolGuidanceFor,
 } from '../lib/rules.js'
@@ -81,6 +82,27 @@ test('toolGuidanceFor returns frozen complete guidance for the four orchestrator
     assert.strictEqual(toolGuidanceFor(name), guidance, 'static guidance keeps a cache-friendly identity')
   }
   assert.equal(seen.size, GUIDED_TOOLS.length)
+})
+
+test('liveToolGuidanceFor keeps one frozen identity with live text/retirement getters and static section/order', () => {
+  let locale = 'zh'
+  for (const name of GUIDED_TOOLS) {
+    const live = liveToolGuidanceFor(name, () => locale)
+    assert.ok(Object.isFrozen(live))
+    assert.deepEqual(Object.keys(live).sort(), ['order', 'retirement', 'section', 'text'])
+    assert.equal(live.section, TOOL_GUIDANCE_SECTION_PREFIX + name)
+    assert.equal(live.order, 'TOOL_SUBAGENT')
+    assert.equal(live.text, toolGuidanceFor(name, 'zh').text)
+    assert.match(live.text, /[\u4e00-\u9fff]/)
+    locale = 'en'
+    assert.equal(live.text, toolGuidanceFor(name, 'en').text)
+    assert.equal(live.retirement, toolGuidanceFor(name, 'en').retirement)
+    assert.doesNotMatch(live.text, /[\u4e00-\u9fff]/)
+    locale = 'zh'
+    assert.equal(live.text, toolGuidanceFor(name, 'zh').text)
+  }
+  assert.equal(liveToolGuidanceFor('unknown', () => locale), undefined)
+  assert.equal(liveToolGuidanceFor(null), undefined)
 })
 
 test('toolGuidanceFor is undefined for unknown and non-string names', () => {

@@ -2,7 +2,7 @@
 
 [首页](../README.zh.md) · [English](configuration.md) · [使用指南](guide.zh.md) · [工具参数](tools.zh.md)
 
-以下是插件全部 **25 项全局配置键**。调度面板中的「仅当前会话」会覆盖本会话的 **21 项面板设置**，不会修改全局默认。主代理模型仍在 DSH 中选择。独立右侧栏组件「调度原话与交付」（`orchestrator-digest`）可在 DSH 插件页单独启用或停用。
+以下是插件全部 **25 项全局配置键**。调度面板中的「仅当前会话」会覆盖本会话的 **22 项面板设置**，不会修改全局默认。主代理模型仍在 DSH 中选择。独立右侧栏组件「调度原话与交付」（`orchestrator-digest`）可在 DSH 插件页单独启用或停用。
 
 ## 主代理工具
 
@@ -11,9 +11,9 @@
 | `enabled` | `true` | 启用调度。关闭后恢复常规工具，不能新建委派和编排。 |
 | `allowedTools` | 未设置 | 指定数组会替换默认白名单，`[]` 表示清空。 |
 | `mainAgentCollaborationEnabled` | `false` | 允许主代理在权限范围内参与执行，可能增加调用和写入冲突。 |
-| `allowAgentTeam` | `true` | 允许使用已注册的任务板工具。关闭优先于白名单，不切换宿主团队模式。 |
+| `immediateConfigApply` | `false` | 关闭时将提示词与工具列表变更延后至当前回合结束再刷新以保缓存；开启后立即刷新并向运行中主代理注入下一步提醒。 |
 
-默认白名单包括以下 10 项，另按 `allowAgentTeam` 补入已注册的 `team_task_*` 任务板工具。
+默认白名单包括以下 10 项，另自动补入已注册的 `team_task_*` 任务板工具（原生 Team 工具由宿主官方 Team 开关与 `allowedTools` 直接控制，原独立 `allowAgentTeam` 门禁键已退役）。
 
 | 用途 | 工具 |
 | --- | --- |
@@ -31,14 +31,14 @@
 | `childIdleTimeoutMinutes` | `5` | 闲置归档时限，0–525600 分钟。`0` 不再自动归档。 |
 | `worktreeIsolationEnabled` | `true` | 自动模式下，Git 写任务使用独立工作树。 |
 | `deleteWorktreeAfterMerge` | `false` | 合回时默认保留目录和分支。单次 `deleteAfterMerge` 优先。 |
-| `delegateInheritContextEnabled` | `false` | 新建委派时复制主会话已结束的轮次。 |
+| `delegateInheritContextEnabled` | `false` | 新建委派时复制派发前已记录的主会话历史（DSH 0.4.0-alpha.2 起含当前轮次已完成步骤）。 |
 | `peerReadOnlyConsultEnabled` | `false` | 同父子代理可共享已读文件的位置索引并互相咨询。 |
 
 `strict` 优先复用模型、预设和执行环境兼容的闲置子代理。`independent` 禁止手工唤醒已结束的委派，但允许向运行中的任务补充消息。更改策略或延长时限不会恢复已归档的子代理。
 
 自 v2.1.0 起 `readOnly` 参数常驻开放（旧持久化配置中的退役键 `readOnlyEnabled` 读取时静默忽略）。只读任务显式传 `readOnly: true` 并省略或传空 `writeScope`，不占写租约、不建工作树；该声明属于插件治理层约定，而非物理只读挂载、文件属性或 OS ACL。
 
-开启历史继承后，已结束的轮次会发送给子代理使用的模型服务商，可能增加输入费用。独立 Agent Preset 不继承历史。若宿主不支持 `fork`，可关闭继承后再试。此项不影响 `send_message` 或 `orchestrate`。
+开启历史继承后，派发前已记录的主会话历史（不含正在执行的当前步骤）会发送给子代理使用的模型服务商，可能增加输入费用。独立 Agent Preset 不继承历史。若宿主不支持 `fork`，可关闭继承后再试。此项不影响 `send_message` 或 `orchestrate`。
 
 ## 模型与情形
 

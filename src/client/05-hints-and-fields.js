@@ -1510,6 +1510,7 @@ const moreFields = [
   ['mainAgentCollaborationEnabled', 'collaboration'],
   ['worktreeIsolationEnabled', 'worktreeIsolation'],
   ['deleteWorktreeAfterMerge', 'deleteWorktreeAfterMerge'],
+  ['immediateConfigApply', 'immediateConfigApply'],
   ['delegateInheritContextEnabled', 'delegateInheritContext'],
   ['peerReadOnlyConsultEnabled', 'peerReadOnlyConsult'],
 ]

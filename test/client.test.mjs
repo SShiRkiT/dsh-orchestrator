@@ -214,6 +214,7 @@ const fakeWindow = {
       mod = def.factory((id) => {
         if (id === 'react') return React
         if (id === 'react-dom') return ReactDOM
+        if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return { MarkdownDelegateProvider: ({ children }) => children, MarkdownText: () => null }
         throw new Error('unexpected require ' + id)
       })
     },
@@ -439,8 +440,8 @@ test('apply registers only the picker in input.right and keeps model catalog acc
     assert.ok(zh[key].trim(), `missing zh text for ${key}`)
     assert.ok(en[key].trim(), `missing en text for ${key}`)
   }
-  assert.match(zh['allowed.teamDisabled'], /调度模式下禁止主代理调用原生 Team 任务板工具/)
-  assert.match(en['allowed.teamDisabled'], /In dispatch mode, the main agent cannot call native Team task-board tools/)
+  assert.equal(zh['allowed.teamDisabled'], undefined)
+  assert.equal(en['allowed.teamDisabled'], undefined)
   assert.equal(zh['allowed.nativeBlocked'], undefined)
   assert.equal(en['allowed.nativeBlocked'], undefined)
   assert.equal(regs[0].opts.locale, 'orchestrator')
@@ -1065,7 +1066,7 @@ test('delegate history uses the shared accessible Switch with bilingual history 
     assert.equal(setting.props.label, dictionary['delegateInheritContext.label'])
     assert.equal(setting.props.hint, dictionary['delegateInheritContext.hint'])
     assert.match(setting.props.label, language === 'zh' ? /新建 delegate 子代理.*主会话历史/ : /new delegate subagents/i)
-    assert.match(setting.props.hint, language === 'zh' ? /已完成轮次.*本轮信息由任务提示携带/ : /completed turns only.*task prompt carries the current turn/)
+    assert.match(setting.props.hint, language === 'zh' ? /派发前已记录的父会话历史.*当前轮次已完成步骤/ : /parent history recorded before dispatch.*completed steps of the current turn/)
     assert.match(setting.props.hint, language === 'zh' ? /服务商.*增加首轮输入.*可能降低缓存命中率/ : /provider.*increases initial input.*may reduce cache hits/)
     assert.match(setting.props.hint, language === 'zh'
       ? /缓存输入收费.*即使命中缓存.*主会话历史越长.*首轮费用/
@@ -1225,7 +1226,7 @@ test('native subagent is unchecked by default, renders an ordinary enabled row a
   ])
 
   const orch = fakeScope({
-    initial: { allowedTools: ['subagent'], allowAgentTeam: false, toolCatalog: ['subagent', ...T.NATIVE_TEAM_TOOLS] },
+    initial: { allowedTools: ['subagent'], toolCatalog: ['subagent', ...T.NATIVE_TEAM_TOOLS] },
   })
   const page = mountPluginPage({ orch })
   await flushPage()
@@ -1560,7 +1561,7 @@ test('a rejected write is reported without dropping the stored state', async () 
 
 const settleSessionPanel = () => new Promise((resolve) => setImmediate(resolve))
 const sessionDefaults = (allowedTools = []) => ({
-  enabled: true, worktreeIsolationEnabled: true, deleteWorktreeAfterMerge: false, delegateInheritContextEnabled: false,
+  enabled: true, worktreeIsolationEnabled: true, deleteWorktreeAfterMerge: false, delegateInheritContextEnabled: false, immediateConfigApply: false,
   peerReadOnlyConsultEnabled: false,
   mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
   workerRoute: null, workerAgentPreset: '', scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
@@ -1621,7 +1622,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
         assert.deepEqual(plain(contribution.descriptors), plain(expected))
         assert.deepEqual(plain(contribution.descriptors.map(({ method }) => method)), [
           'get', 'set', 'setConfig', 'clear', 'getWorkspaceRouting', 'setWorkspaceRouting',
-          'getToolCatalog', 'getSessionGovernance',
+          'getToolCatalog', 'getSessionGovernance', 'setClientLocale',
         ])
         for (const [i, descriptor] of expected.entries()) {
           const client = contribution.descriptors[i]
@@ -1630,6 +1631,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
             const parse = client.parameters[j].codec.create().parse
             const sample = {
               sessionId: 'S1', allowedTools: ['a', 'a', 'b'], expectedRevision: 1,
+              locale: 'en-US',
               config: workspace ? { enabled: true, entries: [workspaceEntry] }
                 : { allowedTools: ['a', 'b'], peerReadOnlyConsultEnabled: false },
             }[param.name]
@@ -1639,6 +1641,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
           const parse = client.result.create().parse
           const sample = descriptor.method === 'getToolCatalog' ? catalogResult
             : descriptor.method === 'getSessionGovernance' ? governanceResult()
+              : descriptor.method === 'setClientLocale' ? { locale: 'en' }
               : workspace ? workspaceState('S1') : sessionState('S1', false)
           assert.deepEqual(plain(parse(fromWire(sample))), descriptor.result.create().parse(sample))
           assert.throws(() => parse(fromWire({ ...sample, unexpected: true })), { name: 'TypeError' })
@@ -2917,6 +2920,7 @@ test('more settings has a centered body portal and dismisses independently by Es
     'mainAgentCollaborationEnabled',
     'worktreeIsolationEnabled',
     'deleteWorktreeAfterMerge',
+    'immediateConfigApply',
   ])
   const backdrop = {}
   overlay.props.onClick({ target: {}, currentTarget: backdrop })
@@ -5352,7 +5356,7 @@ function expandedNodes(tree, out = [], seen = new Set()) {
 }
 
 const HIDDEN_GLOBAL_FIELDS = [
-  'allowAgentTeam', 'superviseEnabled', 'superviseNotifyOnNoProgress', 'restoreTodoOnSupervision',
+  'superviseEnabled', 'superviseNotifyOnNoProgress', 'restoreTodoOnSupervision',
 ]
 
 const styleValues = (list) => {
@@ -5394,7 +5398,7 @@ test('the plugin page lays out six cards with the five advanced switches inline 
     .map((node) => node.props['data-setting']), [
     'enabled',
     'mainAgentCollaborationEnabled',
-    'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge', 'delegateInheritContextEnabled', 'peerReadOnlyConsultEnabled',
+    'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge', 'immediateConfigApply', 'delegateInheritContextEnabled', 'peerReadOnlyConsultEnabled',
   ])
   // The four backend-owned fields never get a control of their own anywhere on this surface.
   for (const hidden of HIDDEN_GLOBAL_FIELDS) {
@@ -5546,6 +5550,7 @@ test('global fields stage and save through one global batch', async () => {
     { op: 'set', path: ['peerReadOnlyConsultEnabled'], value: true },
     { op: 'set', path: ['mainAgentCollaborationEnabled'], value: true },
     { op: 'set', path: ['delegateInheritContextEnabled'], value: true },
+    { op: 'set', path: ['immediateConfigApply'], value: true },
     { op: 'set', path: ['workerAgentPreset'], value: 'reviewer' },
     { op: 'set', path: ['scenarioRoutingEnabled'], value: true },
     { op: 'set', path: ['scenarioRoutingEntries'], value: [{ enabled: true, scenario: 'scenarioRouting.preset.batch', provider: 'provider', model: 'rpc', reasoningEffort: 'high' }] },
@@ -5555,7 +5560,7 @@ test('global fields stage and save through one global batch', async () => {
   assert.deepEqual(ops.filter((op) => op.path[0] === 'allowedTools'), [
     { op: 'set', path: ['allowedTools'], value: ['delegate'] },
   ])
-  assert.equal(ops.length, 12)
+  assert.equal(ops.length, 13)
   assert.equal(ops.some((op) => op.path[0] === 'superviseMaxNoticesPerChild'), false)
   assert.deepEqual(plain(official.calls), [{
     ops: [{ op: 'set', path: ['defaultModel'], value: { provider: 'provider', model: 'rpc' } }], expected: 1,
@@ -5618,7 +5623,7 @@ test('the plugin page reads the same global state the conversation panel reads',
   page.unmount()
 })
 
-test('the plugin allowed-tools block searches, counts and keeps the read-only Team rows greyed out', async () => {
+test('the plugin allowed-tools block searches, counts and keeps Team rows writable even with legacy allowAgentTeam: false', async () => {
   // The host publishes its live tool catalog on the config; the Team tools only exist there.
   const orch = fakeScope({
     initial: { allowedTools: ['delegate'], allowAgentTeam: false, toolCatalog: [...T.NATIVE_TEAM_TOOLS] },
@@ -5641,10 +5646,10 @@ test('the plugin allowed-tools block searches, counts and keeps the read-only Te
   search.props.onChange({ target: { value: '' } })
   assert.equal(rows().length, 14)
   assert.equal(countText(), T.fillTemplate('pluginPage.toolsCount', { allowed: 1, visible: 14, total: 14 }))
-  // Team tools stay visible but unwritable while the backend switch is off.
+  // Team tools stay visible and writable because allowAgentTeam is retired.
   const teamRow = nodes(panel.tree).find((node) => T.NATIVE_TEAM_TOOLS.includes(node.props?.['data-tool']))
   assert.ok(teamRow)
-  assert.equal(nodes(teamRow).find((node) => node.type === 'input').props.disabled, true)
+  assert.equal(nodes(teamRow).find((node) => node.type === 'input').props.disabled, false)
   // The block carries no session switch and no secondary dialog trigger.
   assert.equal(nodes(panel.tree).some((node) => node.props?.['data-action'] === 'more-settings'), false)
   assert.equal(nodes(panel.tree).some((node) => node.props?.['data-scope'] === 'session-tools'), false)
@@ -6063,11 +6068,13 @@ test('both read-only codecs reject missing and extra nested fields, malformed va
 })
 
 function registeredClient(test, service, scope = fakeScope()) {
-  const slots = new Map(), listeners = new Map(), effects = []
+  const slots = new Map(), listeners = new Map(), remoteListeners = new Map(), effects = []
   mod.apply({
     effect: setup => effects.push(setup()), locale: { register() {} },
     configForms: { get: name => name === 'orchestrator' ? scope : undefined },
-    remote: { $mount: async () => () => {}, orchestratorSession: service,
+    remote: { $mount: async () => () => {},
+      $on(event, fn) { remoteListeners.set(event, fn); return () => remoteListeners.delete(event) },
+      orchestratorSession: service,
       models: { catalog: async () => ({ ok: true, value: { groups: [] } }) } },
     slots: { inject: (_, setup) => setup(), register: (spec, component) => slots.set(spec.name, { spec, component }) },
     on(event, fn) { listeners.set(event, fn); return () => listeners.delete(event) },
@@ -6077,7 +6084,7 @@ function registeredClient(test, service, scope = fakeScope()) {
     const { spec, component } = slots.get('conversation.' + name)
     return mount(component, { ...spec.inject('S1'), t: key => T.zh[key], ...props })
   }
-  return { render, listeners }
+  return { render, listeners, remoteListeners }
 }
 
 // Read the delivered DL, not component internals: the visible text deliberately excludes
@@ -6953,6 +6960,66 @@ test('an english governance row uses the localized reusable worktree label', asy
   row.unmount()
 })
 
+test('governance liveReader refreshes via ctx.remote.$on, connection/reset, and missing hover item mount without looping', async (test) => {
+  let response = governanceResult()
+  let calls = 0
+  const { render, listeners, remoteListeners } = registeredClient(test, {
+    getSessionGovernance: async () => { calls++; return { ok: true, value: response } },
+  })
+  const row = render('session.panel.environment.row')
+  await settleSessionPanel()
+  assert.equal(calls, 1)
+  for (const event of ['settings/document-updated', 'api-session/added', 'api-session/removed', 'api-session/activity', 'api-session/status']) {
+    assert.equal(typeof remoteListeners.get(event), 'function', `remote.$on should subscribe to ${event}`)
+  }
+  assert.equal(typeof listeners.get('connection/reset'), 'function')
+
+  // DSH 0.4.0 delivers api-session/added over ctx.remote.$on; newly added subagents appear after refresh.
+  const childTwo = { ...governanceResult().children[0], childId: 'c2', activeRoute: { provider: 'p', model: 'm2', reasoningEffort: 'low' } }
+  response = { ...governanceResult(), children: [...governanceResult().children, childTwo] }
+  const beforeRemote = timers.length
+  remoteListeners.get('api-session/added')()
+  assert.equal(timers.length, beforeRemote + 1)
+  await timers.at(-1).fn()
+  assert.equal(calls, 2)
+  const detailsTwo = render('session.panel.activity.item.details', { itemId: 'c2' })
+  assert.equal(governanceDetailsOf(detailsTwo).fact('当前模型').visible, 'p/m2 · low')
+
+  // Mounting a hover card for a brand-new item missing from the cached snapshot triggers one coalesced refresh.
+  const childThree = { ...governanceResult().children[0], childId: 'c3', activeRoute: { provider: 'p', model: 'm3', reasoningEffort: 'max' } }
+  response = { ...response, children: [...response.children, childThree] }
+  const beforeMissing = timers.length
+  const detailsThree = render('session.panel.activity.item.details', { itemId: 'c3' })
+  assert.equal(detailsThree.tree, null)
+  assert.equal(timers.length, beforeMissing + 1)
+  await timers.at(-1).fn()
+  assert.equal(calls, 3)
+  assert.equal(governanceDetailsOf(detailsThree).fact('当前模型').visible, 'p/m3 · max')
+
+  // An unmanaged item missing even after refresh must not trigger an infinite refresh loop.
+  const beforeUnmanaged = timers.length
+  const unmanaged = render('session.panel.activity.item.details', { itemId: 'native-child' })
+  assert.equal(timers.length, beforeUnmanaged + 1)
+  await timers.at(-1).fn()
+  assert.equal(calls, 4)
+  assert.equal(unmanaged.tree, null)
+  assert.equal(timers.length, beforeUnmanaged + 1)
+
+  // Reconnect resets also schedule a refresh.
+  const beforeReset = timers.length
+  listeners.get('connection/reset')()
+  assert.equal(timers.length, beforeReset + 1)
+  await timers.at(-1).fn()
+  assert.equal(calls, 5)
+
+  row.unmount()
+  detailsTwo.unmount()
+  detailsThree.unmount()
+  unmanaged.unmount()
+  assert.equal(listeners.size, 0)
+  assert.equal(remoteListeners.size, 0)
+})
+
 test('failed global interval save shows only the inline behavior alert', async () => {
   const orch = fakeScope({ initial: { superviseIntervalSeconds: 900 } })
   let attempts = 0
@@ -7633,4 +7700,53 @@ test('2B regression: a failed session draft auto-flushes on next open without ra
   assert.equal(state.config.enabled, false)
   assert.equal(state.revision, 5)
   assert.equal(alertText(), undefined)
+})
+
+test('immediateConfigApply is a strict boolean, hydrates legacy 21-field snapshots as false, and explains KV cache tradeoffs in the More dialog', async (test) => {
+  const descriptors = T.createSessionToolsDescriptors()
+  const patchParse = descriptors.find(({ method }) => method === 'setConfig').parameters[1].codec.create().parse
+  const serverPatchParse = createSessionToolsDescriptors().find(({ method }) => method === 'setConfig').parameters[1].codec.create().parse
+  for (const value of [true, false]) {
+    assert.deepEqual(plain(patchParse(fromWire({ immediateConfigApply: value }))), { immediateConfigApply: value })
+    assert.deepEqual(serverPatchParse({ immediateConfigApply: value }), { immediateConfigApply: value })
+    assert.equal(T.createGlobalSnapshot({ immediateConfigApply: value }).immediateConfigApply, value)
+  }
+  for (const invalid of [null, 0, 'true', [], {}]) {
+    assert.throws(() => patchParse(fromWire({ immediateConfigApply: invalid })), { name: 'TypeError' })
+    assert.throws(() => serverPatchParse({ immediateConfigApply: invalid }), TypeError)
+    assert.equal(T.createGlobalSnapshot({ immediateConfigApply: invalid }).immediateConfigApply, false)
+  }
+  for (const method of ['get', 'set', 'setConfig', 'clear']) {
+    const clientResult = descriptors.find((d) => d.method === method).result.create().parse
+    const serverResult = createSessionToolsDescriptors().find((d) => d.method === method).result.create().parse
+    const legacy = sessionState('S1', true, [], 2)
+    delete legacy.config.immediateConfigApply
+    assert.equal(plain(clientResult(fromWire(legacy))).config.immediateConfigApply, false, method)
+    assert.equal(serverResult(legacy).config.immediateConfigApply, false, method)
+  }
+
+  const scope = fakeScope()
+  const field = mountMoreSetting(scope, 'immediateConfigApply')
+  test.after(field.view.unmount)
+  const toggle = () => field.toggle()
+  assert.equal(toggle().props.field, 'immediateConfigApply')
+  assert.equal(toggle().props.label, 'immediateConfigApply.label')
+  assert.equal(toggle().props.hint, 'immediateConfigApply.hint')
+  assert.equal(toggle().props.checked, false)
+  assert.equal(toggle().props.badge, null, 'default Mode C shows no warning badge')
+  assert.match(T.zh['immediateConfigApply.hint'], /系统提示词.*工具定义.*本轮结束.*缓存命中率.*KV 缓存命中率会立刻大幅下降/)
+  assert.match(T.en['immediateConfigApply.hint'], /system prompt.*tool definitions.*turn ends.*cache hits.*KV cache hit rate drops sharply/i)
+  assert.doesNotMatch(T.zh['immediateConfigApply.hint'] + T.zh['route.enableNote'], /[；;]/)
+  assert.doesNotMatch(T.en['immediateConfigApply.hint'] + T.en['route.enableNote'], /[;；]/)
+  assert.match(T.zh['route.enableNote'], /本轮结束.*运行中立即应用配置/)
+  assert.match(T.en['route.enableNote'], /turn ends.*Apply changes mid-turn/)
+  await toggle().props.onChange(true)
+  assert.equal(toggle().props.checked, true)
+  assert.equal(toggle().props.badge, 'immediateConfigApply.badge', 'Mode A displays KV cache drop warning badge')
+  await field.flush()
+  assert.deepEqual(plain(scope.calls[0]), { ops: [{ op: 'set', path: ['immediateConfigApply'], value: true }], expected: 1 })
+  await toggle().props.onChange(false)
+  assert.equal(toggle().props.badge, null)
+  await field.flush()
+  assert.deepEqual(plain(scope.calls[1]), { ops: [{ op: 'set', path: ['immediateConfigApply'], value: false }], expected: 2 })
 })

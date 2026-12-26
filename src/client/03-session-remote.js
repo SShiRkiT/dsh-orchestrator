@@ -81,7 +81,7 @@ function mountSessionRemote(ctx) {
       const { ok, value, error } = await service[method](...args)
       if (ok !== true) throw error ?? new Error('Session tools Remote call failed')
       if (value?.ok === false) throw value.error
-      if (method !== 'getToolCatalog' && value?.sessionId !== args[0]) {
+      if (method !== TOOL_CATALOG_METHOD && method !== CLIENT_LOCALE_METHOD && value?.sessionId !== args[0]) {
         throw new Error('Session tools Remote returned a different session')
       }
       return value
@@ -94,8 +94,18 @@ function mountSessionRemote(ctx) {
 // pending timers and listeners, so a late reply cannot reach a different panel.
 function liveReader(ctx, load, events) {
   const records = new Map()
+  const listen = (record, target, method, event, schedule) => {
+    if (typeof target?.[method] !== 'function') return
+    try {
+      const release = target[method](event, schedule)
+      if (typeof release === 'function') record.releases.push(release)
+    } catch { /* The host may not expose this event. */ }
+  }
   return {
     read: key => records.get(key)?.value,
+    invalidate(key) {
+      records.get(key)?.schedule()
+    },
     subscribe(key, notify) {
       let record = records.get(key)
       if (!record) {
@@ -116,11 +126,13 @@ function liveReader(ctx, load, events) {
         const schedule = () => {
           if (record.timer === undefined) record.timer = setTimeout(refresh, 180)
         }
+        record.schedule = schedule
         for (const event of events) {
-          try {
-            const release = ctx.on?.(event, schedule)
-            if (typeof release === 'function') record.releases.push(release)
-          } catch { /* The host may not expose this event. */ }
+          listen(record, ctx.remote, '$on', event, schedule)
+          listen(record, ctx, 'on', event, schedule)
+        }
+        if (!events.includes('connection/reset')) {
+          listen(record, ctx, 'on', 'connection/reset', schedule)
         }
         void refresh()
       }

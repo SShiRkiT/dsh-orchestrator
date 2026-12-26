@@ -79,7 +79,7 @@ const DEFAULT_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url
 
 /**
  * Original loader shell, lines 1-16 of the pre-modularization bundle. It keeps the
- * `__ModuleLoader__.load({ id, factory })` protocol and the only require calls untouched.
+ * `__ModuleLoader__.load({ id, factory })` protocol and loads host-provided client modules.
  * The trailing empty entry preserves the blank line before the first client part.
  * @type {string}
  */
@@ -91,6 +91,17 @@ const CLIENT_SHELL_HEAD = [
   '    ;(function (module, exports, require) {',
   "      'use strict'",
   "      const React = require('react')",
+  '      // Load DSH UI primitives when the web host provides them; minimal hosts degrade to plain text.',
+  '      let MarkdownDelegateProvider = null',
+  '      let MarkdownText = null',
+  '      try {',
+  "        const uiPrimitives = require('@deepseek-ai/dsh-client-ui-primitives/client')",
+  '        MarkdownDelegateProvider = uiPrimitives?.MarkdownDelegateProvider ?? null',
+  '        MarkdownText = uiPrimitives?.MarkdownText ?? null',
+  '      } catch {',
+  '        MarkdownDelegateProvider = null',
+  '        MarkdownText = null',
+  '      }',
   "      // The host's client module loader registers `react-dom` beside `react`; the guard keeps a",
   '      // host that does not from taking the whole bundle down (the list then renders in place).',
   '      let ReactDOM = null',

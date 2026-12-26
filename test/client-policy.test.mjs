@@ -36,12 +36,17 @@ test('the bundled default policy grants worktree entry and exit as a pair beside
   assert.deepEqual([...client.DEFAULT_ALLOWED_TOOLS], expected)
   assert.deepEqual([...client.DEFAULT_ALLOWED_TOOLS].slice(3, 6), ['worktree_manage', 'enter_worktree', 'exit_worktree'])
   // The effective default used by the settings panel contains both tools, not just the raw constant.
-  for (const value of [{}, { mainAgentCollaborationEnabled: false }, { allowAgentTeam: false, toolCatalog: ['team_task_create'] }]) {
+  for (const value of [{}, { mainAgentCollaborationEnabled: false }]) {
     const allowed = client.allowedSetOf(value)
     assert.deepEqual([...allowed], expected)
     assert.equal(allowed.has('enter_worktree'), true)
     assert.equal(allowed.has('exit_worktree'), true)
   }
+  // Retired allowAgentTeam: false in stored settings is ignored; registered Team tools stay in the default set.
+  assert.deepEqual(
+    [...client.allowedSetOf({ allowAgentTeam: false, toolCatalog: ['team_task_create'] })],
+    [...expected, 'team_task_create'],
+  )
 })
 
 test('old full session snapshot gains typed policy defaults, patches stay strict', () => {

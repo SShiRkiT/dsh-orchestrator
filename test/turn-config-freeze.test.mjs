@@ -7,7 +7,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { parseSessionGovernanceResult, parseToolCatalogResult } from '../lib/session-tools.js'
 import { REPEAT_TOOL_REMINDER_SOURCE_KIND } from '../lib/supervise.js'
-import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION } from '../lib/api.js'
+import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION, disabledToolMessage } from '../lib/api.js'
 import { allowGuard } from '../lib/gate.js'
 import { HANDOFF_RECENCY_REMINDER } from '../lib/turn-control.js'
 import { ROOT_RULES_REPLACEMENT, ROOT_RULES_RETIREMENT } from '../lib/rules.js'
@@ -148,7 +148,7 @@ function fakeCtx({
     enabled, allowed, worktreeIsolationEnabled: undefined, deleteWorktreeAfterMerge: undefined, readOnlyEnabled: false,
     allowedExternalCwdRoots: [],
     mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
-    delegateInheritContextEnabled: false, workerAgentPreset: '',
+    delegateInheritContextEnabled: false, immediateConfigApply: false, workerAgentPreset: '',
     workerReasoningEffort: '',
     scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
     autoRetryEnabled: true, autoRetryMaxAttempts: 2, workerFallbackEnabled: false,
@@ -222,6 +222,7 @@ function fakeCtx({
     deleteWorktreeAfterMerge: { get: () => state.deleteWorktreeAfterMerge },
     readOnlyEnabled: { get: () => state.readOnlyEnabled },
     delegateInheritContextEnabled: { get: () => state.delegateInheritContextEnabled },
+    immediateConfigApply: { get: () => state.immediateConfigApply },
     allowedTools: { get: () => state.allowed },
     allowedExternalCwdRoots: { get: () => state.allowedExternalCwdRoots },
     workerReasoningEffort: { get: () => state.workerReasoningEffort },
@@ -262,10 +263,29 @@ function fakeAgent({ id = 'agent-1', depth, header = {} } = {}) {
   const restricted = []
   const guards = []
   const registered = []
+  const nextStep = []
   const agent = {
     id,
     options: { provider: 'p', model: 'm', ...(depth === undefined ? {} : { subagentDepth: depth }) },
     session: { header },
+    inbox: {
+      nextStep,
+      replace(targetId, replacement) {
+        const idx = nextStep.findIndex((item) => item?.id === targetId)
+        if (idx === -1) return false
+        nextStep[idx] = replacement
+        return true
+      },
+      remove(targetId) {
+        const idx = nextStep.findIndex((item) => item?.id === targetId)
+        if (idx === -1) return false
+        nextStep.splice(idx, 1)
+        return true
+      },
+    },
+    inject(message) {
+      nextStep.push(message)
+    },
     ctx: {
       tools: {
         restrict({ deny }) {
@@ -438,6 +458,9 @@ test('turn config freeze end-to-end: prompt, tool surface, descriptions, gate an
     subagents: {
       resolveMaxDepth: () => 1,
       capacityOf: () => ({ running: 0, limit: 4 }),
+      getProvider: (name) => name === 'fork'
+        ? { inheritsParentContext: true, capabilities: { agentOptions: true, depthLimit: true } }
+        : undefined,
       async startActivation(spec) { specs.push(spec); return { childId: 'freeze-child-' + specs.length } },
     },
   })
@@ -500,11 +523,12 @@ test('turn config freeze end-to-end: prompt, tool surface, descriptions, gate an
     { description: 'frozen launch', prompt: 'do work', isolation: 'shared', writeScope: ['a.js'] }, exec)
   assert.equal(launch.subagentId, 'freeze-child-1')
   assert.equal(specs.length, 1)
+  assert.equal(specs[0].provider, 'fork', 'delegate execution honors frozen delegateInheritContextEnabled=true')
   const orchestrateTool = h.tools.find((tool) => tool.name === 'orchestrate')
   let orchestrateError
   try { await orchestrateTool.execute({}, exec) } catch (error) { orchestrateError = error }
   assert.ok(orchestrateError, 'orchestrate still reached its own validation after frozen admission')
-  assert.doesNotMatch(String(orchestrateError?.message ?? orchestrateError), /disabled while dispatch mode is off/, 'orchestrate does not see the live disabled switch')
+  assert.doesNotMatch(String(orchestrateError?.message ?? orchestrateError), /调度模式关闭时/, 'orchestrate does not see the live disabled switch')
 
   // A readOnly argument is still admitted by the frozen snapshot even when legacy readOnlyEnabled flips.
   // The live value has flipped to false, so this only passes through the admission layer.
@@ -547,9 +571,9 @@ test('turn config freeze high-risk: a turn started while disabled stays disabled
   await h.created({ agent, source: 'create' })
   const event = (type, data = {}) => h.handlers.get('session/event')(agent.session, { type, data })
   event('turn/start', { turn: 1 })
-  assert.match(String(guards[0]({ name: 'delegate' })), /disabled while dispatch mode is off/)
+  assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'))
   h.state.enabled = true
-  assert.match(String(guards[0]({ name: 'delegate' })), /disabled while dispatch mode is off/,
+  assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'),
     'frozen false still denies after live enabled becomes true')
   const names = h.ctx.tools.getAll(agent).map((tool) => tool.name)
   assert.equal(names.includes('delegate'), false, 'surface still hides dispatch tools under the frozen false switch')
@@ -558,7 +582,7 @@ test('turn config freeze high-risk: a turn started while disabled stays disabled
   await assert.rejects(
     async () => h.tools.find((tool) => tool.name === 'delegate').execute(
       { description: 'must stay blocked', prompt: 'work', isolation: 'shared', writeScope: ['a.js'] }, { agent }),
-    /disabled while dispatch mode is off/,
+    (error) => error.message === disabledToolMessage('delegate'),
     'defineReadyTool still refuses after live enabled becomes true')
   event('turn/end', { turn: 1 })
   assert.equal(guards[0]({ name: 'delegate' }), undefined, 'after turn/end the live enabled=true takes effect')
@@ -586,7 +610,7 @@ test('without turn/start every read is live, matching pre-freeze behavior', asyn
   assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'delegate'), true)
 
   h.state.enabled = false
-  assert.match(String(guards[0]({ name: 'delegate' })), /disabled while dispatch mode is off/)
+  assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'))
   assert.equal(routing(), '')
   assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'delegate'), false)
   h.state.enabled = true
@@ -706,7 +730,7 @@ test('turn freeze snapshots end for completed, aborted and error turn ends', asy
     assert.match(JSON.stringify(promptSnapshotOf(sections, contexts, agent)), /结束前场景/)
     assert.equal(guards[0]({ name: 'delegate' }), undefined)
     event('turn/end', { turn: 1, reason: { kind } })
-    assert.match(String(guards[0]({ name: 'delegate' })), /disabled while dispatch mode is off/)
+    assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'))
     assert.doesNotMatch(JSON.stringify(promptSnapshotOf(sections, contexts, agent)), /结束前场景/)
     h.state.enabled = true
     assert.equal(guards[0]({ name: 'delegate' }), undefined, 'after turn/end the gate reads the live value again')
@@ -783,4 +807,171 @@ test('readOnly admission is never gated by legacy readOnlyEnabled across turn bo
   h.state.readOnlyEnabled = false
   const result = await delegate.execute({ description: 'read only live', prompt: 'inspect', readOnly: true, isolation: 'shared' }, exec)
   assert.equal(result.subagentId, 'readonly-freeze-2')
+})
+
+test('Mode C closes Team allowedTools and policy execution leaks until turn/end', async (t) => {
+  const specs = []
+  const host = startPromptHost({
+    allowed: [...mod.DEFAULT_ALLOWED_TOOLS, 'team_task_create', 'read'],
+    surface: [...SURFACE_TOOLS, 'team_task_create'],
+    subagents: {
+      resolveMaxDepth: () => 1,
+      capacityOf: () => ({ running: 0, limit: 2 }),
+      getProvider: (name) => name === 'fork'
+        ? { inheritsParentContext: true, capabilities: { agentOptions: true, depthLimit: true } }
+        : undefined,
+      async startActivation(spec) { specs.push(spec); return { childId: 'leak-check-' + specs.length } },
+    },
+  })
+  const { h } = host
+  t.after(() => disposeHarness(h))
+  h.state.delegateInheritContextEnabled = false
+  const { agent, guards } = fakeAgent({ id: 'root-freeze-leaks', header: { cwd: process.cwd() } })
+  await h.created({ agent, source: 'create' })
+  const event = (type, data = {}) => h.handlers.get('session/event')(agent.session, { type, data })
+
+  assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'team_task_create'), true)
+  assert.equal(guards[0]({ name: 'team_task_create' }), undefined)
+
+  event('turn/start', { turn: 1 })
+  h.state.allowed = [...mod.DEFAULT_ALLOWED_TOOLS, 'read']
+  h.state.delegateInheritContextEnabled = true
+  h.handlers.get('loader/volatile-update')()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  // Mode C keeps allowedTools (including team_task_create) frozen in both tool surface and gate, and emits no nextStep notice.
+  assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'team_task_create'), true)
+  assert.equal(guards[0]({ name: 'team_task_create' }), undefined)
+  assert.equal(agent.inbox.nextStep.length, 0)
+
+  // Delegate execution also honors the frozen delegateInheritContextEnabled=false.
+  const delegateTool = h.tools.find((tool) => tool.name === 'delegate')
+  await delegateTool.execute(
+    { description: 'frozen inherit', prompt: 'work', isolation: 'shared', writeScope: ['a.js'] },
+    { agent, signal: new AbortController().signal },
+  )
+  assert.notEqual(specs[0].provider, 'fork', 'delegate execution honors frozen delegateInheritContextEnabled=false')
+
+  event('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'team_task_create'), false)
+  assert.match(String(guards[0]({ name: 'team_task_create' })), /不在当前 allowedTools 白名单中/)
+})
+
+test('Mode A (immediateConfigApply=true) refreshes prompt/tool schema immediately and injects one coalesced next-step notice without duplicating switch notices', async (t) => {
+  const host = startPromptHost({
+    allowed: [...mod.DEFAULT_ALLOWED_TOOLS, 'read', 'glob'],
+    subagents: { resolveMaxDepth: () => 1, capacityOf: () => ({ running: 0, limit: 4 }) },
+  })
+  const { h, sections, contexts } = host
+  t.after(() => disposeHarness(h))
+  Object.assign(h.state, {
+    immediateConfigApply: true,
+    scenarioRoutingEnabled: true,
+    scenarioRoutingEntries: [{ scenario: '旧路由场景', provider: 'p1', model: 'm1', enabled: true }],
+  })
+  const { agent, guards } = fakeAgent({ id: 'root-mode-a', header: { cwd: process.cwd() } })
+  await h.created({ agent, source: 'create' })
+  const event = (type, data = {}) => h.handlers.get('session/event')(agent.session, { type, data })
+  const preStep = h.handlers.get('agent/pre-step')
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+  // Idle change in Mode A does NOT inject nextStep.
+  h.state.childReusePolicy = 'strict'
+  h.handlers.get('loader/volatile-update')()
+  await settle()
+  assert.equal(agent.inbox.nextStep.length, 0)
+
+  // Start turn 1 in Mode A: mid-turn changes take effect immediately.
+  event('turn/start', { turn: 1 })
+  h.state.allowed = [...mod.DEFAULT_ALLOWED_TOOLS, 'read']
+  h.state.scenarioRoutingEntries = [{ scenario: '新即时场景', provider: 'p2', model: 'm2', enabled: true }]
+  h.handlers.get('loader/volatile-update')()
+  await settle()
+
+  assert.match(JSON.stringify(promptSnapshotOf(sections, contexts, agent)), /新即时场景/)
+  assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'glob'), false)
+  assert.equal(agent.inbox.nextStep.length, 1)
+  assert.equal(agent.inbox.nextStep[0].source.kind, mod.CONFIG_UPDATE_SOURCE_KIND)
+  assert.match(agent.inbox.nextStep[0].content[0].text, /移除：glob/)
+  assert.match(agent.inbox.nextStep[0].content[0].text, /情形模型路由表已更新/)
+
+  // Flip enabled=false in the same step before nextStep is claimed: coalesces into the SAME slot.
+  const slotId = agent.inbox.nextStep[0].id
+  h.state.enabled = false
+  h.handlers.get('loader/volatile-update')()
+  await settle()
+  assert.equal(agent.inbox.nextStep.length, 1)
+  assert.equal(agent.inbox.nextStep[0].id, slotId)
+  assert.match(agent.inbox.nextStep[0].content[0].text, /调度模式已切换为「关闭」/)
+  assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'))
+  assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'delegate'), false)
+
+  // Step 2 claims nextStep: createSwitchPreStep recognizes the immediate notice and adds NO duplicate SWITCH_SOURCE_KIND.
+  const claimed = agent.inbox.nextStep.splice(0)
+  const step2 = await preStep(
+    { agent, turn: 1, step: 2, messages: claimed, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: claimed }),
+  )
+  assert.equal(step2.messages.length, 1)
+  assert.equal(step2.messages[0].source.kind, mod.CONFIG_UPDATE_SOURCE_KIND)
+  assert.equal(step2.messages.some((m) => m?.source?.kind === mod.SWITCH_SOURCE_KIND), false)
+
+  // Turning dispatch back ON mid-turn and ending turn BEFORE step 3 claims it cleans nextStep and delivers SWITCH_SOURCE_KIND on turn 2.
+  h.state.enabled = true
+  h.handlers.get('loader/volatile-update')()
+  await settle()
+  assert.equal(agent.inbox.nextStep.length, 1)
+  event('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(agent.inbox.nextStep.length, 0, 'unclaimed immediate notice is cleaned on turn/end')
+
+  event('turn/start', { turn: 2 })
+  const userMsg = { id: 'u2', role: 'user', content: [{ type: 'text', text: 'next' }], source: { kind: 'user' } }
+  const turn2 = await preStep(
+    { agent, turn: 2, step: 1, messages: [userMsg], signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [userMsg] }),
+  )
+  assert.equal(turn2.messages.length, 2)
+  assert.equal(turn2.messages[1].source.kind, mod.SWITCH_SOURCE_KIND)
+  assert.match(turn2.messages[1].content[0].text, /调度模式已切换为「开启」/)
+  event('turn/end', { turn: 2, reason: { kind: 'completed' } })
+})
+
+test('switching C -> A mid-turn releases freeze and injects next-step notice; switching A -> C mid-turn freezes remaining steps', async (t) => {
+  const host = startPromptHost({
+    allowed: [...mod.DEFAULT_ALLOWED_TOOLS, 'read'],
+    subagents: { resolveMaxDepth: () => 1, capacityOf: () => ({ running: 0, limit: 2 }) },
+  })
+  const { h } = host
+  t.after(() => disposeHarness(h))
+  const { agent, guards } = fakeAgent({ id: 'root-mode-switch', header: { cwd: process.cwd() } })
+  await h.created({ agent, source: 'create' })
+  const event = (type, data = {}) => h.handlers.get('session/event')(agent.session, { type, data })
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+  // Start in Mode C (default).
+  event('turn/start', { turn: 1 })
+  h.state.enabled = false
+  h.handlers.get('loader/volatile-update')()
+  await settle()
+  assert.equal(guards[0]({ name: 'delegate' }), undefined, 'still frozen under Mode C')
+  assert.equal(agent.inbox.nextStep.length, 0)
+
+  // Flip C -> A mid-turn: freeze releases immediately and nextStep gets the notice.
+  h.state.immediateConfigApply = true
+  h.handlers.get('loader/volatile-update')()
+  await settle()
+  assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'))
+  assert.equal(agent.inbox.nextStep.length, 1)
+  assert.equal(agent.inbox.nextStep[0].source.kind, mod.CONFIG_UPDATE_SOURCE_KIND)
+
+  // Flip A -> C mid-turn: freezes current state (enabled=false) for the rest of the turn.
+  h.state.immediateConfigApply = false
+  h.handlers.get('loader/volatile-update')()
+  await settle()
+  h.state.enabled = true
+  h.handlers.get('loader/volatile-update')()
+  await settle()
+  assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'), 're-frozen under Mode C')
+  event('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(guards[0]({ name: 'delegate' }), undefined, 'turn/end restores live enabled=true')
 })

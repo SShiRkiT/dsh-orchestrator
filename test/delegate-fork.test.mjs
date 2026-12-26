@@ -143,7 +143,7 @@ test('fork retains the selected model route, task cwd, parent delivery and isola
   assert.equal(spec.label, claim.description)
   assert.equal('seed' in spec, false, 'the plugin never copies session history')
   assert.equal('request' in spec, false)
-  assert.match(spec.prompt[0].text, /最近一个已结束轮次，不含当前派发轮次/)
+  assert.match(spec.prompt[0].text, /本次派发前已记录的上下文（不含正在执行的当前步骤）/)
   assert.match(spec.prompt[0].text, /只执行本次 prompt 指定的目标，不续做历史中的其他任务/)
   assert.match(spec.prompt[0].text, /写入权限、只读约束与执行 cwd 由本次任务给定/)
   assert.match(spec.prompt[0].text, /独立 Worktree/)
@@ -248,7 +248,7 @@ for (const failure of ['provider race', 'persistence failure', 'missing child id
       ...(failure === 'persistence failure' ? { beforeLaunch() { throw new Error('persistence failed') } } : {}),
       ...(failure === 'missing child id' ? { started: {} } : {}),
     })
-    await assert.rejects(() => h.tool.execute({ ...claim, isolation: 'worktree' }, exec()), /removed|persistence failed|no child id/)
+    await assert.rejects(() => h.tool.execute({ ...claim, isolation: 'worktree' }, exec()), /removed|persistence failed|未返回子代理 ID/)
     assert.equal(h.leases.size, 0)
     assert.deepEqual(h.events.slice(-2), ['discard:wt-fork', 'persist-failure'])
     assert.equal(h.events.includes('registered'), false)
@@ -260,7 +260,7 @@ test('scoped and legacy descriptions use the live strict inheritance boolean', (
     const h = fixture({ ...(allowedTools === undefined ? {} : { allowedTools }) })
     assert.match(h.tool.description, /子代理看不到本会话/)
     h.config.delegateInheritContextEnabled = true
-    assert.match(h.tool.description, /最近一个已结束轮次的历史，看不到当前派发轮次/)
+    assert.match(h.tool.description, /本次派发前已记录的父会话历史（不含正在执行的当前步骤）/)
     assert.doesNotMatch(h.tool.description, /子代理看不到本会话/)
     assert.match(h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: false }), /子代理看不到本会话/)
     assert.match(h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: true }), /写入权限与执行 cwd 由本次任务给定/)
@@ -343,4 +343,18 @@ test('delegate automatically downgrades fork to spawn when per-call agent_preset
   assert.equal(direct.provider, 'spawn')
   assert.equal(direct.agentPreset, 'ptc')
   assert.doesNotMatch(direct.prompt[0].text, /你继承的父会话历史/)
+})
+
+test('subagent-fork-step: bilingual fork notices and descriptions reflect pre-dispatch history without claiming completed turns only', () => {
+  const h = fixture({ config: { delegateInheritContextEnabled: true } })
+  const zhDesc = h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: true, locale: 'zh' })
+  const enDesc = h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: true, locale: 'en' })
+  assert.match(zhDesc, /派发前已记录的父会话历史（不含正在执行的当前步骤）/)
+  assert.doesNotMatch(zhDesc, /仅截至最近一个已结束轮次|看不到当前派发轮次/)
+  assert.match(enDesc, /parent history recorded before dispatch \(excluding the active step\)/)
+  assert.doesNotMatch(enDesc, /completed turn|excludes the current dispatch turn/i)
+  const enAct = buildActivation({ args: claim, parent: {}, route: { provider: 'p', model: 'm' }, inheritContext: true, locale: 'en' })
+  assert.equal(enAct.provider, 'fork')
+  assert.match(enAct.prompt[0].text, /events recorded before this dispatch \(excluding the currently executing step\)/)
+  assert.doesNotMatch(enAct.prompt[0].text, /completed turn|excludes the current dispatch turn/i)
 })

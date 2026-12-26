@@ -8,6 +8,8 @@ import {
   resolveEffectiveAllowedTools,
 } from '../lib/gate.js'
 import { mainAgentRule } from '../lib/rules.js'
+import { disabledToolMessage } from '../lib/api.js'
+import { runCodeRefusal } from '../lib/run-code-guard.js'
 import * as surface from '../lib/tool-surface.js'
 
 const TEAM = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']
@@ -45,8 +47,8 @@ function setup(options = {}, names = HOST) {
 }
 
 function assertWhitelistDenial(name, reason) {
-  assert.match(reason, new RegExp(`"${name}"`))
-  assert.match(reason, /not in the current allowedTools whitelist/)
+  assert.ok(reason.includes(`“${name}”`), reason)
+  assert.match(reason, /不在当前 allowedTools 白名单中/)
   assert.doesNotMatch(reason, /ADR-0004|默认禁用/)
 }
 
@@ -61,7 +63,7 @@ test('未传基础白名单时，独立工具面与守卫都只放行 Team 及 P
   const { root, child, guard, namesOf } = setup()
   assert.deepEqual(namesOf(root), [...TEAM, 'run_code'])
   assert.deepEqual(namesOf(), HOST, '全局目录不受主代理限制')
-  for (const name of BASE) assert.match(guard({ name }), /not available to the main agent/, name)
+  for (const name of BASE) assert.match(guard({ name }), /主代理当前不可调用/, name)
   for (const name of TEAM) {
     assert.equal(guard({ name }), undefined, name)
     assert.ok(namesOf(child).includes(name), name)
@@ -91,10 +93,10 @@ test('入口提供基础白名单时，工具面与守卫放行基础工具及�
   const expected = [...defaults, TEAM[0]]
   assert.deepEqual(allowed(), expected)
   assert.deepEqual(namesOf(root), [...expected, 'run_code'])
-  assert.match(guard({ name: 'compress' }), /not available to the main agent/)
+  assert.match(guard({ name: 'compress' }), /主代理当前不可调用/)
   assertWhitelistDenial('subagent', guard({ name: 'subagent' }))
   for (const name of expected) assert.equal(guard({ name }), undefined, name)
-  for (const name of TEAM.slice(1)) assert.match(guard({ name }), /not available to the main agent/, name)
+  for (const name of TEAM.slice(1)) assert.match(guard({ name }), /主代理当前不可调用/, name)
 })
 
 test('关闭调度后，根代理禁用四个调度与治理工具，子代理也不声明', () => {
@@ -104,7 +106,7 @@ test('关闭调度后，根代理禁用四个调度与治理工具，子代理�
   )
   for (const name of ['delegate', 'orchestrate', 'delegate_status', 'worktree_manage']) {
     assert.ok(!namesOf(root).includes(name), name)
-    assert.match(guard({ name, agent: root }), /disabled while dispatch mode is off/, name)
+    assert.equal(guard({ name, agent: root }), disabledToolMessage(name), name)
     assert.ok(!namesOf(child).includes(name), name)
   }
 })
@@ -122,18 +124,18 @@ test('调度规则说明写租约、默认独立树和显式评审，并按白�
   assert.doesNotMatch(mainAgentRule([]), /worktree_manage/, '不要求调用白名单之外的工具')
 })
 
-test('关闭 Team 后过滤并拒绝四个工具；开关动态生效且不限制子代理', () => {
-  let allowAgentTeam = true
-  const { root, child, guard, namesOf } = setup({ allowed: [...BASE, ...TEAM], allowAgentTeam: () => allowAgentTeam })
+test('原生 Team 工具仅受 allowedTools 白名单控制，移出后走普通白名单拒绝且不限制子代理', () => {
+  let allowed = [...BASE, ...TEAM]
+  const { root, child, guard, namesOf } = setup({ allowed: () => allowed })
   assert.deepEqual(namesOf(root), [...BASE, ...TEAM, 'run_code'])
-  allowAgentTeam = false
+  allowed = [...BASE]
   assert.deepEqual(namesOf(root), [...BASE, 'run_code'])
   for (const name of TEAM) {
-    assert.match(guard({ name }), /allowAgentTeam: false/, name)
+    assertWhitelistDenial(name, guard({ name }))
     assert.equal(guard({ name, agent: child }), undefined, name)
     assert.ok(namesOf(child).includes(name), name)
   }
-  allowAgentTeam = true
+  allowed = [...BASE, ...TEAM]
   assert.deepEqual(namesOf(root), [...BASE, ...TEAM, 'run_code'])
   assert.equal(guard({ name: TEAM[0] }), undefined)
 })
@@ -183,7 +185,7 @@ test('run_code 保留词法防护，嵌套执行仍以同一白名单守卫拦�
   assert.equal((await execute('return await tools.team_task_list({})')).ok, true)
   assertWhitelistDenial('subagent', (await execute('return await tools.subagent({})')).denied)
   assertWhitelistDenial('subagent', (await execute('return await tools[name]({})', 'subagent')).denied)
-  assert.match((await execute('return process.pid')).denied, /cannot reach the Node\.js or host runtime/)
+  assert.equal((await execute('return process.pid')).denied, runCodeRefusal({ code: 'return process.pid' }, true))
   assert.deepEqual(ran, ['delegate', 'team_task_list'])
 
   allowed = [...allowed, 'run_code']
@@ -197,19 +199,21 @@ test('显式空白名单保留拒绝语义，以及 run_code 传输例外', () =
   const { root, guard, namesOf } = setup({ allowed })
   assert.deepEqual(allowed, [])
   assert.deepEqual(namesOf(root), ['run_code'])
-  for (const name of [...BASE, ...TEAM]) assert.match(guard({ name }), /not available to the main agent/, name)
+  for (const name of [...BASE, ...TEAM]) assert.match(guard({ name }), /主代理当前不可调用/, name)
   assert.equal(guard({ name: 'run_code', arguments: { code: 'return 1' } }), undefined)
 })
 
 function clientHelpers() {
   let exported
+  const React = { createElement: () => {} }
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   runInNewContext(source, {
     window: {
       __ModuleLoader__: {
         load: ({ factory }) => {
           exported = factory((name) => {
-            if (name === 'react') return { createElement: () => {} }
+            if (name === 'react') return React
+            if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return { MarkdownDelegateProvider: ({ children }) => children, MarkdownText: () => null }
             throw new Error(`Unexpected client dependency: ${name}`)
           })
         },
@@ -223,7 +227,7 @@ test('Web 客户端的工具副本与后端一致，已注册工具仅缺省启�
   const client = clientHelpers()
   assert.deepEqual([...client.NATIVE_TEAM_TOOLS], NATIVE_TEAM_TOOLS)
   assert.equal(client.DEFAULT_BLOCKED_NATIVE_TOOLS, undefined)
-  assert.equal(client.ALLOW_AGENT_TEAM_KEY, 'allowAgentTeam')
+  assert.equal(client.ALLOW_AGENT_TEAM_KEY, undefined)
   const toolCatalog = [...TEAM.slice(0, 2), 'subagent']
   const defaults = surface.DEFAULT_ALLOWED_TOOLS
   assert.deepEqual([...client.DEFAULT_ALLOWED_TOOLS], defaults)
@@ -241,13 +245,12 @@ test('Web 客户端的工具副本与后端一致，已注册工具仅缺省启�
     const expected = resolveEffectiveAllowedTools(value.allowedTools, {
       defaults,
       availableTools: toolCatalog,
-      allowAgentTeam: value.allowAgentTeam,
     })
     assert.deepEqual([...client.allowedSetOf({ ...value, toolCatalog })], expected)
   }
 })
 
-test('Web 复选框回到动态默认时不固定名单；关闭 Team 时保留显式配置', () => {
+test('Web 复选框回到动态默认时不固定名单；可直接取消勾选 Team 工具', () => {
   const client = clientHelpers()
   const defaults = [...client.DEFAULT_ALLOWED_TOOLS]
   const toolCatalog = [...TEAM, 'subagent']
@@ -258,7 +261,7 @@ test('Web 复选框回到动态默认时不固定名单；关闭 Team 时保留�
   assert.deepEqual(plain(client.allowOps([...defaults, ...TEAM, 'subagent'], { toolCatalog })), [
     { op: 'set', path: ['allowedTools'], value: [...defaults, ...TEAM, 'subagent'] },
   ])
-  assert.deepEqual(plain(client.allowOps(defaults, { allowAgentTeam: false, allowedTools: [TEAM[0]], toolCatalog })), [
-    { op: 'set', path: ['allowedTools'], value: [...defaults, TEAM[0]] },
+  assert.deepEqual(plain(client.allowOps(defaults, { allowAgentTeam: false, allowedTools: [...defaults, TEAM[0]], toolCatalog })), [
+    { op: 'set', path: ['allowedTools'], value: defaults },
   ])
 })
