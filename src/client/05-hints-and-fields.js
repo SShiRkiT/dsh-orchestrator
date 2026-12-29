@@ -1441,6 +1441,162 @@ function SuperviseCountField({ config, editable, saveField, t, onValidityChange,
 }
 
 /**
+ * The live thinking summary switch and its worst-case token cap. The token input is
+ * editable only while the switch is on; turning it off clears draft validation and
+ * restores the stored value. Edits stay local until blur or Enter, and invalid input
+ * is rejected without writing.
+ */
+function SuperviseReasoningField({ config, editable, saveField, t, onValidityChange, onResetField }) {
+  const [detailMode] = useDetailMode()
+  const current = reasoningSummaryMaxTokensOf(config)
+  const enabled = reasoningSummaryEnabledOf(config)
+  const [draft, setDraft] = React.useState(String(current))
+  const [hint, setHint] = React.useState(null)
+  const [busy, setBusy] = React.useState(false)
+  const alive = React.useRef(true)
+  const shown = React.useRef(current)
+  const draftMode = typeof onValidityChange === 'function'
+
+  React.useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  // Follow the stored value when it changed somewhere else.
+  React.useEffect(() => {
+    if (shown.current === current) return
+    shown.current = current
+    setDraft(String(current))
+  }, [current])
+  // The warning is transient; a successful commit also clears it.
+  React.useEffect(() => {
+    if (hint === null || typeof setTimeout !== 'function') return undefined
+    const timer = setTimeout(() => {
+      if (alive.current) setHint(null)
+    }, 4000)
+    return () => clearTimeout(timer)
+  }, [hint])
+
+  const reject = (message) => {
+    setHint(message)
+    setDraft(String(current))
+  }
+
+  const commit = async () => {
+    if (busy || !enabled) return
+    const parsed = parseReasoningSummaryMaxTokens(draft)
+    if (!parsed.ok) {
+      if (draftMode) { onValidityChange(t('supervise.reasoningInvalid')); setHint(t('supervise.reasoningInvalid')); return }
+      reject(t('supervise.reasoningInvalid'))
+      return
+    }
+    // Same value: no mutate, just put the field back in its canonical form.
+    if (parsed.tokens === current) {
+      setDraft(String(current))
+      setHint(null)
+      return
+    }
+    if (!editable) {
+      reject(t('supervise.readonly'))
+      return
+    }
+    setBusy(true)
+    try {
+      const failure = await saveField(REASONING_SUMMARY.key, parsed.tokens, { reportError: false })
+      if (!alive.current) return
+      if (failure === null) setHint(null)
+      else reject(failure)
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
+
+  const toggleEnabled = async (on) => {
+    if (busy) return
+    if (!editable) {
+      setHint(t('supervise.readonly'))
+      return
+    }
+    if (!on && draftMode) { onValidityChange(null); setHint(null); setDraft(String(current)) }
+    setBusy(true)
+    try {
+      const failure = await saveField(REASONING_SUMMARY.enabledKey, on, { reportError: false })
+      if (!alive.current) return
+      setHint(failure)
+      if (failure === null && !on) setDraft(String(current))
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
+
+  return h(
+    'div',
+    { style: { display: 'grid', gap: '4px', minWidth: 0 } },
+    h('div', { style: behaviorRowStyle },
+      h('span', { style: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 } },
+        h('strong', null, t('supervise.reasoningLabel')),
+        detailMode === 'tooltip' ? h(HintTooltip, { text: t('supervise.reasoningHint'), label: t('supervise.reasoningLabel') }) : null,
+      ),
+      h('div', { style: { ...behaviorControlStyle, display: 'flex', alignItems: 'center', gap: '10px' } },
+        h('input', {
+          // Plain text keeps non-numeric input observable: a number input sanitizes "abc"
+          // to an empty value, which this field would then read as "use the default".
+          type: 'text',
+          inputMode: 'numeric',
+          min: REASONING_SUMMARY.min,
+          max: REASONING_SUMMARY.max,
+          step: 1,
+          value: enabled ? draft : t('supervise.reasoningOffValue'),
+          disabled: !enabled || busy || !editable,
+          'aria-label': t('supervise.reasoningTokensLabel'),
+          style: {
+            ...selectStyle,
+            flex: '1 1 0',
+            minWidth: 0,
+            opacity: enabled ? 1 : 0.5,
+            cursor: enabled ? undefined : 'not-allowed',
+          },
+          onChange: (event) => {
+            const value = event.target.value
+            setDraft(value)
+            if (!draftMode || !enabled) return
+            const parsed = parseReasoningSummaryMaxTokens(value)
+            if (!parsed.ok) { onValidityChange(t('supervise.reasoningInvalid')); setHint(t('supervise.reasoningInvalid')); return }
+            onValidityChange(null)
+            setHint(null)
+            void saveField(REASONING_SUMMARY.key, parsed.tokens, { reportError: false })
+          },
+          onBlur: () => commit(),
+          onKeyDown: (event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              return commit()
+            }
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              if (draftMode && typeof onResetField === 'function') setDraft(String(onResetField(REASONING_SUMMARY.key) ?? current))
+              else setDraft(String(current))
+              setHint(null)
+              if (draftMode) onValidityChange(null)
+            }
+            return undefined
+          },
+        }),
+        h(EnableSwitch, {
+          checked: enabled,
+          disabled: busy || !editable,
+          onChange: toggleEnabled,
+          label: t('supervise.reasoningEnableLabel'),
+        }),
+      ),
+    ),
+    detailMode === 'expanded' ? h(FormattedHint, { text: t('supervise.reasoningHint') }) : null,
+    hint === null ? null : h('div', { style: { color: errorColor }, role: 'alert' }, hint),
+  )
+}
+
+/**
  * The dispatch switch. A real checkbox with role="switch" gives Space-to-toggle and
  * the platform focus semantics for free; Enter is handled explicitly because a native
  * checkbox ignores it. The track and knob are inline styles (this bundle ships no

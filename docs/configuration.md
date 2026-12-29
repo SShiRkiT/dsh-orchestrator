@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [简体中文](configuration.zh.md) · [Guide](guide.md) · [Tool arguments](tools.md)
 
-These are the **25 global plugin settings**. **Only for this session** overrides the **22 session panel settings** locally without changing global defaults. Choose the main agent’s model in DSH. The right-sidebar component **Prompts & Deliveries** (`orchestrator-digest`) is enabled or disabled independently on the DSH Plugins page.
+These are the **27 global plugin settings**. **Only for this session** overrides the **24 session panel settings** locally without changing global defaults. Choose the main agent’s model in DSH. The right-sidebar component **Prompts & Deliveries** (`orchestrator-digest`) is enabled or disabled independently on the DSH Plugins page.
 
 ## Main agent tools
 
@@ -71,7 +71,9 @@ Omit `fallbackRoutes` on a scenario to inherit the default list. Use `[]` for no
 | `superviseIntervalSeconds` | `600` | Interval in seconds, 10–86400. |
 | `superviseMaxNoticesPerChild` | `3` | Allow 0–20 notices per subagent. In limited mode, `0` disables checks. |
 | `superviseUnlimited` | `false` | Ignore the limit until the task ends and report even without progress. |
+| `superviseReasoningSummaryEnabled` | `false` | Include live subagent thinking excerpts in checks and `delegate_status`. |
+| `superviseReasoningSummaryMaxTokens` | `200` | Thinking excerpt token cap estimated at worst-case tokenization (1 CJK/non-ASCII char ≈ 2 tokens, 3 ASCII letters/digits ≈ 1 token, punctuation ≈ 1 token). Thinking excerpt only, range 1–2000. |
 | `superviseNotifyOnNoProgress` | `false` | Send a notice even without new activity. |
 | `restoreTodoOnSupervision` | `true` | Restore the task list from a valid snapshot without adding to model history. |
 
-Checks use deterministic zero-token scanning (150-character excerpt and last 7 tool calls). When the main agent is busy, notices piggyback via host `agent.inject` (`next-step` single-slot overwrite) with zero extra turns. The `stalled` floor is decoupled from short intervals at `180s` (explicit `stalledAfterMs` takes priority), and outputs of 120+ characters receive a `75s` delivery-tail grace window. Display mode (minimal, tooltips or expanded help) is a local browser preference.
+Checks use deterministic zero-token scanning (150-character excerpt and last 7 tool calls). Live thinking excerpts are off by default and use a separate worst-case token budget. When the main agent is busy, notices piggyback via host `agent.inject` (`next-step` single-slot overwrite) with zero extra turns. The `stalled` floor is decoupled from short intervals at `180s` (explicit `stalledAfterMs` takes priority), and outputs of 120+ characters receive a `75s` delivery-tail grace window. Display mode (minimal, tooltips or expanded help) is a local browser preference.

@@ -4,7 +4,7 @@ import {
   AUTO_RETRY_MAX_ATTEMPTS, CONFIG_DEFAULTS, CONFIG_FIELDS, FALLBACK_MODES, IDLE,
   CLIENT_LOCALE_METHOD,
   INHERIT_AGENT_PRESET_SENTINEL, INTERVAL, MAX_FALLBACK_ROUTES, MAX_SCENARIO_ROUTING_ENTRIES,
-  MAX_WORKSPACE_ENTRIES, PATROL_COUNT, POLICY_DEFAULTS, RECOVERY_DEFAULTS, REUSE_POLICIES,
+  MAX_WORKSPACE_ENTRIES, PATROL_COUNT, POLICY_DEFAULTS, REASONING_SUMMARY, RECOVERY_DEFAULTS, REUSE_POLICIES,
   SESSION_CONFIG_PARSERS, SESSION_GOVERNANCE_METHOD, SESSION_TOOLS_NAMESPACE,
   SESSION_TOOLS_PACKAGE, TOOL_CATALOG_METHOD, WORKER_AGENT_PRESET_KEY, WORKSPACE_MODEL_FILE,
   cleanWorkspaceScenario, createSessionToolsDescriptors, normalizeReasoningEffort,
@@ -17,6 +17,7 @@ const EXPECTED_FIELDS = [
   'enabled', 'worktreeIsolationEnabled', 'peerReadOnlyConsultEnabled',
   'delegateInheritContextEnabled', 'immediateConfigApply', 'workerRoute', 'workerAgentPreset', 'scenarioRoutingEnabled',
   'scenarioRoutingEntries', 'superviseIntervalSeconds', 'superviseMaxNoticesPerChild', 'superviseUnlimited',
+  'superviseReasoningSummaryEnabled', 'superviseReasoningSummaryMaxTokens',
   'allowedTools',
 ]
 
@@ -25,6 +26,10 @@ test('shared constants keep the canonical bounds, defaults, routing limits and R
   assert.deepEqual(IDLE, { key: 'childIdleTimeoutMinutes', min: 0, max: 525600, fallback: 5 })
   assert.deepEqual(PATROL_COUNT, {
     key: 'superviseMaxNoticesPerChild', unlimitedKey: 'superviseUnlimited', min: 0, max: 20, fallback: 3,
+  })
+  assert.deepEqual(REASONING_SUMMARY, {
+    enabledKey: 'superviseReasoningSummaryEnabled', key: 'superviseReasoningSummaryMaxTokens',
+    min: 1, max: 2000, fallback: 200,
   })
   assert.deepEqual(AUTO_RETRY_MAX_ATTEMPTS, { key: 'autoRetryMaxAttempts', min: 0, max: 3, fallback: 2 })
   assert.deepEqual([...REUSE_POLICIES], ['strict', 'adaptive', 'independent'])
@@ -38,7 +43,7 @@ test('shared constants keep the canonical bounds, defaults, routing limits and R
     workerFallbackMode: 'manual', workerFallbackRoutes: [],
   })
   for (const value of [
-    INTERVAL, IDLE, PATROL_COUNT, AUTO_RETRY_MAX_ATTEMPTS, REUSE_POLICIES, FALLBACK_MODES,
+    INTERVAL, IDLE, PATROL_COUNT, REASONING_SUMMARY, AUTO_RETRY_MAX_ATTEMPTS, REUSE_POLICIES, FALLBACK_MODES,
     POLICY_DEFAULTS, RECOVERY_DEFAULTS, RECOVERY_DEFAULTS.workerFallbackRoutes, CONFIG_DEFAULTS,
     CONFIG_DEFAULTS.workerFallbackRoutes, CONFIG_DEFAULTS.scenarioRoutingEntries,
     CONFIG_DEFAULTS.allowedTools, CONFIG_FIELDS, SESSION_CONFIG_PARSERS,
@@ -57,12 +62,12 @@ test('shared constants keep the canonical bounds, defaults, routing limits and R
   assert.equal(SESSION_GOVERNANCE_METHOD, 'getSessionGovernance')
 })
 
-test('CONFIG_FIELDS and the parser table follow the same 22-field canonical order', () => {
-  assert.equal(EXPECTED_FIELDS.length, 22)
+test('CONFIG_FIELDS and the parser table follow the same 24-field canonical order', () => {
+  assert.equal(EXPECTED_FIELDS.length, 24)
   assert.deepEqual([...CONFIG_FIELDS], EXPECTED_FIELDS)
   assert.deepEqual(Object.keys(CONFIG_DEFAULTS), EXPECTED_FIELDS)
   assert.deepEqual(Object.keys(SESSION_CONFIG_PARSERS), EXPECTED_FIELDS)
-  assert.equal(Object.keys(CONFIG_DEFAULTS).length, 22)
+  assert.equal(Object.keys(CONFIG_DEFAULTS).length, 24)
   for (const field of EXPECTED_FIELDS) assert.equal(typeof SESSION_CONFIG_PARSERS[field], 'function', field)
   assert.deepEqual(Object.keys(POLICY_DEFAULTS), EXPECTED_FIELDS.slice(0, 4))
   assert.deepEqual(Object.keys(RECOVERY_DEFAULTS), EXPECTED_FIELDS.slice(4, 9))
@@ -88,6 +93,8 @@ test('CONFIG_FIELDS and the parser table follow the same 22-field canonical orde
     superviseIntervalSeconds: 600,
     superviseMaxNoticesPerChild: 3,
     superviseUnlimited: false,
+    superviseReasoningSummaryEnabled: false,
+    superviseReasoningSummaryMaxTokens: 200,
     allowedTools: [],
   })
 })
@@ -205,6 +212,7 @@ test('parseSessionConfigPatch ignoreUnknown defaults to strict and only skips un
     childIdleTimeoutMinutes: IDLE,
     superviseIntervalSeconds: INTERVAL,
     superviseMaxNoticesPerChild: PATROL_COUNT,
+    superviseReasoningSummaryMaxTokens: REASONING_SUMMARY,
     autoRetryMaxAttempts: AUTO_RETRY_MAX_ATTEMPTS,
   }
   for (const [field, range] of Object.entries(ranges)) {

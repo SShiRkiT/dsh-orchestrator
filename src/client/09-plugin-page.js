@@ -372,6 +372,9 @@ function PluginSettingsPage({ t, scopes, orch, loadCatalog, loadAgentPresets }) 
         h(SuperviseCountField, { key: 'count:global', config, editable: pluginEditable, saveField, t,
           onValidityChange: (message) => draft.setFieldInvalid('superviseMaxNoticesPerChild', message),
           onResetField: draft.resetField }),
+        h(SuperviseReasoningField, { key: 'reasoning:global', config, editable: pluginEditable, saveField, t,
+          onValidityChange: (message) => draft.setFieldInvalid('superviseReasoningSummaryMaxTokens', message),
+          onResetField: draft.resetField }),
       ),
     ),
     h(
@@ -664,6 +667,11 @@ exports.__test = {
   unlimitedOf,
   parsePatrolCount,
   SuperviseCountField,
+  REASONING_SUMMARY,
+  reasoningSummaryEnabledOf,
+  reasoningSummaryMaxTokensOf,
+  parseReasoningSummaryMaxTokens,
+  SuperviseReasoningField,
   // Plugin detail page: the shared global chain and the inline settings surface.
   PACKAGE_NAME,
   ROW_CONFIG_KEY,

@@ -12,6 +12,7 @@ import {
   createSupervisor,
   summarize,
 } from '../lib/supervise.js'
+import { noticeHintFor } from '../lib/supervision-log.js'
 
 test('supervision helpers recognise only pure batches and normalise child ids', () => {
   const message = { source: { kind: SUPERVISE_SOURCE_KIND, childIds: ['c', '', 'c', null, 'd'], senderSessionId: 'old' } }
@@ -214,8 +215,72 @@ test('composeNotice lists id, label, duration, turns, steps, new tools and text'
   assert.equal(text.includes('delegate'), false)
   assert.match(text, /硬禁止调用 todo_write/)
   assert.match(text, /禁止回复「巡检：正常」/)
-  assert.equal(text.includes('请对每个子代理作出决定'), true)
+  assert.equal(text.includes('请对每个子代理做出以下其中一个决定，视情况而定'), true)
   assert.equal(text.includes('巡检：正常'), true)
+})
+
+test('noticeHintFor returns default and collaborative hints in both locales', () => {
+  const zh = noticeHintFor('zh')
+  const en = noticeHintFor('en')
+  const zhCollab = noticeHintFor('zh', { collaborative: true })
+  const enCollab = noticeHintFor('en', { collaborative: true })
+  for (const hint of [zh, zhCollab]) {
+    assert.equal(hint.length, 4)
+    assert.match(hint[0], /请对每个子代理做出以下其中一个决定，视情况而定/)
+    assert.match(hint[1], /^A\) /)
+    assert.match(hint[2], /^B\) /)
+    assert.match(hint[3], /^C\) /)
+  }
+  for (const hint of [en, enCollab]) {
+    assert.equal(hint.length, 4)
+    assert.match(hint[0], /^Choose one of the following decisions for each subagent above as the situation requires/)
+    assert.match(hint[1], /^A\) /)
+  }
+  assert.equal(zh[0].includes('本回合已硬禁止调用 todo_write'), true)
+  assert.equal(zh[1].includes('严禁调用任何工具'), true)
+  assert.equal(zhCollab[0].includes('纯巡检回合已禁止调用 todo_write'), true)
+  assert.equal(zhCollab[1].includes('严禁调用任何工具'), false)
+  assert.equal(zhCollab[1].includes('未委派的独立协同工作'), true)
+  assert.equal(en[1].includes('call NO tools'), true)
+  assert.equal(enCollab[1].includes('call NO tools'), false)
+  assert.equal(enCollab[1].includes('unassigned collaborative work'), true)
+  assert.notDeepEqual(zh, zhCollab)
+  assert.notDeepEqual(en, enCollab)
+})
+
+test('composeNotice switches to the collaboration hint only when collaborative is true', () => {
+  const zhDefault = composeNotice([row()], { now: NOW, index: 1, max: 3, locale: 'zh' })
+  const zhCollab = composeNotice([row()], { now: NOW, index: 1, max: 3, locale: 'zh', collaborative: true })
+  assert.equal(zhDefault.includes(noticeHintFor('zh').join('\n')), true)
+  assert.equal(zhCollab.includes(noticeHintFor('zh', { collaborative: true }).join('\n')), true)
+  assert.equal(zhCollab.includes('严禁调用任何工具'), false)
+  const enDefault = composeNotice([row()], { now: NOW, index: 1, max: 3, locale: 'en' })
+  const enCollab = composeNotice([row()], { now: NOW, index: 1, max: 3, locale: 'en', collaborative: true })
+  assert.equal(enDefault.includes(noticeHintFor('en').join('\n')), true)
+  assert.equal(enCollab.includes(noticeHintFor('en', { collaborative: true }).join('\n')), true)
+  assert.equal(enCollab.includes('call NO tools'), false)
+})
+
+test('createSupervisor renders the collaboration hint only when config.collaborative is true', async () => {
+  const collab = harness({ config: { collaborative: true } })
+  collab.add('c1')
+  collab.events.set('c1', [call(1, 'read', { path: 'a' })])
+  collab.advance(600_000)
+  await collab.sup.tick()
+  assert.equal(collab.deliveries.length, 1)
+  assert.equal(collab.deliveries[0].meta.composeMeta.collaborative, true)
+  assert.equal(collab.deliveries[0].text.includes(noticeHintFor('zh', { collaborative: true }).join('\n')), true)
+  assert.equal(collab.deliveries[0].text.includes('严禁调用任何工具'), false)
+
+  const plain = harness()
+  plain.add('c1')
+  plain.events.set('c1', [call(1, 'read', { path: 'a' })])
+  plain.advance(600_000)
+  await plain.sup.tick()
+  assert.equal(plain.deliveries.length, 1)
+  assert.equal(plain.deliveries[0].meta.composeMeta.collaborative, false)
+  assert.equal(plain.deliveries[0].text.includes(noticeHintFor('zh').join('\n')), true)
+  assert.equal(plain.deliveries[0].text.includes('严禁调用任何工具'), true)
 })
 
 test('composeNotice warns about a loop and marks a child with no new activity', () => {

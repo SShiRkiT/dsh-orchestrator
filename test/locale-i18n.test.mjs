@@ -230,6 +230,7 @@ test('all core modules render English cleanly with zero Chinese leakage and Chin
     ['switchNotice(off)', switchNoticeText(false, 'zh'), switchNoticeText(false, 'en')],
     ['handoffReminder', handoffRecencyReminder('zh'), handoffRecencyReminder('en')],
     ['supervisionHint', noticeHintFor('zh').join('\n'), noticeHintFor('en').join('\n')],
+    ['supervisionHintCollab', noticeHintFor('zh', { collaborative: true }).join('\n'), noticeHintFor('en', { collaborative: true }).join('\n')],
     ['retryPrompt', retryPromptText('c1', 1, 'zh'), retryPromptText('c1', 1, 'en')],
     ['fallbackPrompt', fallbackPromptText('c1', { provider: 'p', model: 'm' }, 1, 'zh'), fallbackPromptText('c1', { provider: 'p', model: 'm' }, 1, 'en')],
     ['unavailableNotice', unavailableNotice('c1', 3, 60_000, { locale: 'zh' }), unavailableNotice('c1', 3, 60_000, { locale: 'en' })],

@@ -160,6 +160,41 @@ function parsePatrolCount(text) {
   return { ok: true, count, empty: false }
 }
 
+// ---- Supervision thinking summary ----------------------------------------------------
+// `superviseReasoningSummaryEnabled` gates live thinking excerpts; the cap
+// `superviseReasoningSummaryMaxTokens` counts worst-case tokens for the thinking excerpt only.
+
+/** The stored token cap when it is a valid integer in range, else the default of 200. */
+function reasoningSummaryMaxTokensOf(value) {
+  const raw = value?.[REASONING_SUMMARY.key]
+  return typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw >= REASONING_SUMMARY.min &&
+    raw <= REASONING_SUMMARY.max
+    ? raw
+    : REASONING_SUMMARY.fallback
+}
+
+/** Whether live thinking summaries are switched on. Only a literal `true` counts. */
+function reasoningSummaryEnabledOf(value) {
+  return value?.[REASONING_SUMMARY.enabledKey] === true
+}
+
+/**
+ * Parse a typed token cap. Trimmed text only: digits, no sign, no decimal point.
+ * An empty field means "back to the default", which is written as 200.
+ */
+function parseReasoningSummaryMaxTokens(text) {
+  const trimmed = String(text ?? '').trim()
+  if (trimmed === '') return { ok: true, tokens: REASONING_SUMMARY.fallback, empty: true }
+  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, empty: false }
+  const tokens = Number(trimmed)
+  if (!Number.isSafeInteger(tokens) || tokens < REASONING_SUMMARY.min || tokens > REASONING_SUMMARY.max) {
+    return { ok: false, empty: false }
+  }
+  return { ok: true, tokens, empty: false }
+}
+
 // ---- Allowed tools --------------------------------------------------------------------
 // The base whitelist mirrors DEFAULT_ALLOWED_TOOLS in lib/tool-surface.js. ADR-0004's
 // optional Team tools and default-blocked native tools mirror lib/gate.js.

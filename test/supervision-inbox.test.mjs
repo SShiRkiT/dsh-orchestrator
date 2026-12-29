@@ -381,3 +381,74 @@ test('createSupervision patrol notices follow live getLocale switch and rebuildN
   assert.doesNotMatch(fallbackRebuilt.content[0].text, /[\u4e00-\u9fff]/)
   s.supervisor.forget('c1')
 })
+
+test('createSupervision renders the collaboration hint from global or session mainAgentCollaborationEnabled', async () => {
+  const env = makeEnv({ mode: 'idle' })
+  let msgSeq = 0
+  const events = [
+    { type: 'turn/start', seq: 1, data: {} },
+    { type: 'tool/call', seq: 2, data: { name: 'read', arguments: '{}' } },
+  ]
+  env.ctx.sessions.get = () => ({ log: events })
+  const globalConfig = {
+    superviseEnabled: true,
+    superviseIntervalSeconds: 0.001,
+    superviseUnlimited: true,
+    mainAgentCollaborationEnabled: true,
+  }
+  let sessionConfig
+  const s = createSupervision({
+    ctx: env.ctx,
+    config: globalConfig,
+    resolveSessionConfig: () => sessionConfig,
+    logger: { warn: () => {} },
+    loadLlm: async () => ({ createUserMessage: (input) => ({ ...input, id: input.id ?? `collab-${++msgSeq}` }) }),
+  })
+  const delivered = []
+  env.parent.followup = (m) => { delivered.push(m); env.inbox.nextTurn.push(m) }
+  env.parent.inject = (m) => { delivered.push(m); env.inbox.nextStep.push(m) }
+  const waitPastInterval = () => new Promise((resolve) => setTimeout(resolve, 25))
+  const inspectFresh = async () => {
+    env.inbox.nextTurn.length = 0
+    s.supervisor.forget('c1')
+    s.supervisor.track({ childId: 'c1', parentId: 'p1', startedAt: Date.now() - 10_000 })
+    await waitPastInterval()
+    await s.supervisor.inspectNow('c1', { urgent: true })
+    return delivered[delivered.length - 1].content[0].text
+  }
+
+  // Global collaboration on.
+  const globalOn = await inspectFresh()
+  assert.equal(globalOn.includes('保持子代理继续运行'), true)
+  assert.equal(globalOn.includes('严禁调用任何工具'), false)
+
+  // Session override off beats the global switch.
+  sessionConfig = { mainAgentCollaborationEnabled: false }
+  const sessionOff = await inspectFresh()
+  assert.equal(sessionOff.includes('严禁调用任何工具'), true)
+  assert.equal(sessionOff.includes('保持子代理继续运行'), false)
+
+  // Global off keeps the default hint.
+  sessionConfig = undefined
+  globalConfig.mainAgentCollaborationEnabled = false
+  const globalOff = await inspectFresh()
+  assert.equal(globalOff.includes('严禁调用任何工具'), true)
+  assert.equal(globalOff.includes('保持子代理继续运行'), false)
+
+  // Session override on enables collaboration even when the global switch is off.
+  sessionConfig = { mainAgentCollaborationEnabled: true }
+  const sessionOn = await inspectFresh()
+  assert.equal(sessionOn.includes('保持子代理继续运行'), true)
+  assert.equal(sessionOn.includes('严禁调用任何工具'), false)
+
+  // Rebuilding without saved metadata falls back to the live collaborative config.
+  const legacy = {
+    id: 'legacy-collab',
+    content: [{ type: 'text', text: globalOn }],
+    source: { kind: SUPERVISE_SOURCE_KIND, senderSessionId: 'c1', childIds: ['c1'] },
+  }
+  const rebuilt = s.rebuildNotice({ ...legacy, id: 'unknown-collab-meta' }, ['c1'], 'p1')
+  assert.equal(rebuilt.content[0].text.includes('保持子代理继续运行'), true)
+  assert.equal(rebuilt.content[0].text.includes('严禁调用任何工具'), false)
+  s.supervisor.forget('c1')
+})

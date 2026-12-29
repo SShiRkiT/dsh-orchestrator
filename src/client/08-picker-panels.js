@@ -88,6 +88,8 @@ function MoreSettingsPanel({
         onValidityChange: (message) => onValidityChange?.('superviseIntervalSeconds', message) }) : null,
       behavior ? h(SuperviseCountField, { config, editable, saveField, t, onResetField,
         onValidityChange: (message) => onValidityChange?.('superviseMaxNoticesPerChild', message) }) : null,
+      behavior ? h(SuperviseReasoningField, { config, editable, saveField, t, onResetField,
+        onValidityChange: (message) => onValidityChange?.('superviseReasoningSummaryMaxTokens', message) }) : null,
       moreFields.filter(([field]) => behaviorFields.has(field) === behavior).map(([field, prefix]) => h(SettingSwitch, {
         key: field,
         badge: prefix === 'collaboration'

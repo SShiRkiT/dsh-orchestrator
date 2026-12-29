@@ -28,6 +28,7 @@ function defaultConfig(allowedTools = []) {
     workerFallbackEnabled: false, workerFallbackMode: 'manual', workerFallbackRoutes: [],
     mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
     deleteWorktreeAfterMerge: false,
+    superviseReasoningSummaryEnabled: false, superviseReasoningSummaryMaxTokens: 200,
   }
 }
 
@@ -1141,7 +1142,7 @@ test('old 12-field persisted snapshots hydrate with workerAgentPreset="" without
   assert.equal(hydrated.revision, 9)
   assert.equal(hydrated.config.workerAgentPreset, '')
   assert.equal(hydrated.config.deleteWorktreeAfterMerge, false)
-  assert.equal(Object.keys(hydrated.config).length, 22)
+  assert.equal(Object.keys(hydrated.config).length, 24)
   assert.equal(Object.hasOwn(hydrated.config, 'readOnlyEnabled'), false)
   assert.equal(controller.resolveSessionConfig('fresh').workerAgentPreset, 'global-ptc')
   assert.deepEqual(facility.rows.get(encodeRecordKey('legacy-12')), row, 'hydration must not rewrite disk')

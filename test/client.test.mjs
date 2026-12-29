@@ -901,6 +901,131 @@ test('the patrol count hint disappears when its timer fires', async () => {
   assert.equal(field.alert().kids[0], 'supervise.countInvalid', 'the shared draft still blocks the invalid value')
 })
 
+// ---- The thinking summary switch and its token cap ----------------------------------
+
+const mountReasoningField = (scope) => mountField(scope, T.SuperviseReasoningField)
+
+test('reasoningSummaryEnabledOf, reasoningSummaryMaxTokensOf and parseReasoningSummaryMaxTokens agree on 1-2000 and 200', () => {
+  assert.equal(T.reasoningSummaryEnabledOf({ superviseReasoningSummaryEnabled: true }), true)
+  assert.equal(T.reasoningSummaryEnabledOf({ superviseReasoningSummaryEnabled: false }), false)
+  assert.equal(T.reasoningSummaryEnabledOf({ superviseReasoningSummaryEnabled: 'true' }), false)
+  assert.equal(T.reasoningSummaryEnabledOf({}), false)
+  assert.equal(T.reasoningSummaryEnabledOf(undefined), false)
+  assert.equal(T.reasoningSummaryMaxTokensOf(undefined), 200)
+  assert.equal(T.reasoningSummaryMaxTokensOf({ superviseReasoningSummaryMaxTokens: 1 }), 1)
+  assert.equal(T.reasoningSummaryMaxTokensOf({ superviseReasoningSummaryMaxTokens: 2000 }), 2000)
+  assert.equal(T.reasoningSummaryMaxTokensOf({ superviseReasoningSummaryMaxTokens: 0 }), 200)
+  assert.equal(T.reasoningSummaryMaxTokensOf({ superviseReasoningSummaryMaxTokens: 2001 }), 200)
+  assert.equal(T.reasoningSummaryMaxTokensOf({ superviseReasoningSummaryMaxTokens: 12.5 }), 200)
+  assert.equal(T.reasoningSummaryMaxTokensOf({ superviseReasoningSummaryMaxTokens: '80' }), 200)
+  assert.equal(T.reasoningSummaryMaxTokensOf({ superviseReasoningSummaryMaxTokens: null }), 200)
+  assert.deepEqual(plain(T.parseReasoningSummaryMaxTokens('')), { ok: true, tokens: 200, empty: true })
+  assert.deepEqual(plain(T.parseReasoningSummaryMaxTokens('   ')), { ok: true, tokens: 200, empty: true })
+  assert.deepEqual(plain(T.parseReasoningSummaryMaxTokens(' 1 ')), { ok: true, tokens: 1, empty: false })
+  assert.deepEqual(plain(T.parseReasoningSummaryMaxTokens('2000')), { ok: true, tokens: 2000, empty: false })
+  for (const bad of ['-1', '0', '2001', 'abc', '1.5', '1e3', '+3']) {
+    assert.deepEqual(plain(T.parseReasoningSummaryMaxTokens(bad)), { ok: false, empty: false }, bad)
+  }
+})
+
+test('the thinking summary field starts off with a locked token input and shared labels', () => {
+  const field = mountReasoningField(fakeScope())
+  const input = field.input()
+  assert.equal(input.props.type, 'text')
+  assert.equal(input.props.inputMode, 'numeric')
+  assert.equal(input.props.min, 1)
+  assert.equal(input.props.max, 2000)
+  assert.equal(input.props.step, 1)
+  assert.equal(input.props.value, 'supervise.reasoningOffValue')
+  assert.equal(input.props.disabled, true)
+  assert.equal(input.props['aria-label'], 'supervise.reasoningTokensLabel')
+  assert.equal(input.props.style.opacity, 0.5)
+  assert.equal(input.props.style.cursor, 'not-allowed')
+  assert.equal(field.toggle().props.label, 'supervise.reasoningEnableLabel')
+  assert.equal(field.toggle().props.checked, false)
+})
+
+test('enabling the thinking summary unlocks the token input and commits valid values', async () => {
+  const scope = fakeScope({ initial: { superviseReasoningSummaryEnabled: false, superviseReasoningSummaryMaxTokens: 200 } })
+  const field = mountReasoningField(scope)
+  await field.toggle().props.onChange(true)
+  await field.flush()
+  assert.deepEqual(plain(scope.calls[0].ops), [{ op: 'set', path: ['superviseReasoningSummaryEnabled'], value: true }])
+  assert.equal(field.toggle().props.checked, true)
+  assert.equal(field.input().props.disabled, false)
+  assert.equal(field.input().props.style.opacity, 1)
+  assert.equal(field.input().props.value, '200')
+
+  field.input().props.onChange({ target: { value: '1500' } })
+  await field.input().props.onBlur()
+  await field.flush()
+  assert.deepEqual(plain(scope.calls[1].ops), [{ op: 'set', path: ['superviseReasoningSummaryMaxTokens'], value: 1500 }])
+  assert.equal(field.input().props.value, '1500')
+  assert.equal(field.alert(), undefined)
+})
+
+test('invalid thinking summary tokens are rejected and Escape restores the stored cap', async () => {
+  for (const bad of ['0', '2001', 'abc', '1.5']) {
+    const scope = fakeScope({ initial: { superviseReasoningSummaryEnabled: true, superviseReasoningSummaryMaxTokens: 300 } })
+    const field = mountReasoningField(scope)
+    field.input().props.onChange({ target: { value: bad } })
+    assert.equal(field.alert().kids[0], 'supervise.reasoningInvalid', bad)
+    await field.input().props.onBlur()
+    assert.equal(scope.calls.length, 0, bad)
+    assert.equal(field.input().props.value, bad, bad)
+    field.input().props.onKeyDown({ key: 'Escape', preventDefault() {} })
+    assert.equal(field.input().props.value, '300')
+    assert.equal(field.alert(), undefined)
+  }
+})
+
+test('turning the thinking summary off clears the invalid token draft and locks the input', async (test) => {
+  const orch = fakeScope({ initial: { enabled: true, superviseReasoningSummaryEnabled: true, superviseReasoningSummaryMaxTokens: 200 } })
+  const page = mountPluginPage({ orch })
+  test.after(page.unmount)
+  await flushPage()
+  const saveButton = () => page.all().find((node) => node.props?.['data-action'] === 'plugin-page-save')
+  const field = mountPickerChild(page.view, (node) => node.type === T.SuperviseReasoningField)
+  test.after(field.unmount)
+  const input = () => nodes(field.tree).find((node) => node.type === 'input')
+  input().props.onChange({ target: { value: '9999' } })
+  assert.equal(input().props.value, '9999')
+  assert.equal(saveButton().props.disabled, false)
+  saveButton().props.onClick()
+  await flushPage(); await flushPage(); await flushPage()
+  assert.equal(orch.calls.length, 0, 'invalid draft blocks the whole batch')
+  assert.ok(page.all().some((node) => node.props?.role === 'alert' && node.kids?.includes('draft.invalid')))
+  await nodes(field.tree).find((node) => node.type === T.EnableSwitch).props.onChange(false)
+  await flushPage()
+  assert.equal(nodes(field.tree).find((node) => node.props?.role === 'alert'), undefined)
+  assert.equal(input().props.value, 'supervise.reasoningOffValue')
+  assert.equal(input().props.disabled, true)
+  assert.equal(saveButton().props.disabled, false)
+  saveButton().props.onClick()
+  await flushPage()
+  await flushPage()
+  await flushPage()
+  assert.deepEqual(plain(orch.calls[0].ops), [{ op: 'set', path: ['superviseReasoningSummaryEnabled'], value: false }])
+  assert.equal(orch.calls[0].ops.some((op) => op.path[0] === 'superviseReasoningSummaryMaxTokens'), false)
+})
+
+test('the thinking summary hint is exposed through tooltip and expanded modes', (test) => {
+  for (const mode of ['tooltip', 'expanded']) {
+    T.setDetailMode(mode)
+    test.after(() => T.resetDetailModeForTest())
+    const field = mountReasoningField(fakeScope())
+    test.after(field.view.unmount)
+    const hint = nodes(field.view.tree).find((node) => node.type === (mode === 'tooltip' ? T.HintTooltip : T.FormattedHint))
+    assert.ok(hint, mode)
+    assert.equal(hint.props.text, 'supervise.reasoningHint')
+    if (mode === 'tooltip') assert.equal(hint.props.label, 'supervise.reasoningLabel')
+  }
+  assert.match(T.zh['supervise.reasoningHint'], /Token 上限/)
+  assert.match(T.zh['supervise.reasoningHint'], /仅思考流字数/)
+  assert.match(T.en['supervise.reasoningHint'], /token cap/)
+  assert.match(T.en['supervise.reasoningHint'], /Range 1–2000, default 200/)
+})
+
 // ---- Worktree isolation -------------------------------------------------------------
 
 function mountMoreSetting(scope, field, props = {}) {
@@ -1568,7 +1693,8 @@ const sessionDefaults = (allowedTools = []) => ({
   autoRetryEnabled: true, autoRetryMaxAttempts: 2,
   workerFallbackEnabled: false, workerFallbackMode: 'manual', workerFallbackRoutes: [],
   superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
-  superviseUnlimited: false, allowedTools,
+  superviseUnlimited: false, superviseReasoningSummaryEnabled: false, superviseReasoningSummaryMaxTokens: 200,
+  allowedTools,
 })
 const sessionState = (sessionId, enabled, allowedTools = [], revision = 0, storageReady = true, patch = {}) => ({
   sessionId, enabled, allowedTools, config: { ...sessionDefaults(allowedTools), ...patch }, revision, storageReady,
@@ -2814,11 +2940,11 @@ test('the main body portal keeps dispatch fields left and orders the right colum
   assert.equal(behavior.tree.kids[0].kids[0].props['data-panel'], 'subagent-behavior')
   const rows = behavior.tree.kids[0].kids[0].kids
   assert.equal(rows[1].props.role, 'separator')
-  const fields = nodes(behavior.tree).filter(node => [T.ReuseSettings, T.SuperviseIntervalField, T.SuperviseCountField].includes(node.type))
-  assert.deepEqual(fields.map(node => node.type), [T.ReuseSettings, T.SuperviseIntervalField, T.SuperviseCountField])
+  const fields = nodes(behavior.tree).filter(node => [T.ReuseSettings, T.SuperviseIntervalField, T.SuperviseCountField, T.SuperviseReasoningField].includes(node.type))
+  assert.deepEqual(fields.map(node => node.type), [T.ReuseSettings, T.SuperviseIntervalField, T.SuperviseCountField, T.SuperviseReasoningField])
   assert.deepEqual(nodes(behavior.tree).flatMap((node) => node.props?.field ?? []),
     ['delegateInheritContextEnabled', 'peerReadOnlyConsultEnabled'])
-  for (const component of [T.SuperviseIntervalField, T.SuperviseCountField]) {
+  for (const component of [T.SuperviseIntervalField, T.SuperviseCountField, T.SuperviseReasoningField]) {
     const field = mountPickerChild(behavior, (node) => node.type === component)
     t.after(field.unmount)
     assert.equal(field.tree.props.style.minWidth, 0)
@@ -5335,7 +5461,7 @@ function mountPluginPage({
 // control of their own shows every switch the user can actually reach on this surface.
 const PAGE_COMPONENTS = [
   T.PluginPageCard, T.SettingSwitch, T.EnableSwitch, T.ScenarioRoutingSection,
-  T.PluginAllowedToolsPanel, T.SuperviseIntervalField, T.SuperviseCountField, T.RouteRow,
+  T.PluginAllowedToolsPanel, T.SuperviseIntervalField, T.SuperviseCountField, T.SuperviseReasoningField, T.RouteRow,
 ]
 
 function expandedNodes(tree, out = [], seen = new Set()) {

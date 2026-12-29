@@ -2,7 +2,7 @@
 
 [首页](../README.zh.md) · [English](configuration.md) · [使用指南](guide.zh.md) · [工具参数](tools.zh.md)
 
-以下是插件全部 **25 项全局配置键**。调度面板中的「仅当前会话」会覆盖本会话的 **22 项面板设置**，不会修改全局默认。主代理模型仍在 DSH 中选择。独立右侧栏组件「调度原话与交付」（`orchestrator-digest`）可在 DSH 插件页单独启用或停用。
+以下是插件全部 **27 项全局配置键**。调度面板中的「仅当前会话」会覆盖本会话的 **24 项面板设置**，不会修改全局默认。主代理模型仍在 DSH 中选择。独立右侧栏组件「调度原话与交付」（`orchestrator-digest`）可在 DSH 插件页单独启用或停用。
 
 ## 主代理工具
 
@@ -71,7 +71,9 @@
 | `superviseIntervalSeconds` | `600` | 间隔 10–86400 秒。 |
 | `superviseMaxNoticesPerChild` | `3` | 每个子代理最多通知 0–20 次，有限模式下 `0` 表示关闭。 |
 | `superviseUnlimited` | `false` | 忽略次数上限，直到任务结束；无进展时也通知。 |
+| `superviseReasoningSummaryEnabled` | `false` | 将子代理实时思考流摘要纳入巡检与 `delegate_status`。 |
+| `superviseReasoningSummaryMaxTokens` | `200` | 思考流巡检 Token 上限，按最大损耗保守估算（1 个汉字/非 ASCII 字符 ≈ 2 Token，每 3 个英文字母/数字 ≈ 1 Token，标点 ≈ 1 Token）。仅思考流字数，范围 1–2000。 |
 | `superviseNotifyOnNoProgress` | `false` | 没有新活动时也通知。 |
 | `restoreTodoOnSupervision` | `true` | 有有效快照时恢复任务列表，不向模型历史追加内容。 |
 
-巡检采用确定性零 Token 扫描（150 字正文摘录与最近 7 次工具轨迹）。主代理忙时通过宿主 `agent.inject`（`next-step` 单槽覆写）零新增 Turn 搭车通知。`stalled` 阈值与短巡检间隔解耦（下限 `180s`，显式 `stalledAfterMs` 优先），长正文（≥120 字）交付尾声享有 `75s` 宽限窗。「详细说明展示」（极简、气泡或展开）为浏览器本地偏好。
+巡检采用确定性零 Token 扫描（150 字正文摘录与最近 7 次工具轨迹）。实时思考流摘要默认关闭，使用独立的思考流 Token 预算。主代理忙时通过宿主 `agent.inject`（`next-step` 单槽覆写）零新增 Turn 搭车通知。`stalled` 阈值与短巡检间隔解耦（下限 `180s`，显式 `stalledAfterMs` 优先），长正文（≥120 字）交付尾声享有 `75s` 宽限窗。「详细说明展示」（极简、气泡或展开）为浏览器本地偏好。
