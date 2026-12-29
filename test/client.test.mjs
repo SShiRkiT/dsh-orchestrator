@@ -409,12 +409,12 @@ test('apply registers only the picker in input.right and keeps model catalog acc
     slots: { inject: (_n, cb) => cb(), register: (opts, comp) => regs.push({ opts, comp }) },
   }
   mod.apply(ctx)
-  assert.deepEqual(regs.map((r) => [r.opts.name, r.opts.id, r.opts.order, r.opts.key, r.opts.locale]), [
-    ['conversation.input.right', 'orchestrator-route-picker', 11, undefined, 'orchestrator'],
-    ['plugins.bundle.config', undefined, undefined, '@sshirkit/dsh-orchestrator', 'orchestrator'],
-    ['plugins.row.config', undefined, undefined, '@sshirkit/dsh-orchestrator#orchestrator', 'orchestrator'],
-    ['conversation.session.panel.activity.item.details', undefined, undefined, 'subagents', 'orchestrator'],
-    ['conversation.session.panel.environment.row', 'orchestrator-governance', 20, undefined, 'orchestrator'],
+  assert.deepEqual(regs.map((r) => [r.opts.name, r.opts.id, r.opts.order, r.opts.key, r.opts.priority, r.opts.locale]), [
+    ['conversation.input.right', 'orchestrator-route-picker', 11, undefined, undefined, 'orchestrator'],
+    ['plugins.bundle.config', undefined, undefined, '@sshirkit/dsh-orchestrator', undefined, 'orchestrator'],
+    ['plugins.row.config', undefined, undefined, '@sshirkit/dsh-orchestrator#orchestrator', undefined, 'orchestrator'],
+    ['conversation.session.panel.activity.item.details', undefined, undefined, 'subagents', 10, 'orchestrator'],
+    ['conversation.session.panel.environment.row', 'orchestrator-governance', 20, undefined, undefined, 'orchestrator'],
   ])
   assert.equal(regs[1].comp, regs[2].comp)
   // No unscoped alias: the row slot is keyed by `<bundle>#<rowId>` only.
@@ -447,6 +447,112 @@ test('apply registers only the picker in input.right and keeps model catalog acc
   assert.equal(regs[0].opts.locale, 'orchestrator')
   assert.deepEqual(await props.loadCatalog(), { ok: true, value: { groups: [] } })
   assert.deepEqual(plain(mod.inject), ['slots', 'locale', 'remote', 'remote:session', 'configForms'])
+})
+
+// DSH 0.4 keyed slots hold one winner per key and reject a duplicate entry at the same priority.
+function createKeyedSlotCore() {
+  const entries = new Map()
+  const injected = new Map()
+  let seq = 0
+  const listOf = (name) => entries.get(name) ?? []
+  const slots = {
+    inject(name, callback) {
+      const result = callback()
+      injected.set(name, result)
+      return result
+    },
+    register(options, component) {
+      const { name, key, id, order } = options
+      const priority = options.priority ?? 0
+      const list = listOf(name)
+      if (key !== undefined && list.some((entry) => entry.key === key && entry.priority === priority)) {
+        throw new Error(`keyed slot ${name} already has an entry for key ${key} at priority ${priority}`)
+      }
+      const entry = { name, key, id, order, priority, component, seq: ++seq }
+      entries.set(name, [...list, entry])
+      return () => entries.set(name, listOf(name).filter((item) => item !== entry))
+    },
+  }
+  const winner = (name) => listOf(name)
+    .slice()
+    .sort((a, b) => a.priority - b.priority || a.seq - b.seq)[0]
+  return { slots, injected, entries, winner }
+}
+
+function applyOrchestratorSlots(core) {
+  const ctx = {
+    effect: (fn) => fn(),
+    locale: { register() {} },
+    configForms: { get: (ns) => ({ ns }) },
+    remote: { models: { catalog: async () => ({ ok: true, value: { groups: [] } }) } },
+    slots: core.slots,
+  }
+  mod.apply(ctx)
+}
+
+const DETAILS_SLOT = 'conversation.session.panel.activity.item.details'
+
+function assertCoreSlotsAlive(core) {
+  assert.equal(core.winner('conversation.input.right')?.id, 'orchestrator-route-picker')
+  assert.equal(core.winner('plugins.bundle.config')?.key, '@sshirkit/dsh-orchestrator')
+  assert.equal(core.winner('plugins.row.config')?.key, '@sshirkit/dsh-orchestrator#orchestrator')
+  assert.equal(core.winner('conversation.session.panel.environment.row')?.id, 'orchestrator-governance')
+}
+
+test('Issue #17 A: a priority-0 details occupant loaded first keeps every core slot alive and hands over on dispose', () => {
+  const core = createKeyedSlotCore()
+  const OtherDetails = function OtherDetails() { return null }
+  const releaseOther = core.slots.register({ name: DETAILS_SLOT, key: 'subagents', priority: 0 }, OtherDetails)
+  applyOrchestratorSlots(core)
+  assertCoreSlotsAlive(core)
+  assert.equal(core.winner(DETAILS_SLOT).component, OtherDetails)
+  assert.equal(core.winner(DETAILS_SLOT).priority, 0)
+  const orchestratorDetails = core.entries.get(DETAILS_SLOT).find((entry) => entry.component !== OtherDetails)
+  assert.equal(orchestratorDetails.priority, 10)
+  releaseOther()
+  assert.equal(core.winner(DETAILS_SLOT), orchestratorDetails)
+  assertCoreSlotsAlive(core)
+})
+
+test('Issue #17 B: an orchestrator registered first yields to a later priority-0 occupant and resumes on dispose', () => {
+  const core = createKeyedSlotCore()
+  applyOrchestratorSlots(core)
+  const orchestratorDetails = core.winner(DETAILS_SLOT)
+  assert.equal(orchestratorDetails.priority, 10)
+  const OtherDetails = function OtherDetails() { return null }
+  const releaseOther = core.slots.register({ name: DETAILS_SLOT, key: 'subagents', priority: 0 }, OtherDetails)
+  assert.equal(core.winner(DETAILS_SLOT).component, OtherDetails)
+  assert.equal(core.winner(DETAILS_SLOT).priority, 0)
+  assertCoreSlotsAlive(core)
+  releaseOther()
+  assert.equal(core.winner(DETAILS_SLOT), orchestratorDetails)
+})
+
+test('Issue #17 C: a taken priority 10 makes the orchestrator fall back to 20 and take over when 10 is released', () => {
+  const core = createKeyedSlotCore()
+  const OtherDetails = function OtherDetails() { return null }
+  const releaseOther = core.slots.register({ name: DETAILS_SLOT, key: 'subagents', priority: 10 }, OtherDetails)
+  applyOrchestratorSlots(core)
+  assertCoreSlotsAlive(core)
+  const orchestratorDetails = core.entries.get(DETAILS_SLOT).find((entry) => entry.component !== OtherDetails)
+  assert.equal(orchestratorDetails.priority, 20)
+  assert.equal(core.winner(DETAILS_SLOT).component, OtherDetails)
+  releaseOther()
+  assert.equal(core.winner(DETAILS_SLOT), orchestratorDetails)
+})
+
+test('Issue #17 D: when every fallback priority is taken the optional details slot degrades silently', () => {
+  const core = createKeyedSlotCore()
+  const releases = [10, 20, 30, 50, 100].map((priority) =>
+    core.slots.register({ name: DETAILS_SLOT, key: 'subagents', priority }, () => null))
+  applyOrchestratorSlots(core)
+  assertCoreSlotsAlive(core)
+  assert.equal(core.entries.get(DETAILS_SLOT).length, 5)
+  assert.equal(core.winner(DETAILS_SLOT).priority, 10)
+  const disposer = core.injected.get(DETAILS_SLOT)
+  assert.equal(typeof disposer, 'function')
+  assert.doesNotThrow(() => disposer())
+  for (const release of releases) release()
 })
 
 test('all slots read the live models namespace and fail clearly without the official catalog', async () => {

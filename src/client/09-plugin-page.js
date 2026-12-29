@@ -456,6 +456,27 @@ function PluginSettingsSlot(props) {
 /** Service names, not package names: these are the `ctx.*` members used below. */
 const inject = ['slots', 'locale', 'remote', 'remote:session', 'configForms']
 
+/** Fallback priorities for the single-winner keyed activity-details slot; 0 stays free for other plugins. */
+const GOVERNANCE_DETAILS_FALLBACK_PRIORITIES = Object.freeze([10, 20, 30, 50, 100])
+
+/**
+ * Register an optional keyed slot component, stepping through fallback priorities when a priority is taken.
+ * @param {{ register: (options: object, component: unknown) => unknown }} slots Host slot registry.
+ * @param {object} options Slot registration options without `priority`.
+ * @param {unknown} component Slot component.
+ * @returns {unknown} Disposer from the winning registration, or a no-op when every fallback is taken.
+ */
+function registerOptionalKeyedSlot(slots, options, component) {
+  for (const priority of GOVERNANCE_DETAILS_FALLBACK_PRIORITIES) {
+    try {
+      return slots.register({ ...options, priority }, component)
+    } catch {
+      // Another plugin holds this priority; try the next fallback.
+    }
+  }
+  return () => {}
+}
+
 function apply(ctx) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'orchestrator: dictionaries')
   const sessionRemote = mountSessionRemote(ctx)
@@ -552,14 +573,22 @@ function apply(ctx) {
       ),
     )
   }
-  for (const [name, spec, component] of [
-    ['conversation.session.panel.activity.item.details', { key: 'subagents' }, GovernanceDetails],
-    ['conversation.session.panel.environment.row', { id: 'orchestrator-governance', order: 20 }, GovernanceRow],
-  ]) {
-    ctx.slots.inject(name, () => ctx.slots.register({
-      name, ...spec, locale: NS, inject: sessionId => ({ sessionId, governance }),
-    }, component))
-  }
+  const governanceInject = sessionId => ({ sessionId, governance })
+  ctx.slots.inject('conversation.session.panel.activity.item.details', () =>
+    registerOptionalKeyedSlot(ctx.slots, {
+      name: 'conversation.session.panel.activity.item.details',
+      key: 'subagents',
+      locale: NS,
+      inject: governanceInject,
+    }, GovernanceDetails))
+  ctx.slots.inject('conversation.session.panel.environment.row', () =>
+    ctx.slots.register({
+      name: 'conversation.session.panel.environment.row',
+      id: 'orchestrator-governance',
+      order: 20,
+      locale: NS,
+      inject: governanceInject,
+    }, GovernanceRow))
 }
 
 exports.apply = apply
