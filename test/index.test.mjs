@@ -6712,3 +6712,301 @@ test('v2.0.2 host wiring: registered delegate_status opens its private batch dom
   const afterUnload = await status.execute({ action: 'result', batchId: 'batch-root-a' }, execOf(rootA)).then(() => null, (error) => error)
   assert.ok(afterUnload, 'the registered tool must not operate after unload')
 })
+
+// ---- ADR-0017: suppress aborted subagent-settled wake-ups after explicit human abort ----
+
+function abortedSettlementNotice(childId, id = 'adr17-aborted-notice') {
+  return {
+    id, role: 'user',
+    source: { kind: 'subagent-settled', form: 'notice', stopReason: 'aborted', senderSessionId: childId, childId },
+    content: [{ type: 'text', text: '子代理在完成前被停止：Background subagent was stopped before it finished.' }],
+  }
+}
+
+const RUNTIME_CONTEXT_MESSAGE = { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '运行时上下文' }] }
+
+async function launchAndRegister(r, args = {}) {
+  await r.h.created({ agent: r.parent.agent, source: 'create' })
+  const exec = { agent: r.parent.agent, signal: new AbortController().signal }
+  const launched = await toolNamed(r.h, 'delegate').execute(
+    { description: 'adr17 worker', prompt: 'work', isolation: 'shared', writeScope: ['adr17.js'], ...args }, exec)
+  return { exec, childId: launched.subagentId }
+}
+
+const interruptAccepted = { isError: false, value: { accepted: true } }
+
+test('ADR-0017: root interrupt_agent accepted suppresses standalone aborted notice at step 1', async () => {
+  const r = recoveryHarness({ parentId: 'adr17-root-1', childId: 'adr17-child-1' })
+  const { exec, childId } = await launchAndRegister(r)
+  // Friendly-name resolution: the interrupt target is a subagent name, not the raw child id.
+  r.h.ctx.subagents.resolveName = async (_agent, target) => target === 'agent-57' ? childId : target
+  let nextCalls = 0
+  const receipt = await r.h.handlers.get('tools/execute')(
+    { ...exec, name: 'interrupt_agent', arguments: { agent: 'agent-57' } },
+    async () => { nextCalls += 1; return interruptAccepted })
+  assert.equal(nextCalls, 1, 'the host interrupt_agent still runs')
+  assert.deepEqual(receipt, interruptAccepted, 'the host receipt is passed through unchanged')
+
+  for (const withRuntime of [false, true]) {
+    const harness = recoveryHarness({ parentId: 'adr17-root-1b', childId: 'adr17-child-1b' })
+    const launched = await launchAndRegister(harness)
+    await harness.h.handlers.get('tools/execute')(
+      { ...launched.exec, name: 'interrupt_agent', arguments: { agent: launched.childId } },
+      async () => interruptAccepted)
+    const notice = abortedSettlementNotice(launched.childId)
+    const messages = withRuntime ? [notice, RUNTIME_CONTEXT_MESSAGE] : [notice]
+    const frame = { agent: harness.parent.agent, turn: 1, step: 1, messages, signal: new AbortController().signal }
+    let downstream = 0
+    const decision = await harness.h.handlers.get('agent/pre-step')(frame, async () => {
+      downstream += 1
+      return { kind: 'enter', messages: frame.messages }
+    })
+    assert.deepEqual(decision, { kind: 'reject' }, 'standalone aborted wake-up is rejected')
+    assert.equal(downstream, 0, 'no downstream step runs for a suppressed aborted turn')
+  }
+})
+
+test('ADR-0017: interrupt_agent nested inside run_code has the same suppression effect', async () => {
+  const r = recoveryHarness({ parentId: 'adr17-root-2', childId: 'adr17-child-2' })
+  const { exec, childId } = await launchAndRegister(r)
+  let interrupted = null
+  const outer = await r.h.handlers.get('tools/execute')(
+    { agent: r.parent.agent, name: 'run_code', callId: 'adr17-call-1', signal: exec.signal },
+    async () => {
+      interrupted = await r.h.handlers.get('tools/execute')(
+        { ...exec, name: 'interrupt_agent', arguments: { agent: childId } },
+        async () => interruptAccepted)
+      return { isError: false, value: { result: 'interrupted' } }
+    })
+  assert.deepEqual(interrupted, interruptAccepted)
+  assert.equal(outer.value.result, 'interrupted')
+  const notice = abortedSettlementNotice(childId)
+  const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: [notice], signal: new AbortController().signal }
+  const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => ({ kind: 'enter', messages: frame.messages }))
+  assert.deepEqual(decision, { kind: 'reject' })
+})
+
+test('ADR-0017: an aborted notice arriving on step > 1 is stripped without rejecting the current turn', async () => {
+  const r = recoveryHarness({ parentId: 'adr17-root-3', childId: 'adr17-child-3' })
+  const { exec, childId } = await launchAndRegister(r)
+  await r.h.handlers.get('tools/execute')(
+    { ...exec, name: 'interrupt_agent', arguments: { agent: childId } },
+    async () => interruptAccepted)
+  const notice = abortedSettlementNotice(childId)
+  const frame = { agent: r.parent.agent, turn: 1, step: 2, messages: [notice], signal: new AbortController().signal }
+  let downstream = 0
+  const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => {
+    downstream += 1
+    return { kind: 'enter', messages: [] }
+  })
+  assert.equal(downstream, 1, 'the current step continues into downstream pre-step')
+  assert.equal(decision.kind, 'enter', 'step > 1 never rejects the turn')
+  assert.deepEqual(decision.messages ?? [], [], 'the aborted notice is stripped from the batch')
+  // The token was one-shot consumed by that step.
+  const laterFrame = { agent: r.parent.agent, turn: 2, step: 1, messages: [notice], signal: new AbortController().signal }
+  const later = await r.h.handlers.get('agent/pre-step')(laterFrame, async () => ({ kind: 'enter', messages: [notice] }))
+  assert.equal(later.kind, 'enter')
+  assert.equal(later.messages.includes(notice), true)
+})
+
+test('ADR-0017: a race settlement with completed or error still wakes the root', async () => {
+  for (const stopReason of ['completed', 'error']) {
+    const r = recoveryHarness({ parentId: `adr17-root-4-${stopReason}`, childId: `adr17-child-4-${stopReason}` })
+    const { exec, childId } = await launchAndRegister(r)
+    await r.h.handlers.get('tools/execute')(
+      { ...exec, name: 'interrupt_agent', arguments: { agent: childId } },
+      async () => interruptAccepted)
+    const notice = {
+      id: `adr17-race-${stopReason}`, role: 'user',
+      source: { kind: 'subagent-settled', form: 'notice', stopReason, senderSessionId: childId, childId },
+      content: [{ type: 'text', text: 'raced settlement' }],
+    }
+    const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: [notice], signal: new AbortController().signal }
+    let downstream = 0
+    const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => {
+      downstream += 1
+      return { kind: 'enter', messages: [notice] }
+    })
+    assert.equal(decision.kind, 'enter', stopReason)
+    assert.equal(downstream, 1, stopReason)
+    assert.equal(decision.messages.includes(notice), true, stopReason)
+  }
+})
+
+test('ADR-0017: user manual abort turn/end suppresses the aborted notice, timeout or unknown causes still wake', async () => {
+  const cases = [
+    { cause: { kind: 'user' }, suppressed: true, label: 'user' },
+    { cause: { kind: 'timeout' }, suppressed: false, label: 'timeout' },
+    { cause: 'external', suppressed: false, label: 'unknown' },
+  ]
+  for (const entry of cases) {
+    const r = recoveryHarness({ parentId: `adr17-root-5-${entry.label}`, childId: `adr17-child-5-${entry.label}` })
+    const { childId } = await launchAndRegister(r)
+    r.h.handlers.get('session/event')(r.child.session, {
+      type: 'turn/end',
+      data: { turn: 1, reason: { kind: 'aborted', reason: entry.cause } },
+    })
+    const notice = abortedSettlementNotice(childId, `adr17-user-${entry.label}`)
+    const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: [notice], signal: new AbortController().signal }
+    let downstream = 0
+    const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => {
+      downstream += 1
+      return { kind: 'enter', messages: [notice] }
+    })
+    if (entry.suppressed) {
+      assert.deepEqual(decision, { kind: 'reject' }, entry.label)
+      assert.equal(downstream, 0, entry.label)
+    } else {
+      assert.equal(decision.kind, 'enter', entry.label)
+      assert.equal(downstream, 1, entry.label)
+      assert.equal(decision.messages.includes(notice), true, entry.label)
+    }
+  }
+})
+
+test('ADR-0017: in a mixed batch only the matching aborted notice is stripped and user messages survive', async () => {
+  const r = recoveryHarness({ parentId: 'adr17-root-6', childId: 'adr17-child-6' })
+  const { exec, childId } = await launchAndRegister(r)
+  await r.h.handlers.get('tools/execute')(
+    { ...exec, name: 'interrupt_agent', arguments: { agent: childId } },
+    async () => interruptAccepted)
+  const aborted = abortedSettlementNotice(childId)
+  const otherChildNotice = abortedSettlementNotice('someone-else', 'adr17-other-child')
+  const userMessage = { id: 'adr17-user', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '暂停，先休息' }] }
+  const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: [aborted, userMessage, otherChildNotice], signal: new AbortController().signal }
+  let downstream = 0
+  const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => {
+    downstream += 1
+    return { kind: 'enter', messages: [userMessage, otherChildNotice] }
+  })
+  assert.equal(downstream, 1, 'the real user message keeps the turn')
+  assert.equal(decision.kind, 'enter')
+  assert.equal(decision.messages.includes(aborted), false, 'the matching aborted notice is stripped')
+  assert.equal(decision.messages.includes(userMessage), true)
+  assert.equal(decision.messages.includes(otherChildNotice), true, 'other children notices stay intact')
+})
+
+function multiChildInterruptHarness() {
+  const parentId = 'adr17-multi-root'
+  const parent = fakeAgent({ id: parentId, header: { cwd: process.cwd() } })
+  parent.agent.followup = () => {}
+  const liveAgents = new Map([[parentId, parent.agent]])
+  const children = new Map()
+  let seq = 0
+  const h = start({
+    agents: { get: (id) => liveAgents.get(id), list: () => [...liveAgents.values()] },
+    subagents: {
+      resolveMaxDepth: () => 1,
+      capacityOf: () => ({ running: 0, limit: 4 }),
+      async startActivation() {
+        seq += 1
+        const childId = `adr17-multi-child-${seq}`
+        const child = fakeAgent({ id: childId, depth: 1, header: { parentSession: parentId, rootSessionId: parentId } }).agent
+        child.status = 'idle'
+        child.session.id = childId
+        liveAgents.set(childId, child)
+        children.set(childId, child)
+        return { childId, runId: `run-${seq}` }
+      },
+      async prompt() { return { messageId: 'adr17-multi-prompt' } },
+      async selectModel() { return { ok: true } },
+    },
+  })
+  return { h, parent, parentId, liveAgents, children }
+}
+
+test('ADR-0017: concurrent interrupts on multiple children suppress each independently and still release write leases', async () => {
+  const r = multiChildInterruptHarness()
+  await r.h.created({ agent: r.parent.agent, source: 'create' })
+  const exec = { agent: r.parent.agent, signal: new AbortController().signal }
+  const first = await toolNamed(r.h, 'delegate').execute(
+    { description: 'first', prompt: 'work', isolation: 'shared', writeScope: ['adr17-a.js'] }, exec)
+  const second = await toolNamed(r.h, 'delegate').execute(
+    { description: 'second', prompt: 'work', isolation: 'shared', writeScope: ['adr17-b.js'] }, exec)
+  for (const childId of [first.subagentId, second.subagentId]) {
+    const receipt = await r.h.handlers.get('tools/execute')(
+      { ...exec, name: 'interrupt_agent', arguments: { agent: childId } },
+      async () => interruptAccepted)
+    assert.equal(receipt.value.accepted, true)
+  }
+  const notices = [abortedSettlementNotice(first.subagentId, 'adr17-multi-1'), abortedSettlementNotice(second.subagentId, 'adr17-multi-2')]
+  // Settlement still runs and releases both write leases.
+  r.h.handlers.get('session/event')(r.children.get(first.subagentId).session, {
+    type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'parent' } } },
+  })
+  await r.h.handlers.get('subagent/end')({ id: first.subagentId, stopReason: 'aborted' })
+  await r.h.handlers.get('subagent/end')({ id: second.subagentId, stopReason: 'aborted' })
+  // Re-claiming the same scope proves the lease was released.
+  const reClaim = await toolNamed(r.h, 'delegate').execute(
+    { description: 'reclaim', prompt: 'work again', isolation: 'shared', writeScope: ['adr17-a.js'] }, exec)
+  assert.equal(typeof reClaim.subagentId, 'string')
+  const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: notices, signal: new AbortController().signal }
+  let downstream = 0
+  const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => {
+    downstream += 1
+    return { kind: 'enter', messages: frame.messages }
+  })
+  assert.deepEqual(decision, { kind: 'reject' }, 'both aborted notices are suppressed in one step')
+  assert.equal(downstream, 0)
+})
+
+test('ADR-0017: accepted false, isError, throws, non-managed targets and a resumed start never suppress', async () => {
+  // accepted: false and isError: true resolve to keep.
+  for (const [label, receipt] of [
+    ['accepted-false', { isError: false, value: { accepted: false } }],
+    ['is-error', { isError: true, value: { accepted: true } }],
+  ]) {
+    const r = recoveryHarness({ parentId: `adr17-root-8-${label}`, childId: `adr17-child-8-${label}` })
+    const { exec, childId } = await launchAndRegister(r)
+    const returned = await r.h.handlers.get('tools/execute')(
+      { ...exec, name: 'interrupt_agent', arguments: { agent: childId } },
+      async () => receipt)
+    assert.equal(returned, receipt, label + ' passes the host receipt through')
+    const notice = abortedSettlementNotice(childId, `adr17-${label}`)
+    const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: [notice], signal: new AbortController().signal }
+    const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => ({ kind: 'enter', messages: [notice] }))
+    assert.equal(decision.kind, 'enter', label + ' must not suppress')
+    assert.equal(decision.messages.includes(notice), true, label)
+  }
+  // A throwing interrupt_agent propagates and resolves to keep.
+  {
+    const r = recoveryHarness({ parentId: 'adr17-root-8-throw', childId: 'adr17-child-8-throw' })
+    const { exec, childId } = await launchAndRegister(r)
+    await assert.rejects(r.h.handlers.get('tools/execute')(
+      { ...exec, name: 'interrupt_agent', arguments: { agent: childId } },
+      async () => { throw new Error('host rejected') }), /host rejected/)
+    const notice = abortedSettlementNotice(childId, 'adr17-throw')
+    const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: [notice], signal: new AbortController().signal }
+    const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => ({ kind: 'enter', messages: [notice] }))
+    assert.equal(decision.kind, 'enter')
+  }
+  // Dispatch off + non-managed target: pure native behaviour is untouched.
+  {
+    const r = recoveryHarness({ parentId: 'adr17-root-8-native', childId: 'adr17-child-8-native', state: { enabled: false } })
+    await r.h.created({ agent: r.parent.agent, source: 'create' })
+    const exec = { agent: r.parent.agent, signal: new AbortController().signal }
+    const receipt = await r.h.handlers.get('tools/execute')(
+      { ...exec, name: 'interrupt_agent', arguments: { agent: 'native-child' } },
+      async () => interruptAccepted)
+    assert.deepEqual(receipt, interruptAccepted)
+    const notice = abortedSettlementNotice('native-child', 'adr17-native')
+    const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: [notice], signal: new AbortController().signal }
+    const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => ({ kind: 'enter', messages: [notice] }))
+    assert.equal(decision.kind, 'enter')
+    assert.equal(decision.messages.includes(notice), true)
+  }
+  // A new subagent/start clears a stale aborted token for the same child.
+  {
+    const r = recoveryHarness({ parentId: 'adr17-root-8-resume', childId: 'adr17-child-8-resume' })
+    const { exec, childId } = await launchAndRegister(r)
+    await r.h.handlers.get('tools/execute')(
+      { ...exec, name: 'interrupt_agent', arguments: { agent: childId } },
+      async () => interruptAccepted)
+    await r.h.handlers.get('subagent/start')({ id: childId, parentSessionId: r.parentId, runId: 'adr17-run-2' })
+    const notice = abortedSettlementNotice(childId, 'adr17-resumed')
+    const frame = { agent: r.parent.agent, turn: 1, step: 1, messages: [notice], signal: new AbortController().signal }
+    const decision = await r.h.handlers.get('agent/pre-step')(frame, async () => ({ kind: 'enter', messages: [notice] }))
+    assert.equal(decision.kind, 'enter', 'the cleared token no longer suppresses a later notice')
+    assert.equal(decision.messages.includes(notice), true)
+  }
+})

@@ -9,7 +9,7 @@ import { parseSessionGovernanceResult, parseToolCatalogResult } from '../lib/ses
 import { REPEAT_TOOL_REMINDER_SOURCE_KIND } from '../lib/supervise.js'
 import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION, disabledToolMessage } from '../lib/api.js'
 import { allowGuard } from '../lib/gate.js'
-import { HANDOFF_RECENCY_REMINDER } from '../lib/turn-control.js'
+import { HANDOFF_RECENCY_REMINDER, HANDOFF_RECENCY_REMINDER_COLLAB } from '../lib/turn-control.js'
 import { ROOT_RULES_REPLACEMENT, ROOT_RULES_RETIREMENT } from '../lib/rules.js'
 import { encodeRecordKey } from '../lib/state-store.js'
 import { WriteScopeError } from '../lib/write-scope-tool.js'
@@ -855,6 +855,88 @@ test('Mode C closes Team allowedTools and policy execution leaks until turn/end'
   event('turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.equal(h.ctx.tools.getAll(agent).some((tool) => tool.name === 'team_task_create'), false)
   assert.match(String(guards[0]({ name: 'team_task_create' })), /不在当前 allowedTools 白名单中/)
+})
+
+function createInlineJobService() {
+  const records = new Map()
+  let seq = 0
+  return {
+    start(spec) {
+      seq += 1
+      const id = `freeze-job-${seq}`
+      const hooks = spec.run({ id, append() {}, updateProgress() {} })
+      records.set(id, { spec, hooks })
+      return id
+    },
+    kill(id, _caller, reason) {
+      records.get(id)?.hooks?.cancel?.(reason)
+    },
+    async wait(id) {
+      return await records.get(id)?.hooks?.done
+    },
+  }
+}
+
+test('Mode C freezes the collaboration receipt reminder for delegate and background orchestrate until turn/end', async (t) => {
+  const jobService = createInlineJobService()
+  const specs = []
+  const h = start({
+    allowed: [...mod.DEFAULT_ALLOWED_TOOLS, 'read'],
+    subagents: {
+      resolveMaxDepth: () => 1,
+      capacityOf: () => ({ running: 0, limit: 2 }),
+      async startActivation(spec) {
+        specs.push(spec)
+        return {
+          childId: 'freeze-collab-' + specs.length,
+          agentName: 'freeze-worker-' + specs.length,
+          result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'done' }] }),
+          dispose: async () => {},
+        }
+      },
+    },
+  }, (harness) => {
+    harness.ctx.jobs = jobService
+  })
+  t.after(() => disposeHarness(h))
+  h.state.mainAgentCollaborationEnabled = false
+  const { agent } = fakeAgent({ id: 'root-freeze-collab', header: { cwd: process.cwd() } })
+  await h.created({ agent, source: 'create' })
+  const event = (type, data = {}) => h.handlers.get('session/event')(agent.session, { type, data })
+  const exec = { agent, signal: new AbortController().signal }
+  const delegateTool = h.tools.find((tool) => tool.name === 'delegate')
+  const orchestrateTool = h.tools.find((tool) => tool.name === 'orchestrate')
+  const delegateText = async () => {
+    const value = await delegateTool.execute({ description: 'collab', prompt: 'work', readOnly: true, isolation: 'shared' }, exec)
+    return delegateTool.output.render({}, value)[0].text
+  }
+  const orchestrateText = async () => {
+    const receipt = await orchestrateTool.execute({
+      items: [1], stages: [{ name: 's', prompt: 'p' }], writeScope: ['collab-freeze.js'],
+    }, exec)
+    assert.equal(receipt.background, true)
+    const text = orchestrateTool.output.render({}, receipt)[0].text
+    await jobService.wait(receipt.jobId)
+    return text
+  }
+
+  event('turn/start', { turn: 1 })
+  // A live flip mid-turn must not change the frozen reminder.
+  h.state.mainAgentCollaborationEnabled = true
+  const delegateFrozen = await delegateText()
+  assert.equal(delegateFrozen.endsWith(`\n${HANDOFF_RECENCY_REMINDER}`), true)
+  assert.equal(delegateFrozen.includes('协同模式已开启'), false)
+  const backgroundFrozen = await orchestrateText()
+  assert.equal(backgroundFrozen.endsWith(`\n${HANDOFF_RECENCY_REMINDER}`), true)
+  assert.equal(backgroundFrozen.includes('协同模式已开启'), false)
+
+  // The next turn snapshots the live value and switches both receipts to collaboration mode.
+  event('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  event('turn/start', { turn: 2 })
+  const delegateNext = await delegateText()
+  assert.equal(delegateNext.endsWith(`\n${HANDOFF_RECENCY_REMINDER_COLLAB}`), true)
+  const backgroundNext = await orchestrateText()
+  assert.equal(backgroundNext.endsWith(`\n${HANDOFF_RECENCY_REMINDER_COLLAB}`), true)
 })
 
 test('Mode A (immediateConfigApply=true) refreshes prompt/tool schema immediately and injects one coalesced next-step notice without duplicating switch notices', async (t) => {

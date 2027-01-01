@@ -18,6 +18,9 @@ import { toolGuidanceFor } from '../lib/rules.js'
 import { WRITE_SCOPE_TOOL_CODES, WriteScopeError } from '../lib/write-scope-tool.js'
 import { createBatchResults } from '../lib/batch-results.js'
 import { createDelegateStatusTool } from '../lib/delegate-status.js'
+import {
+  HANDOFF_RECENCY_REMINDER, HANDOFF_RECENCY_REMINDER_COLLAB, HANDOFF_RECENCY_REMINDER_COLLAB_EN, handoffRecencyReminder,
+} from '../lib/turn-control.js'
 
 const ROUTE = { provider: 'nexus-deepseek', model: 'deepseek-v4.1-flash' }
 /** Test config hint: the official default route the fixture stands for. */
@@ -2148,6 +2151,112 @@ test('C1 default background returns jobId and batchId immediately without waitin
   assert.equal(finish.status, 'completed')
   assert.equal(finish.batchId, receipt.batchId)
   assert.deepEqual(finish.result.results.map((item) => item.output), ['secret-worker-output-0', 'secret-worker-output-1'])
+})
+
+test('background orchestrate receipts switch the closing reminder with collaboration config and locale', async () => {
+  let globalCollab = false
+  let sessionConfig
+  let locale = 'zh'
+  const results = createBatchResults()
+  const { subagents } = trackedSubagents(async () => textResult('bg-ok'))
+  const service = createJobService()
+  const definition = createOrchestrateTool({
+    defineTool: (d) => d, subagents,
+    config: { ...cfg(), mainAgentCollaborationEnabled: { get: () => globalCollab } },
+    resolveSessionConfig: () => sessionConfig,
+    getLocale: () => locale,
+    leases: createWriteLeases(), results, jobs: () => service, getWorkspaceRoot: () => 'C:/repo',
+  })
+  const args = { cwd: 'C:/repo', writeScope: [TEST_SCOPE[0]], items: [1], stages: [{ name: 's', prompt: 'p' }] }
+  const background = async () => {
+    const receipt = await definition.execute({ ...args }, exec())
+    assert.equal(receipt.background, true)
+    assert.equal(receipt.status, 'running')
+    const text = definition.output.render({}, receipt)[0].text
+    await service.wait(receipt.jobId)
+    return { receipt, text }
+  }
+
+  // Global off, zh: factual header, legacy coordination wording removed, default reminder at the end.
+  let { receipt, text } = await background()
+  assert.match(text, new RegExp(`^orchestrate 已交给后台 Job ${receipt.jobId}，批次 ${receipt.batchId}（status: running）。`))
+  assert.match(text, /默认后台执行，立即回执，不等待 worker/)
+  assert.equal(text.includes('请继续其他协调'), false)
+  assert.equal(text.split('勿轮询').length - 1, 1, 'only the reminder mentions polling')
+  assert.equal(text.endsWith(`\n${HANDOFF_RECENCY_REMINDER}`), true)
+  assert.equal(text.includes('协同模式已开启'), false)
+
+  // Global on, zh: collaborative reminder.
+  globalCollab = true
+;({ receipt, text } = await background())
+  assert.equal(text.endsWith(`\n${HANDOFF_RECENCY_REMINDER_COLLAB}`), true)
+  assert.match(text, /派发后可继续并行处理未委派的独立工作/)
+  assert.equal(text.includes('直接结束本回合静默等待'), false)
+
+  // Global on, en: English header and collaboration reminder.
+  locale = 'en'
+;({ receipt, text } = await background())
+  assert.match(text, new RegExp(`^orchestrate handed batch ${receipt.batchId} to background Job ${receipt.jobId} \\(status: running\\)\\.`))
+  assert.equal(text.includes('continue other coordination'), false)
+  assert.equal(text.includes('Do not poll'), true)
+  assert.equal(text.endsWith(`\n${HANDOFF_RECENCY_REMINDER_COLLAB_EN}`), true)
+  assert.equal(text.includes('end this turn silently'), false)
+  assert.equal(text.includes('Collaboration mode is enabled'), true)
+
+  // Session override off beats the global switch.
+  sessionConfig = { mainAgentCollaborationEnabled: false }
+;({ receipt, text } = await background())
+  assert.equal(text.endsWith(`\n${handoffRecencyReminder('en')}`), true)
+  assert.equal(text.includes('end this turn silently'), true)
+  assert.equal(text.includes('Collaboration mode is enabled'), false)
+
+  // Session override on enables collaboration while the global switch is off.
+  globalCollab = false
+  sessionConfig = { mainAgentCollaborationEnabled: true }
+  locale = 'zh'
+;({ receipt, text } = await background())
+  assert.equal(text.endsWith(`\n${HANDOFF_RECENCY_REMINDER_COLLAB}`), true)
+})
+
+test('foreground orchestrate receipts never append a handoff recency reminder', async () => {
+  let globalCollab = false
+  let locale = 'zh'
+  const results = createBatchResults()
+  const small = createOrchestrateTool({
+    defineTool: (d) => d,
+    subagents: trackedSubagents(async () => textResult('small')).subagents,
+    config: { ...cfg(), mainAgentCollaborationEnabled: { get: () => globalCollab } },
+    getLocale: () => locale,
+    leases: createWriteLeases(), results, getWorkspaceRoot: () => 'C:/repo',
+  })
+  const args = { cwd: 'C:/repo', writeScope: [TEST_SCOPE[0]], items: [1], stages: [{ name: 's', prompt: 'p' }], background: false }
+  const normal = await small.execute({ ...args }, exec())
+  for (const [tag, collab] of [['zh', false], ['en', true]]) {
+    globalCollab = collab
+    locale = tag
+    const rendered = small.output.render({}, normal)[0].text
+    for (const reminder of [
+      HANDOFF_RECENCY_REMINDER, HANDOFF_RECENCY_REMINDER_COLLAB, HANDOFF_RECENCY_REMINDER_COLLAB_EN,
+      handoffRecencyReminder('zh', { collaborative: true }), handoffRecencyReminder('en', { collaborative: true }),
+    ]) assert.equal(rendered.includes(reminder), false, tag)
+    assert.equal(rendered.includes('提示：'), false, tag)
+    assert.equal(rendered.includes('Note:'), false, tag)
+  }
+
+  const compactTool = createOrchestrateTool({
+    defineTool: (d) => d,
+    subagents: trackedSubagents(async () => textResult('x'.repeat(61396))).subagents,
+    config: { ...cfg(), mainAgentCollaborationEnabled: true },
+    getLocale: () => 'zh',
+    leases: createWriteLeases(), getWorkspaceRoot: () => 'C:/repo',
+  })
+  const compact = await compactTool.execute({ ...args }, exec())
+  assert.equal(compact.compact, true)
+  assert.equal(compact.background, false)
+  const compactText = compactTool.output.render({}, compact)[0].text
+  assert.equal(compactText.includes('提示：'), false)
+  assert.equal(compactText.includes(HANDOFF_RECENCY_REMINDER), false)
+  assert.equal(compactText.includes(HANDOFF_RECENCY_REMINDER_COLLAB), false)
 })
 
 test('C1 background:false stays foreground even when official jobs are present', async () => {

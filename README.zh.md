@@ -221,3 +221,7 @@ dsh plugin --profile web add @sshirkit/dsh-orchestrator
 调度面板默认修改全局设置。开启「仅当前会话」后，面板会为本会话保存一份独立配置。关闭并确认后，这份配置会被删除，当前会话恢复全局设置。
 
 [全部 25 个配置项与默认值](docs/configuration.zh.md) · [调度面板使用指南](docs/guide.zh.md) · 独立右侧栏组件「调度原话与交付」（`orchestrator-digest`）可在 DSH 插件页单独启停。
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/chart?repos=sshirkit/dsh-orchestrator&type=date&legend=top-left)](https://www.star-history.com/?repos=sshirkit%2Fdsh-orchestrator&type=date&legend=top-left)

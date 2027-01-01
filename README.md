@@ -221,3 +221,7 @@ When upgrading from v1.x, an existing DSH default subagent model takes priority.
 The dispatch panel edits global settings by default. **Only for this session** saves a separate copy for the current session. Turning it off and confirming deletes the copy and restores global settings for that session.
 
 [All 25 settings and defaults](docs/configuration.md) · [Dispatch panel guide](docs/guide.md) · Independent right-sidebar component **Prompts & Deliveries** (`orchestrator-digest`) can be toggled on the DSH Plugins page.
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/chart?repos=sshirkit/dsh-orchestrator&type=date&legend=top-left)](https://www.star-history.com/?repos=sshirkit%2Fdsh-orchestrator&type=date&legend=top-left)

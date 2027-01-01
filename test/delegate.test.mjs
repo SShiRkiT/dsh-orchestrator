@@ -15,7 +15,9 @@ import {
 import { mainAgentRule, toolGuidanceFor } from '../lib/rules.js'
 import { isReuseCompatible, normalizeSourceCwd } from '../lib/reuse-policy.js'
 import { createStateStore } from '../lib/state-store.js'
-import { HANDOFF_RECENCY_REMINDER } from '../lib/turn-control.js'
+import {
+  HANDOFF_RECENCY_REMINDER, HANDOFF_RECENCY_REMINDER_COLLAB, HANDOFF_RECENCY_REMINDER_COLLAB_EN, handoffRecencyReminder,
+} from '../lib/turn-control.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 
 const cfg = (effort = '') => ({ workerReasoningEffort: { get: () => effort } })
@@ -1302,6 +1304,65 @@ test('delegate output.render ends every successful activation receipt with the h
   })
   assert.equal(withFallback[0].text.endsWith(`\n${HANDOFF_RECENCY_REMINDER}`), true)
   assert.match(withFallback[0].text, /已降级为共享工作区：fallback reason\n提示：/)
+})
+
+test('delegate output.render switches reminders from global config, session override and locale', async () => {
+  let globalCollab = false
+  let sessionConfig
+  let locale = 'zh'
+  const subagents = { resolveMaxDepth: () => 1, startActivation: async () => ({ childId: 'collab-child' }) }
+  const tool = createDelegateTool({
+    defineTool: (d) => d,
+    subagents,
+    config: { ...cfg(), mainAgentCollaborationEnabled: { get: () => globalCollab } },
+    resolveSessionConfig: () => sessionConfig,
+    getLocale: () => locale,
+    leases: leases(),
+  })
+  const args = { description: 'a', prompt: 'x', readOnly: true, isolation: 'shared' }
+  const rendered = async () => {
+    const value = await tool.execute(args, exec())
+    return tool.output.render(args, value)[0].text
+  }
+
+  // Global off, zh: the original silent-turn reminder.
+  let text = await rendered()
+  assert.equal(text.endsWith(`\n${HANDOFF_RECENCY_REMINDER}`), true)
+  assert.equal(text.includes('协同模式已开启'), false)
+
+  // Global on, zh: collaboration reminder without the silent-turn phrase.
+  globalCollab = true
+  text = await rendered()
+  assert.equal(text.endsWith(`\n${HANDOFF_RECENCY_REMINDER_COLLAB}`), true)
+  assert.match(text, /提示：协同模式已开启，派发后可继续并行处理未委派的独立工作/)
+  assert.equal(text.includes('直接结束本回合静默等待'), false)
+
+  // Global on, en: English collaboration reminder.
+  locale = 'en'
+  text = await rendered()
+  assert.equal(text.endsWith(`\n${HANDOFF_RECENCY_REMINDER_COLLAB_EN}`), true)
+  assert.equal(text.includes('continue undelegated independent work in parallel'), true)
+  assert.equal(text.includes('end this turn silently'), false)
+
+  // Session override off beats the global switch.
+  sessionConfig = { mainAgentCollaborationEnabled: false }
+  text = await rendered()
+  assert.equal(text.endsWith(`\n${handoffRecencyReminder('en')}`), true)
+  assert.equal(text.includes('end this turn silently'), true)
+  assert.equal(text.includes('Collaboration mode is enabled'), false)
+
+  // Session override on enables collaboration while the global switch is off.
+  globalCollab = false
+  sessionConfig = { mainAgentCollaborationEnabled: true }
+  for (const [tag, expected, forbidden] of [
+    ['zh', HANDOFF_RECENCY_REMINDER_COLLAB, '直接结束本回合静默等待'],
+    ['en', HANDOFF_RECENCY_REMINDER_COLLAB_EN, 'end this turn silently'],
+  ]) {
+    locale = tag
+    text = await rendered()
+    assert.equal(text.endsWith(`\n${expected}`), true, tag)
+    assert.equal(text.includes(forbidden), false, tag)
+  }
 })
 
 // ---- M13-60 A2 专项：delegate 派发链宿主沙箱诊断（只增强可信结构化宿主错误，其他错误原样透传） ----

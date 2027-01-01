@@ -935,7 +935,14 @@ test('O1: registered() hides shadowed official tools without calling getAll', ()
   assert.equal(getAllCalls, 0, 'hidden get also stays O(1)')
   const projected = tools.registrations.get('glob', childAgent)
   assert.equal(projected, entries.get('glob'))
-  assert.equal(getAllCalls, 1, 'visible get reuses the cached projection pass')
+  assert.equal(getAllCalls, 0, 'unprojected / child visible get stays O(1) without calling getAll')
+  const delegateDecl = tools.registrations.get(DELEGATE_TOOL, mainAgent)
+  assert.ok(delegateDecl)
+  assert.equal(getAllCalls, 1, 'projected root tool get still runs projection pass')
+  assert.equal(
+    delegateDecl,
+    tools.registrations.getAll(mainAgent).find((entry) => entry.name === DELEGATE_TOOL),
+  )
   dispose()
   assert.equal(tools.registrations.getAll, counting)
 })
@@ -1163,4 +1170,142 @@ test('DSH 0.4.0 getRegistration() (prototype method) keeps registrations.get/get
   assert.equal(tools.getRegistration, Dsh040ToolsService.prototype.getRegistration)
   assert.equal(tools.getRegistration('delegate', mainAgent), entries.get('delegate'))
   assert.equal(tools.registrations.get('delegate', mainAgent), entries.get('delegate'))
+})
+
+test('Issue #18: 200-tool registrations.get scan stays O(1) for non-projected tools and calls settings.describe() at most once', async () => {
+  const { createHostLocaleResolver } = await import('../lib/locale.js')
+  const entries = new Map([
+    [DELEGATE_TOOL, { name: DELEGATE_TOOL, description: 'delegate' }],
+    [ORCHESTRATE_TOOL, { name: ORCHESTRATE_TOOL, description: 'orchestrate' }],
+    [DELEGATE_STATUS_TOOL_NAME, { name: DELEGATE_STATUS_TOOL_NAME, description: 'status' }],
+    [WORKTREE_MANAGE_TOOL, { name: WORKTREE_MANAGE_TOOL, description: 'worktree' }],
+  ])
+  for (let i = 0; i < 200; i++) {
+    const name = `mcp_tool_${i}`
+    entries.set(name, { name, description: `tool ${i}` })
+  }
+  let getAllCalls = 0
+  let describeCalls = 0
+  const listeners = new Map()
+  const hostCtx = {
+    get(name) {
+      if (name !== 'settings') return undefined
+      return {
+        describe() {
+          describeCalls++
+          return [{ ns: 'locale', value: { preference: 'zh-CN' } }]
+        },
+      }
+    },
+    on(event, handler) {
+      if (!listeners.has(event)) listeners.set(event, new Set())
+      listeners.get(event).add(handler)
+      return () => listeners.get(event)?.delete(handler)
+    },
+  }
+  const resolveLocale = createHostLocaleResolver(hostCtx)
+  const registrations = {
+    getAll() {
+      getAllCalls++
+      return [...entries.values()]
+    },
+    get(name) {
+      return entries.get(name)
+    },
+  }
+  const tools = {
+    registrations,
+    getRegistration(name) {
+      return entries.get(name)
+    },
+  }
+
+  let enabled = false
+  const dispose = installToolSurface({
+    tools,
+    allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL, 'mcp_tool_0'],
+    enabled: () => enabled,
+    disabledDeny: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
+    locale: resolveLocale,
+    describeDelegate: () => 'delegate desc',
+    describeOrchestrate: () => 'orchestrate desc',
+  })
+
+  // Closed mode: scanning all 200 non-projected tools + 2 projected tools must never call getAll()
+  for (let i = 0; i < 200; i++) {
+    const name = `mcp_tool_${i}`
+    assert.equal(tools.registrations.get(name, mainAgent), entries.get(name))
+  }
+  assert.equal(getAllCalls, 0, 'closed non-projected gets do not scan getAll')
+  assert.equal(describeCalls, 0, 'closed non-projected gets do not touch host locale')
+
+  const closedStatus = tools.registrations.get(DELEGATE_STATUS_TOOL_NAME, mainAgent)
+  const closedWorktree = tools.registrations.get(WORKTREE_MANAGE_TOOL, mainAgent)
+  assert.equal(getAllCalls, 0, 'closed projected gets avoid full getAll scan')
+  assert.equal(describeCalls, 1, 'settings.describe() is cached after first projected read')
+
+  const closedAll = tools.registrations.getAll(mainAgent)
+  assert.equal(closedAll.find((e) => e.name === DELEGATE_STATUS_TOOL_NAME), closedStatus)
+  assert.equal(closedAll.find((e) => e.name === WORKTREE_MANAGE_TOOL), closedWorktree)
+  assert.equal(describeCalls, 1, 'getAll reuses cached host locale')
+
+  // Open mode: non-projected allowed tool & delegated child stay O(1), locale stays cached
+  enabled = true
+  const beforeOpenGetAll = getAllCalls
+  assert.equal(tools.registrations.get('mcp_tool_0', mainAgent), entries.get('mcp_tool_0'))
+  assert.equal(tools.registrations.get('mcp_tool_1', childAgent), entries.get('mcp_tool_1'))
+  assert.equal(getAllCalls, beforeOpenGetAll, 'open non-projected and child gets stay O(1)')
+  assert.ok(tools.registrations.get(DELEGATE_TOOL, mainAgent))
+  assert.equal(describeCalls, 1, 'settings.describe() stays at 1 across closed + open scans')
+
+  dispose()
+  resolveLocale.dispose()
+})
+
+test('registrations.get O(1) fast path preserves inner plugin wrappers (e.g. rtree-bash swap/hide)', () => {
+  const foregroundBash = { name: 'rtree-bash', mode: 'foreground' }
+  const managedBash = { name: 'rtree-bash', mode: 'managed' }
+  const nativeBash = { name: 'bash' }
+  const entries = new Map([
+    ['rtree-bash', foregroundBash],
+    ['bash', nativeBash],
+    [DELEGATE_STATUS_TOOL_NAME, { name: DELEGATE_STATUS_TOOL_NAME, description: 'status' }],
+  ])
+  let getAllCalls = 0
+  const baseGet = (name) => entries.get(name)
+  const baseGetAll = () => {
+    getAllCalls++
+    return [...entries.values()]
+  }
+  // Simulate a plugin like rtree-bash wrapping registrations.get/getAll before orchestrator mounts
+  const registrations = {
+    get(name) {
+      if (name === 'bash') return undefined
+      if (name === 'rtree-bash') return managedBash
+      return baseGet(name)
+    },
+    getAll() {
+      return baseGetAll().filter((t) => t.name !== 'bash').map((t) => (t === foregroundBash ? managedBash : t))
+    },
+  }
+  const tools = {
+    registrations,
+    getRegistration(name) {
+      return baseGet(name)
+    },
+  }
+  const dispose = installToolSurface({
+    tools,
+    allowed: [DELEGATE_STATUS_TOOL_NAME, 'rtree-bash'],
+    enabled: () => false,
+    disabledDeny: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
+  })
+  assert.equal(tools.registrations.get('rtree-bash', mainAgent), managedBash)
+  assert.equal(tools.registrations.get('bash', mainAgent), undefined)
+  assert.equal(getAllCalls, 0, 'preserves inner wrapper without triggering getAll')
+  assert.equal(
+    tools.registrations.get('rtree-bash', mainAgent),
+    tools.registrations.getAll(mainAgent).find((t) => t.name === 'rtree-bash'),
+  )
+  dispose()
 })

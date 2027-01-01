@@ -229,6 +229,7 @@ test('all core modules render English cleanly with zero Chinese leakage and Chin
     ['switchNotice(on)', switchNoticeText(true, 'zh'), switchNoticeText(true, 'en')],
     ['switchNotice(off)', switchNoticeText(false, 'zh'), switchNoticeText(false, 'en')],
     ['handoffReminder', handoffRecencyReminder('zh'), handoffRecencyReminder('en')],
+    ['handoffReminderCollab', handoffRecencyReminder('zh', { collaborative: true }), handoffRecencyReminder('en', { collaborative: true })],
     ['supervisionHint', noticeHintFor('zh').join('\n'), noticeHintFor('en').join('\n')],
     ['supervisionHintCollab', noticeHintFor('zh', { collaborative: true }).join('\n'), noticeHintFor('en', { collaborative: true }).join('\n')],
     ['retryPrompt', retryPromptText('c1', 1, 'zh'), retryPromptText('c1', 1, 'en')],
@@ -448,8 +449,13 @@ test('full plugin apply() switches prompts, tool schemas, guidance, gates and se
   const enDenial = root.ctx.tools.guards[0]({ name: 'read', arguments: {}, agent: root })
   assertNoChinese(enDenial, 'e2e gate denial [en]')
 
-  // Host settings preference overrides browser locale live
-  hostPref = 'zh-CN'
+  const setHostPref = (next) => {
+    hostPref = next
+    for (const h of listeners.get('settings/document-updated') ?? []) h('locale', 1)
+  }
+
+  // Host settings preference overrides browser locale live via settings/document-updated
+  setHostPref('zh-CN')
   assertHasChinese(rulesSection.text({ agent: root }), 'e2e root-rules [zh]')
   assertHasChinese(rulesSection.replacement, 'e2e root-rules.replacement [zh]')
   const zhDecls = toolsService.getAll(root)
@@ -477,7 +483,7 @@ test('full plugin apply() switches prompts, tool schemas, guidance, gates and se
     assertHasChinese(captured.text, `captured ${name}.guidance.text [zh after registration]`)
     assert.strictEqual(captured, capturedGuidance.get(name))
   }
-  hostPref = 'en-US'
+  setHostPref('en-US')
   for (const name of [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL]) {
     const captured = capturedGuidance.get(name)
     assertNoChinese(captured.text, `captured ${name}.guidance.text [en live switch]`)
@@ -485,7 +491,7 @@ test('full plugin apply() switches prompts, tool schemas, guidance, gates and se
     assert.equal(captured.text, toolGuidanceFor(name, 'en').text)
     assert.equal(captured.section, `tool:${name}`)
   }
-  hostPref = 'zh-CN'
+  setHostPref('zh-CN')
   for (const name of [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL]) {
     assertHasChinese(capturedGuidance.get(name).text, `captured ${name}.guidance.text [zh restored]`)
   }
@@ -523,4 +529,60 @@ test('DSH guidanceText simulation: captured tool.guidance reference stays live a
   for (const name of [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL]) {
     assertHasChinese(guidanceText(captured.get(name)), `${name} [zh restored]`)
   }
+})
+
+test('createHostLocaleResolver caches settings.describe() and invalidates on locale / config-reload events (Issue #18)', () => {
+  let pref = 'en-US'
+  let describeCalls = 0
+  const listeners = new Map()
+  const emit = (event, ...args) => {
+    for (const h of [...(listeners.get(event) ?? [])]) h(...args)
+  }
+  const ctx = {
+    get(name) {
+      if (name !== 'settings') return undefined
+      return {
+        describe() {
+          describeCalls++
+          // DSH settings.describe() can synchronously emit settings/document-updated on revision change;
+          // self-emitted events during a read must not defeat the cache.
+          emit('settings/document-updated', 'locale', describeCalls)
+          return [{ ns: 'locale', value: { preference: pref } }]
+        },
+      }
+    },
+    on(event, handler) {
+      if (!listeners.has(event)) listeners.set(event, new Set())
+      listeners.get(event).add(handler)
+      return () => listeners.get(event)?.delete(handler)
+    },
+  }
+
+  const resolve = createHostLocaleResolver(ctx, () => 'zh')
+  for (let i = 0; i < 200; i++) assert.equal(resolve(), 'en')
+  assert.equal(describeCalls, 1, 'repeated reads hit in-memory cache without re-invoking settings.describe()')
+
+  // Unrelated namespace update must not invalidate the locale cache
+  pref = 'zh-CN'
+  emit('settings/document-updated', 'model', 2)
+  assert.equal(resolve(), 'en')
+  assert.equal(describeCalls, 1)
+
+  // Locale namespace update invalidates cache and picks up the new preference
+  emit('settings/document-updated', 'locale', 3)
+  assert.equal(resolve(), 'zh')
+  assert.equal(describeCalls, 2)
+  assert.equal(resolve(), 'zh')
+  assert.equal(describeCalls, 2)
+
+  // Full config reload invalidates cache as well
+  pref = 'en-US'
+  emit('app-boot/config-reload')
+  assert.equal(resolve(), 'en')
+  assert.equal(describeCalls, 3)
+
+  // Disposal removes event listeners cleanly
+  resolve.dispose()
+  assert.equal(listeners.get('settings/document-updated')?.size ?? 0, 0)
+  assert.equal(listeners.get('app-boot/config-reload')?.size ?? 0, 0)
 })

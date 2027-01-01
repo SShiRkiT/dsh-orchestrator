@@ -3,13 +3,19 @@ import test from 'node:test'
 import * as turnControl from '../lib/turn-control.js'
 import {
   HANDOFF_RECENCY_REMINDER,
+  HANDOFF_RECENCY_REMINDER_COLLAB,
+  HANDOFF_RECENCY_REMINDER_COLLAB_EN,
   appendHandoffReminder,
   createTurnControl,
+  handoffRecencyReminder,
   isHandoffReminded,
 } from '../lib/turn-control.js'
 
 const activation = { kind: 'activation', subagentId: 'child' }
 const REMINDER = '提示：若本批任务已全部派发，请简述已确认的交接安排后直接结束本回合静默等待完成通知；勿轮询 delegate_status。'
+const REMINDER_EN = 'Note: Once all tasks in this batch have been dispatched, briefly summarize the confirmed handoff and end this turn silently to await completion notices; do not poll delegate_status.'
+const COLLAB_REMINDER = '提示：协同模式已开启，派发后可继续并行处理未委派的独立工作（避免与子代理写域冲突）；若无其他独立工作再简述交接并结束本回合等待完成通知，勿轮询 delegate_status。'
+const COLLAB_REMINDER_EN = 'Note: Collaboration mode is enabled. After dispatch, you may continue undelegated independent work in parallel (avoiding write-scope conflicts with subagents); once no independent work remains, briefly summarize the handoff and end this turn to await completion notices. Do not poll delegate_status.'
 const MESSAGE_TEXT = 'message delivered to agent child-1'
 
 function harness(config = { enabled: true }, { loadMessage } = {}) {
@@ -100,6 +106,36 @@ test('appendHandoffReminder handles missing, string, non-text and custom-reminde
   assert.equal(appendHandoffReminder(failed), failed)
   assert.equal(appendHandoffReminder(undefined), undefined)
   assert.equal(appendHandoffReminder(null), null)
+})
+
+test('handoffRecencyReminder switches between default and collaboration variants in both call forms', () => {
+  assert.equal(HANDOFF_RECENCY_REMINDER_COLLAB, COLLAB_REMINDER)
+  assert.equal(HANDOFF_RECENCY_REMINDER_COLLAB_EN, COLLAB_REMINDER_EN)
+  assert.equal(handoffRecencyReminder('zh'), REMINDER)
+  assert.equal(handoffRecencyReminder('en'), REMINDER_EN)
+  assert.equal(handoffRecencyReminder('zh', { collaborative: true }), COLLAB_REMINDER)
+  assert.equal(handoffRecencyReminder('en', { collaborative: true }), COLLAB_REMINDER_EN)
+  assert.equal(handoffRecencyReminder('zh', { collaborative: false }), REMINDER)
+  assert.equal(handoffRecencyReminder('en', { collaborative: false }), REMINDER_EN)
+  assert.equal(handoffRecencyReminder({ locale: 'zh', collaborative: true }), COLLAB_REMINDER)
+  assert.equal(handoffRecencyReminder({ locale: 'en', collaborative: true }), COLLAB_REMINDER_EN)
+  assert.equal(handoffRecencyReminder({ locale: 'en' }), REMINDER_EN)
+  assert.equal(handoffRecencyReminder('zh', { collaborative: true }).includes('直接结束本回合静默等待'), false)
+  assert.equal(handoffRecencyReminder('en', { collaborative: true }).includes('end this turn silently'), false)
+})
+
+test('appendHandoffReminder appends and de-duplicates collaboration reminders', () => {
+  const collabEn = appendHandoffReminder({ isError: false, content: 'delivered' }, { locale: 'en', collaborative: true })
+  assert.equal(collabEn.content, `delivered\n${COLLAB_REMINDER_EN}`)
+  assert.equal(appendHandoffReminder(collabEn, { locale: 'en', collaborative: true }), collabEn)
+  const collabZh = appendHandoffReminder({ isError: false, content: [{ type: 'text', text: '已送达' }] }, { locale: 'zh', collaborative: true })
+  assert.equal(collabZh.content[0].text, `已送达\n${COLLAB_REMINDER}`)
+  assert.equal(appendHandoffReminder(collabZh, { locale: 'zh', collaborative: true }), collabZh)
+  // Any variant already present keeps the receipt unchanged.
+  for (const content of [REMINDER, REMINDER_EN, COLLAB_REMINDER, COLLAB_REMINDER_EN]) {
+    const present = { isError: false, content: `ok\n${content}` }
+    assert.equal(appendHandoffReminder(present), present, content)
+  }
 })
 
 test('deliver appends the reminder on success without calling concludeTurn or mutating the host receipt', async () => {

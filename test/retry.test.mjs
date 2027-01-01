@@ -1026,3 +1026,111 @@ test('静默抑唤醒：TTL 过期自动清理，clear 清理指定父或全部�
   assert.equal(expired.messages, expiredMessages)
   assert.equal(suppressor.size, 0)
 })
+
+const abortedNotice = (childId, extra = {}) => ({
+  role: 'user', content: `子代理 ${childId} 已中止`,
+  source: { kind: 'subagent-settled', stopReason: 'aborted', senderSessionId: childId, ...extra },
+})
+
+test('静默抑唤醒 aborted：interrupted 与 user-aborted 抑制，keep 等结果原样保留', async () => {
+  const aborted = createWakeupSuppressor()
+  assert.equal(aborted.register('p', 'c1', Promise.resolve('interrupted'), { stopReason: 'aborted' }), true)
+  const notice1 = abortedNotice('c1')
+  assert.deepEqual(await aborted.filterPreStep('p', [notice1]),
+    { suppressTurn: true, messages: [], suppressedChildIds: ['c1'] })
+  assert.equal(aborted.size, 0)
+
+  aborted.register('p', 'c2', Promise.resolve('user-aborted'), { stopReason: 'aborted' })
+  assert.deepEqual(await aborted.filterPreStep('p', [abortedNotice('c2')]),
+    { suppressTurn: true, messages: [], suppressedChildIds: ['c2'] })
+
+  for (const outcome of ['keep', 'retry', 'fallback', 'settled', undefined, null]) {
+    const suppressor = createWakeupSuppressor()
+    suppressor.register('p', 'c3', Promise.resolve(outcome), { stopReason: 'aborted' })
+    const kept = abortedNotice('c3')
+    const result = await suppressor.filterPreStep('p', [kept])
+    assert.equal(result.suppressTurn, false, String(outcome))
+    assert.deepEqual(result.suppressedChildIds, [], String(outcome))
+    assert.equal(result.messages[0], kept, String(outcome))
+    assert.equal(suppressor.size, 0, '非抑制结果也必须消费待决项')
+  }
+})
+
+test('静默抑唤醒 aborted：与 error 分桶隔离，互不串吞', async () => {
+  const suppressor = createWakeupSuppressor()
+  suppressor.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'aborted' })
+  assert.equal(suppressor.register('p', 'c', Promise.resolve('retry'), { stopReason: 'error' }), true)
+  assert.equal(suppressor.size, 2, '同子代理两种 stopReason 分别占桶')
+  // error 通知只消费 error 桶，aborted 桶保持待决。
+  const failed = errorNotice('c')
+  const failedResult = await suppressor.filterPreStep('p', [failed])
+  assert.equal(failedResult.suppressTurn, true)
+  assert.equal(suppressor.size, 1)
+  // aborted 通知只消费 aborted 桶。
+  const aborted = abortedNotice('c')
+  const abortedResult = await suppressor.filterPreStep('p', [aborted])
+  assert.equal(abortedResult.suppressTurn, true)
+  assert.equal(suppressor.size, 0)
+
+  // error 桶的 outcome 不会抑制 aborted 通知，反之亦然。
+  const crossed = createWakeupSuppressor()
+  crossed.register('p', 'c', Promise.resolve('retry'), { stopReason: 'error' })
+  const abortedOnly = abortedNotice('c')
+  assert.equal((await crossed.filterPreStep('p', [abortedOnly])).suppressTurn, false)
+  assert.equal(crossed.size, 1, '未引用的 aborted 通知不消费 error 桶')
+  crossed.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'aborted' })
+  const mixed = [errorNotice('c'), abortedNotice('c')]
+  const mixedResult = await crossed.filterPreStep('p', mixed)
+  assert.deepEqual(mixedResult, { suppressTurn: true, messages: [], suppressedChildIds: ['c'] })
+})
+
+test('静默抑唤醒 aborted：completed 与未知 stopReason 不拦截，同批真实用户消息仅剥离', async () => {
+  const suppressor = createWakeupSuppressor()
+  suppressor.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'aborted' })
+  const completed = { role: 'user', source: { kind: 'subagent-settled', stopReason: 'completed', senderSessionId: 'c' } }
+  const first = await suppressor.filterPreStep('p', [completed])
+  assert.equal(first.suppressTurn, false)
+  assert.equal(first.messages[0], completed)
+  assert.equal(suppressor.size, 1, 'completed 竞态不消费 aborted 令牌')
+
+  const aborted = abortedNotice('c')
+  const user = { role: 'user', content: '暂停，先休息', source: { kind: 'user' } }
+  const mixedResult = await suppressor.filterPreStep('p', [aborted, user, runtimeMessage])
+  assert.equal(mixedResult.suppressTurn, false, '真实用户消息仍保留整轮')
+  assert.deepEqual(mixedResult.suppressedChildIds, ['c'])
+  assert.deepEqual(mixedResult.messages, [user, runtimeMessage])
+  assert.equal(suppressor.size, 0)
+})
+
+test('静默抑唤醒 aborted：abortedTtlMs 独立 TTL，clearChild 清理指定或两类桶', async () => {
+  const clock = { now: 0 }
+  const suppressor = createWakeupSuppressor({ now: () => clock.now, ttlMs: 100, abortedTtlMs: 500 })
+  suppressor.register('p', 'c', Promise.resolve('retry'), { stopReason: 'error' })
+  suppressor.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'aborted' })
+  clock.now = 150
+  assert.equal(suppressor.size, 1, 'error 桶过期而 aborted 桶仍存活')
+  assert.equal((await suppressor.filterPreStep('p', [abortedNotice('c')])).suppressTurn, true)
+  assert.equal(suppressor.size, 0)
+
+  clock.now = 0
+  suppressor.register('p', 'c', Promise.resolve('retry'))
+  suppressor.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'aborted' })
+  assert.equal(suppressor.clearChild('p', 'c', 'aborted'), true)
+  assert.equal(suppressor.size, 1, '指定 stopReason 仅清 aborted 桶')
+  assert.equal(suppressor.clearChild('p', 'c'), true)
+  assert.equal(suppressor.size, 0, '省略 stopReason 时清理两类桶并回收空 parent')
+  assert.equal(suppressor.clearChild('p', 'missing'), false)
+  assert.equal(suppressor.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'weird' }), false)
+
+  // 默认 abortedTtlMs 比 ttlMs 更宽裕。
+  const defaults = createWakeupSuppressor()
+  defaults.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'aborted' })
+  const defaultsClock = createWakeupSuppressor({ now: () => 58_000, ttlMs: 30_000, abortedTtlMs: 60_000 })
+  defaultsClock.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'aborted' })
+  assert.equal(defaultsClock.size, 1)
+  clock.now = 58_000
+  const stillAlive = createWakeupSuppressor({ now: () => 58_000 })
+  stillAlive.register('p', 'c', Promise.resolve('interrupted'), { stopReason: 'aborted' })
+  assert.equal(stillAlive.size, 1, '默认 aborted 令牌在 58s 仍存活')
+  void defaults
+})
